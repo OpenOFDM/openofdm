@@ -15,25 +15,26 @@ Bench and flight results, collected from the people who measured them. Every ben
 |---|---|---|
 | v0.2.0 to v0.2.3, `DSP` | about 3.4 to 3.6 ms later | Spacebug, light sensor |
 | `dev` 26 Dec, `DSP` / `DSP race` / `DSP ultra` | about 2.0 / 1.0 / 0.9 ms later | Spacebug, light sensor |
-| Spacebug's newest build, **not released** | about 0.5 ms earlier | Spacebug, light sensor, dark room |
+| `DSP ultra` with the timing changes (this pull request), installed on the goggles | about 0.57 ms earlier | Spacebug, light sensor, dark room |
 | `DSP` with *Panel follows the camera* | about 3 ms later (HDZero Goggles V2) | koorya, camera on every frame |
 
-The unreleased build has been measured on one bench only. `DSP race` and `DSP ultra` are test engines for Goggles 3.
+The newest build has been measured on one bench only. `DSP race` and `DSP ultra` are test engines for Goggles 3.
 
-### Newest build, not released (Spacebug, 26 Dec)
+### `DSP ultra` with the timing changes (Spacebug, 26 and 27 Dec)
 
-LED in front of the drone's camera, light sensor on the eyepiece (one sample every 12 µs), dark room, same drone and sensor position for both goggles. `DSP ultra` on `dev` 1337c01 with [#23](https://github.com/OpenOFDM/openofdm/pull/23) and new timing changes that are **not in this repository yet**. Mean of the red, green and blue medians, 95 % interval in brackets.
+LED in front of the drone's camera, light sensor on the eyepiece (one sample every 12 µs), dark room, same drone and sensor position for both goggles. `DSP ultra` with the timing changes in this repository (thread pinning, the USB interrupt beside the reader, panel lines matched to the rows, `pll_pct=95`), installed on the goggles and measured 27 Dec. Mean of the red, green and blue medians, 95 % interval in brackets.
 
 | | Goggles 3, OpenOFDM (300 flashes) | HDZero goggles (75 flashes) |
 |---|---|---|
-| First change | **3.314 ms** (3.299–3.324) | **3.823 ms** (3.753–3.914) |
-| Half | 8.42 ms (8.34–8.59) | 9.13 ms (8.91–9.36) |
-| Full | 14.34 ms (14.13–14.44) | 15.30 ms (14.79–16.06) |
-| Spread of first change (sd) | 0.143 ms | 0.268 ms |
+| First change | **3.249 ms** (3.237–3.271) | **3.823 ms** (3.753–3.914) |
+| Half | 7.69 ms (7.54–7.89) | 9.13 ms (8.91–9.36) |
+| Full | 12.42 ms (12.18–12.70) | 15.30 ms (14.79–16.06) |
+| Spread of first change (sd) | 0.139 ms | 0.268 ms |
 
-- The Goggles 3 figure is the best of twelve runs in two 30-minute tests: 3.305 to 3.358 ms, no drift.
+- The same build run from RAM earlier measured 3.267 ms (3.260–3.285). The 26 Dec development version of these changes measured 3.314 ms (3.299–3.324), and 3.305 to 3.358 ms over twelve runs in two 30-minute tests, with no drift. The installed build has not had a 30-minute test yet.
+- Half and full brightness depend on where the flash falls in the camera's frame (two groups about 1.5 ms apart, the same on HDZero's goggles), so they move more between runs than the first change.
 - Before these changes the same setup measured 5.028 ms.
-- About 0.36 % of the pictures had a late band of rows.
+- About 0.25 % of the pictures had a late band of rows (0.36 % over the 30-minute tests on 26 Dec).
 - With the room light on, the same evening's runs read 5.9 to 6.9 ms. Spacebug found that room light shifts the sensor's readings, so only the dark runs count.
 - Only `720p60` was tested, without recording.
 

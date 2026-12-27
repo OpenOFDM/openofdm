@@ -30,6 +30,8 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sched.h>
+#include <dirent.h>
+static int g_lat_pin, g_lat_irq;  /* Ultra: dev.conf lat_pin, lat_irq (lat_pin_threads, lat_irq_move) */
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -826,7 +828,8 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_video_mode, set->video_mode, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set->direct, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set->pll_lock, __ATOMIC_RELAXED);
-    pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; pthread_mutex_unlock(&G.mu);
+    pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
+    __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lost, set->lost, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hold_us, hold_us_of(set->hold), __ATOMIC_RELAXED);
@@ -1340,6 +1343,55 @@ static void rate_save(int last) {
     if (!later(LATER_RATES, path, text)) later_write(path, text, 0);
 }
 
+/* Ultra (dev.conf lat_pin, lat_irq): every interrupt starts on core 0, and the busy threads otherwise share cores with
+ * each other. The receiving thread (main: DSP rows and their decode) gets core 3 alone, the USB reader (FIFO 10) core 2
+ * with the USB host controller's interrupt, the picture threads core 1, HUD and OSD core 0 with the other interrupts.
+ * panel_fn looks again every 3 s: threads come and go with the pictures. docs/RESULTS.md: -1.2 ms, half the tears. */
+static void lat_irq_move(void) {
+    FILE *f = fopen("/proc/interrupts", "r");
+    if (!f) return;
+    char line[256]; int irq = -1;
+    while (fgets(line, sizeof line, f)) if (strstr(line, "xhci-hcd")) { irq = atoi(line); break; }
+    fclose(f);
+    if (irq <= 0) return;
+    char p[64], cur[32] = {0};
+    snprintf(p, sizeof p, "/proc/irq/%d/smp_affinity", irq);
+    f = fopen(p, "r"); if (f) { if (!fgets(cur, sizeof cur, f)) cur[0] = 0; fclose(f); }
+    if (strtoul(cur, NULL, 16) == 4u) return;
+    f = fopen(p, "w"); if (!f) return;
+    fputs("4", f); fclose(f);
+    fprintf(stderr, "open_ofdm: lat_irq: irq %d (xhci) to core 2, was %s", irq, cur[0] ? cur : "?\n");
+}
+static void lat_pin_threads(void) {
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    const pid_t me = getpid();
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const pid_t t = (pid_t)atoi(e->d_name);
+        if (t <= 0) continue;
+        char p[64], comm[32] = "";
+        snprintf(p, sizeof p, "/proc/self/task/%d/comm", (int)t);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        if (!fgets(comm, sizeof comm, f)) comm[0] = 0;
+        fclose(f);
+        comm[strcspn(comm, "\n")] = 0;
+        struct sched_param sp;
+        const int rt = sched_getscheduler(t) == SCHED_FIFO && sched_getparam(t, &sp) == 0 ? sp.sched_priority : 0;
+        int core = -1;
+        if (t == me) core = 3;
+        else if (!strcmp(comm, "open_ofdm_view") && rt == 10) core = 2;
+        else if (!strcmp(comm, "oo_pic") || !strcmp(comm, "disp_frame_recy")) core = 1;
+        else if (!strcmp(comm, "oo_hud") || !strcmp(comm, "oo_osd")) core = 0;
+        if (core < 0) continue;
+        cpu_set_t cs;
+        CPU_ZERO(&cs); CPU_SET(core, &cs);
+        sched_setaffinity(t, sizeof cs, &cs);
+    }
+    closedir(d);
+}
+
 static void *panel_fn(void *arg) {
     (void)arg;                                  /* (the live context: its pictures are hud_sample's now) */
     pin_core(-1);
@@ -1360,6 +1412,11 @@ static void *panel_fn(void *arg) {
         const int direct = __atomic_load_n(&g_direct, __ATOMIC_RELAXED), native = __atomic_load_n(&g_aspect, __ATOMIC_RELAXED) == 1;
         beam_t bm;
         if (direct) screen_tick();                             /* nothing is handed over that would tell the rhythm */
+        {   /* Ultra: lat_pin, lat_irq (above) */
+            static uint64_t pinned;
+            const int pin = __atomic_load_n(&g_lat_pin, __ATOMIC_RELAXED), irq = __atomic_load_n(&g_lat_irq, __ATOMIC_RELAXED);
+            if ((pin || irq) && now - pinned > 3000000u) { pinned = now; if (pin) lat_pin_threads(); if (irq) lat_irq_move(); }
+        }
         screen_beam(&bm);
         int say;
         const int rec = want || ours ? word_read(rec_file) : REC_OFF;
@@ -3126,8 +3183,10 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set.panel_90, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set.direct, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set.pll_lock, __ATOMIC_RELAXED);
-    gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct;
-    fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d\n", set.pll_ahead, set.pll_pct);
+    gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct; gl_match_in = set.lat_match && set.pll_lock;
+    __atomic_store_n(&g_lat_pin, set.lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set.lat_irq, __ATOMIC_RELAXED);
+    fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d; lat_pin %d lat_irq %d lat_match %d\n", set.pll_ahead, set.pll_pct,
+            set.lat_pin, set.lat_irq, set.lat_match);
     __atomic_store_n(&g_inline_row, set.inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hide, set.hide, __ATOMIC_RELAXED);
     __atomic_store_n(&g_conceal, set.conceal, __ATOMIC_RELAXED);

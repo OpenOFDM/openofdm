@@ -111,6 +111,10 @@ static const uint32_t SEQ_NEG[2][(OFDM_EQ_NB + 31) / 32] = {   /* carrier -444 +
       0xd1a3c72eu, 0x95b9db3cu, 0x6ce1428fu, 0xf3e7cf36u, 0xd5a95a3cu, 0x128624ebu, 0x00abf548u }
 };
 static uint8_t g_seq[2][OFDM_EQ_NB];        /* the bit of a sign as sent: 1 for + */
+/* fe_seq's tables: d (a data carrier in all four phases) and (sign ^ 1) & d, so a carrier's agreement is (q & d) ^ t;
+ * and how many data carriers each half has */
+static uint8_t g_seq_d[OFDM_EQ_NB], g_seq_t[2][OFDM_EQ_NB];
+static int g_seq_n[2];
 
 static void layout_init(void) {
     if (g_lay_ready) return;
@@ -156,6 +160,13 @@ static void layout_init(void) {
     }
     for (int q = 0; q < 2; q++)
         for (int i = 0; i < OFDM_EQ_NB; i++) g_seq[q][i] = !(SEQ_NEG[q][i >> 5] >> (i & 31) & 1u);
+    g_seq_n[0] = g_seq_n[1] = 0;
+    for (int i = 0; i < OFDM_EQ_NB; i++) {
+        const uint8_t d = g_lay.all_data[B0 + i] & 1u;
+        g_seq_d[i] = d;
+        for (int q = 0; q < 2; q++) g_seq_t[q][i] = (uint8_t)((g_seq[q][i] ^ 1u) & d);
+        g_seq_n[i >= OFDM_EQ_NB / 2] += d;
+    }
     g_lay_ready = 1;
 }
 
@@ -525,7 +536,28 @@ static void fe_mode_changed(ofdm_frontend_t *fe) {
 }
 
 /* What a symbol's signs say: the mean of the two halves' |correlation| with SEQ_FILL, SEQ_SYNC */
+static void fe_seq_ref(const uint8_t *restrict q, float out[2]) __attribute__((unused));
+/* The same, 16 carriers a step (bit-exact with fe_seq_ref, test/seq_bc_test.c) */
+static int seq_same(const uint8_t *restrict q, const uint8_t *restrict t, int from, int to) {
+    int same = 0, i = from;
+#if defined(__aarch64__)
+    uint8x16_t acc = vdupq_n_u8(0);
+    const uint8x16_t one = vdupq_n_u8(1);
+    for (; i + 16 <= to; i += 16)       /* at most 28 steps a half: no u8 lane overflows */
+        acc = vaddq_u8(acc, vandq_u8(veorq_u8(vandq_u8(vld1q_u8(q + i), vld1q_u8(g_seq_d + i)), vld1q_u8(t + i)), one));
+    same = (int)vaddlvq_u8(acc);
+#endif
+    for (; i < to; i++) same += ((q[i] & g_seq_d[i]) ^ t[i]) & 1;
+    return same;
+}
 static void fe_seq(const uint8_t *restrict q, float out[2]) {
+    q += B0;
+    for (int k = 0; k < 2; k++) {
+        const int a = seq_same(q, g_seq_t[k], 0, OFDM_EQ_NB / 2), b = seq_same(q, g_seq_t[k], OFDM_EQ_NB / 2, OFDM_EQ_NB);
+        out[k] = (float)(abs(2 * a - g_seq_n[0]) + abs(2 * b - g_seq_n[1])) / (float)g_lay.n_all_data;
+    }
+}
+static void fe_seq_ref(const uint8_t *restrict q, float out[2]) {
     for (int k = 0; k < 2; k++) {
         int sum = 0;
         for (int h = 0; h < 2; h++) {
