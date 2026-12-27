@@ -106,6 +106,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->direct = 0;
     s->pll_ahead = 250;
     s->pll_pct = 90;
+    s->lat_pin = s->lat_irq = s->lat_match = 0;   /* ultra: on, before dev.conf is read */
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
     s->panel_rows = 0;
@@ -180,6 +181,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     if (get(&c, "engine", v, sizeof v)) s->race = !strcmp(v, ENGINE_MENU_ULTRA) ? 2 : !strcmp(v, ENGINE_MENU_RACE) ? 1 : 0;
     if (s->race >= 1) s->panel_rows = s->panel_90 = 1;
     if (s->race >= 2) s->direct = s->pll_lock = s->inline_row = 1;
+    if (s->race >= 2) { s->lat_pin = s->lat_irq = s->lat_match = 1; s->pll_pct = 95; }   /* ultra: docs/RESULTS.md, 3.314 ms */
     FLAG("direct", direct);
     FLAG("pll_lock", pll_lock);
     FLAG("inline_row", inline_row);
@@ -213,6 +215,9 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     }
     if (get(&c, "agc_max", v, sizeof v)) s->agc_max = atoi(v);
     if (get(&c, "pll_ahead", v, sizeof v)) { const int k = atoi(v); if (k >= 0 && k <= 3000) s->pll_ahead = k; }
+    FLAG("lat_pin", lat_pin);
+    FLAG("lat_irq", lat_irq);
+    FLAG("lat_match", lat_match);
     if (get(&c, "pll_pct", v, sizeof v)) { const int k = atoi(v); if (k >= 50 && k <= 99) s->pll_pct = k; }
     if (get(&c, "lo_offset", v, sizeof v)) {    /* kHz, -500..500, instead of the default (never added to it); unknown: the default */
         const int k = atoi(v);

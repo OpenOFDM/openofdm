@@ -55,7 +55,28 @@ static inline void bc_symbol(bad_carriers_t *b, size_t at) {
 
 /* the block of n cells from cell `from` of the picture, odd: coded as no encoder does. Blocks come in the order of the
  * picture (bc_block walks on from the last symbol it was in). */
+static inline void bc_block_ref(bad_carriers_t *b, size_t from, int n, int odd);
+/* The same in runs within one symbol (bit-exact with bc_block_ref, test/seq_bc_test.c) */
 static inline void bc_block(bad_carriers_t *b, size_t from, int n, int odd) {
+    if (b->n_at == 0 || from < b->at[0]) return;
+    int s = b->walk < b->n_at ? b->walk : b->n_at - 1;
+    while (s > 0 && from < b->at[s]) s--;
+    for (int i = 0; i < n;) {
+        const size_t c = from + (size_t)i;
+        while (s + 1 < b->n_at && c >= b->at[s + 1]) s++;
+        const size_t p = c - b->at[s];
+        if (p >= BC_POS) return;                          /* the picture's last symbol, without the one after it */
+        size_t run = (size_t)(n - i);
+        if (s + 1 < b->n_at && b->at[s + 1] - c < run) run = b->at[s + 1] - c;
+        if (p + run > BC_POS) run = BC_POS - p;
+        uint32_t *restrict all = b->all + p, *restrict od = b->odd + p;
+        const uint32_t o = odd != 0;
+        for (size_t j = 0; j < run; j++) { all[j]++; od[j] += o; }
+        i += (int)run;
+    }
+    b->walk = s;
+}
+static inline void bc_block_ref(bad_carriers_t *b, size_t from, int n, int odd) {
     if (b->n_at == 0 || from < b->at[0]) return;
     int s = b->walk < b->n_at ? b->walk : b->n_at - 1;
     while (s > 0 && from < b->at[s]) s--;

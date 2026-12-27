@@ -31,6 +31,9 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **`dev.conf` `lo_offset` and `agc_max`** apply to DSP.
 - **Raw IQ recorder**, as on the Goggles 3: 8+8 bits at 30.72 MS/s, or 6+6 at 27 MS/s with `iq_bits=6`. OK starts and stops it.
 - **`pll_lock`** (DSP ultra) holds the panel's clock on the N3 too.
+- **DSP ultra's 3.25 ms changes** (below) on the N3: the faster symbol decoding and `pll_pct=95` apply as they are.
+  `lat_pin` and `lat_irq` run as on the Goggles 3, but the N3's thread names and USB interrupt have not been looked at;
+  what they do not find they leave alone. `lat_match` does nothing: the N3's panel timing is fixed. No latency measured.
 
 ### All goggles
 
@@ -38,6 +41,18 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   painted over from beside them; nothing old is shown. From about 15 % of the picture broken on it does nothing at all, so a
   weak signal is shown as it came. DSP and E3T, both goggles. Simulated only, not tried on the goggles yet
   ([SETTINGS.md](docs/SETTINGS.md#sparkles-only)).
+
+### DSP ultra: 3.249 ms (Spacebug)
+
+- **`DSP ultra` is now the 3.25 ms mode** (Goggles 3, test, Advanced settings). On Spacebug's photodiode bench, 720p60, dark room:
+  **3.249 ms** from the LED to the first change on the panel (installed on the goggles), HDZero goggles **3.823 ms** with the same
+  camera and VTX; before 5.03 ms. The 26 Dec development version was steady over 30 minutes (3.305–3.358 ms run to run). [RESULTS.md](docs/RESULTS.md#dsp-ultra-with-the-timing-changes-spacebug-26-and-27-dec)
+- What ultra turns on in addition: the busy threads on cores of their own (`lat_pin`), the USB interrupt beside the reader
+  (`lat_irq`), the panel scanning as fast as the rows come in (`lat_match`), and the sync after 95 % instead of 90 % of what
+  pictures needed (`pll_pct`). Each can be turned off in `dev.conf`. [ULTRA_RACE_VARIANT.md](docs/ULTRA_RACE_VARIANT.md#ultra-at-325-ms)
+- About one picture in 400 (0.25 %) has a band of rows a refresh late. Ultra keeps core 3 for the picture: lossless recording with
+  ultra is not measured.
+- `DSP (recommended)` stays the default and is unchanged; so is `DSP race`.
 
 ## [v0.2.4] – recordings on the goggles, settings in tabs, choose your antennas
 

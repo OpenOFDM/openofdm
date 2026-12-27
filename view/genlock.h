@@ -43,6 +43,8 @@
 #define GL_AHEAD_PLL gl_ahead_pll /* closed-loop media0_pll margin, dev.conf pll_ahead (default 250 us) */
 static double gl_ahead_pll = 250.0;
 static int gl_pll_pct = 90;         /* percentile of the needs with the PLL, dev.conf pll_pct */
+static int gl_match_in = 0;         /* dev.conf lat_match (ultra: on), with the PLL only: the panel as fast as the rows come in */
+#define GL_MATCH_PPM 150.0          /* lat_match: the most a choice may be off the camera's rate; the PLL takes that up */
 #define GL_HAND     1750.0      /* from the first row written to the sync: BEAM_LATCH and thermal drift margin */
 #define GL_PLL_MAX_PPM  200.0   /* max pixel-clock trim (+-200 ppm around GL_BASE..0, safely inside TRIM_MOST=250 ppm) */
 #define GL_PLL_STEP_PPM 4.0     /* max ppm change per control tick (smooth MIPI DSI tracking) */
@@ -175,7 +177,11 @@ static inline void gl_timing(double T, double in, int *h, int *v) {
     *h = 0; *v = 0;
     for (int i = GL_V_MIN; i <= GL_V_MAX; i++) {
         const double k = ceil(want / i);
-        const double cost = (k * i / want - 1.0) * 150e6 + fabs(k / BEAM_PIXELS - in) * 1080.0 / 2.0;
+        const double err = k * i / want - 1.0;
+        /* lat_match (with the PLL only): the PLL takes up a rate a little off, so the panel that scans as fast as rows come
+         * in wins, within GL_MATCH_PPM. With direct writes a panel faster than the rows only waits on its last rows */
+        const double cost = gl_match_in ? (err > GL_MATCH_PPM * 1e-6 ? 1e12 : 0.0) + fabs(k / BEAM_PIXELS - in) * 1e6 + err * 1e3
+                                        : err * 150e6 + fabs(k / BEAM_PIXELS - in) * 1080.0 / 2.0;
         if (cost < best) { best = cost; *h = (int)k; *v = i; }
     }
 }

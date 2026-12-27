@@ -27,3 +27,34 @@ This variant builds directly on the calibrated 4-antenna Race Mode build (`feat/
 - `inl=<N>`: number of frames decoded via the zero-hop inline DSP front-buffer path in the 2 s window.
 - `pll=<±X.X>ppm`: active closed-loop `media0_pll` fractional pixel-clock trim when `pll_lock` is engaged.
 - `chunks/2s=<N>`: automatically reflects `4`-symbol chunks (~`12,784/2s` at 27 MS/s, ~`8,050/2s` at 17 MS/s) when `S2_DEMOD_ULTRA_CHUNK` is active.
+
+## Ultra at 3.25 ms
+
+`DSP ultra` now also turns on three changes on the goggles' side and a later genlock percentile. Each has its own `dev.conf`
+key, so any one can be turned off again (`lat_pin=0` and so on). Measured on Spacebug's photodiode bench, 720p60
+([RESULTS.md](RESULTS.md#dsp-ultra-with-the-timing-changes-spacebug-26-and-27-dec)): first change **5.03 → 3.249 ms** (installed on the goggles), HDZero
+goggles 3.823 ms on the same bench.
+
+| Change | `dev.conf` | What it does | Measured |
+|---|---|---|---|
+| **Threads on cores of their own** | `lat_pin=1` | The receiving thread (DSP rows and their decode) alone on core 3, the USB reader on core 2, the picture threads on core 1, HUD and OSD on core 0. Looked at again every 3 s. Before, the decode thread (94 % of a core) was preempted about 2,900 times a second by the reader and picture threads | **−1.2 ms**, the largest |
+| **USB interrupt beside the reader** | `lat_irq=1` | Every interrupt on the G3 starts on core 0. The USB host controller's (`xhci-hcd`) goes to core 2, where the reader waits for it, through `/proc/irq/N/smp_affinity`. Not put back on exit; a restart of the goggles does | Torn pictures halved |
+| **Panel scan matched to the rows** | `lat_match=1` | With `pll_lock` the PLL takes up a rate a little off, so `gl_timing` picks the line count that makes the panel scan as fast as rows come in over the air (within 150 ppm) instead of the one nearest the camera's rate. A faster panel only waits on its last rows | **−0.35 ms**, refresh start spread 0.47 → 0.11 ms |
+| **Genlock percentile** | `pll_pct=95` (was 90) | The sync goes after 95 % of what pictures needed instead of 90 % | Fewer torn pictures for little latency |
+
+`lat_match` acts only with `pll_lock` (on in ultra). `lat_pin` and `lat_irq` change only open_ofdm_view's own threads and
+the one interrupt; nothing is written to `/system`, `/vendor` or flash. `DSP (recommended)` and `DSP race` are unchanged.
+
+Tradeoffs: core 3 is reserved for the receiving thread, so work added to it (lossless recording, for instance) takes the gain
+back; recording was off in the soaks. The remaining torn pictures (about 0.25 %; 0.36 % in the 26 Dec soaks) come mostly from the radio sometimes holding a
+chunk for up to 1.3 ms; `pll_ahead=420` cuts them to about 0.11 % for +0.44 ms.
+
+The same build also decodes the sequence and block-check of each symbol with NEON (`view/bad_carriers.h`,
+`view/ofdm_rx_dsp.c`): bit-exact against the C versions (`test/seq_bc_test.c`), less time on the receiving core.
+
+### On the Goggles N3
+
+Not measured and not tried on the goggles. The NEON decoding and `pll_pct=95` apply as they are. `lat_pin` and `lat_irq` are
+on with `DSP ultra` as on the Goggles 3; the N3 has four cores too, but whether its threads and USB interrupt have the same
+names is not checked (`lat_irq` says so in the log when it moves the interrupt). `lat_match` has no effect: the N3's panel
+timing stays as DJI set it, only its clock is trimmed. The figures above are from the Goggles 3.
