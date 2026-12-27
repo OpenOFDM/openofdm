@@ -256,6 +256,17 @@ static uint32_t dispatch(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
             s2_amt_lite_rf_stop(mailbox.tune.ant_mask);
             return st;
         }
+#if defined(S2_N3_DOOR2)
+        {
+            uint32_t base = 0u, stride = 0u, words = 0u, wr0 = 0u;
+            mailbox.door2_en          = s2_amt_lite_rxdfe_door2_info(&base, &stride, &words, &wr0);
+            mailbox.door2_ring_base   = base;
+            mailbox.door2_lane_stride = stride;
+            mailbox.door2_ring_words  = words;
+            mailbox.door2_wr0         = wr0;
+            cm7_dmb();
+        }
+#endif
         mailbox.state = S2_AMT_LITE_RUNNING;
         return S2_AMT_LITE_OK;
     }

@@ -5,6 +5,11 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **Goggles N3: *Recording* has the choice *AVI (60 fps)*** (not tried from the menu); before it was the test key `avi=1`.
+
+- **BACK in the live picture goes back to the channel list** (N3 and Goggles 3, not tried on either), when the channel was
+  picked there. From there BACK twice more returns to DJI.
+
 ### Goggles N3: closer to the Goggles 3 (not tried on the goggles yet)
 
 - **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
@@ -19,7 +24,7 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **Narrow band (540p60) with DSP**: the RF band setting is no longer ignored. No 540p60 transmitter to test it with.
   With *Auto*, a channel without a picture is also tried narrow, as on the Goggles 3.
 - **`dev.conf` `lo_offset` and `agc_max`** apply to DSP.
-- **Raw IQ recorder**: 6+6 bits at 27 MS/s (8+8 bits stays on the Goggles 3). OK starts and stops it.
+- **Raw IQ recorder**, as on the Goggles 3: 8+8 bits at 30.72 MS/s, or 6+6 at 27 MS/s with `iq_bits=6`. OK starts and stops it.
 - **`pll_lock`** (DSP ultra) holds the panel's clock on the N3 too.
 
 ### All goggles
@@ -83,6 +88,9 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   after connecting. Older goggles builds ignore the packet, so a client that sends it works with both.
 
 ### 16-bit engine
+
+- **Goggles N3: `DSP 16-bit (test)` ported** (not tried on the goggles). The N3 keeps its own RF chip driver and gets only
+  the 16-bit capture. Without its images the usual 8-bit engine starts and the log says so.
 
 - **Fixed: `DSP 16-bit (test)` stopped with *Radio restarts* when no picture came within 2 s.** With *Video mode* on `Auto`
   the search went on to 540p60, which this firmware cannot receive. It stays on the wide band now, and says so when

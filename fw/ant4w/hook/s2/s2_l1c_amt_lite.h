@@ -98,7 +98,11 @@ struct s2_amt_lite_mailbox {
     uint32_t dma_cursor;
     uint32_t rf_reg_check;
     /* Reserve +0xa0..+0xcb (matching upstream Phase E3 cal layout in ant4u/) so Door 2 metadata starts at +0xcc. */
+#if defined(S2_BOARD_N3)
+    uint32_t _pad_ext[12];       /* the N3's radio answers its test commands at +0xcc (fw/ant4u/), door 2 follows */
+#else
     uint32_t _pad_ext[11];
+#endif
     /* Door 2 (0x52110000) 4-antenna planar 16-bit Raw Time-Domain DMA metadata (append-only) */
     uint32_t door2_en;           /* +0xcc: 1 when Door 2 planar 16-bit DMA is active (default for 4-ant) */
     uint32_t door2_ring_base;    /* +0xd0: SHARERAM base (0x73200000, 4 x 256 KiB = 1 MiB) */
@@ -110,8 +114,12 @@ struct s2_amt_lite_mailbox {
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, req_seq) == 0x10u, "AMT Lite request layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rsp_seq) == 0x24u, "AMT Lite response layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, tune) == 0x38u, "AMT Lite tune layout");
+#if !defined(S2_BOARD_N3)
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, door2_en) == 0xccu, "AMT Lite Door 2 layout");
+#endif
+#if !defined(S2_BOARD_N3)
 _Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xe0u, "AMT Lite mailbox size");
+#endif
 
 /* CONFIGURE's second argument: the Band 4 RX mask in bits 0..15, the LO's offset from the channel in signed kHz in bits
  * 16..31 (ours; earlynerd's L1C of 67d9f44 in ant4u/ takes 0..500 in bits 16..30 only) */

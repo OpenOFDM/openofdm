@@ -13,6 +13,8 @@
 #include "dev_conf.h"
 
 enum { OFDM_REC_OFF, OFDM_REC_DJI, OFDM_REC_LOSSLESS, OFDM_REC_BOTH };
+/* The N3's fifth choice: "Lossless" to every part of the mod, written as an AVI by the viewer (settings.h avi) */
+#define OFDM_REC_AVI_NAME "AVI (60 fps)"
 enum { OFDM_REC_START_SWITCH, OFDM_REC_START_PICTURE };
 
 static const char *const OFDM_REC_MODES[] = { "Off", "DJI (30 fps)", "Lossless (60 fps)", "Both", NULL };
@@ -20,6 +22,7 @@ static const char *const OFDM_REC_STARTS[] = { "Switch or button", "Automatic", 
 
 /* OFDM_REC_* of a value of "recording" (have_rec) or else of the old "cells" (have_cells); -1 neither tells */
 static inline int ofdm_rec_mode_of(const char *rec, const char *cells) {
+    if (rec && !strcmp(rec, OFDM_REC_AVI_NAME)) return OFDM_REC_LOSSLESS;
     if (rec)
         for (int i = 0; OFDM_REC_MODES[i]; i++)
             if (!strcmp(rec, OFDM_REC_MODES[i])) return i;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* The AVI recorder: 30 pictures a second as the screen shows them, through the goggles' JPEG encoder, into an MJPEG AVI
+/* The AVI recorder: 60 pictures a second as the screen shows them, through the goggles' JPEG encoder, into an MJPEG AVI
  * (avi_file.h) that a computer plays as it is. The encoder reads the screen's own buffer: nothing is copied for it.
  * A thread encodes, another writes; a card or an encoder that is too slow costs pictures of the recording (the one before
  * is repeated there, so the file keeps true speed), never time of the live picture. */
@@ -8,8 +8,8 @@
 #include <stdint.h>
 #include "screen.h"
 
-#define AVI_REC_FPS  30
-#define AVI_REC_MBIT 30                 /* what the encoder is asked for: ~125 KB a picture */
+#define AVI_REC_FPS  60
+#define AVI_REC_MBIT 60                 /* what the encoder is asked for: ~125 KB a picture */
 
 /* the receiver's loop, a few times a second; wish and on as cells_rec_poll() */
 void avi_rec_poll(const char *wish, int on);

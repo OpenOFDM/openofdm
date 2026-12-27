@@ -294,6 +294,10 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     if (s->conceal != 1) s->doubt_cells = 0;
 
     s->recording = ofdm_rec_mode(c.cfg);
+    {
+        char r[40];
+        s->avi = c.cfg && ofdm_conf_value(c.cfg, "recording", r, sizeof r) && !strcmp(r, OFDM_REC_AVI_NAME);
+    }
     s->rec_start = ofdm_rec_start(c.cfg);
     s->cells = ofdm_rec_cells(s->recording);
 #undef FLAG

@@ -657,13 +657,13 @@ static int tp_step(const char *data_dir, const char *run_dir, int restart) {
 }
 
 /* ---- IQ: opened from the page Settings, tab More (channels --iq-menu) ---- */
-/* 1: the recorder, 2: the stream, 0: closed. The N3 has no recorder */
+/* 1: the recorder, 2: the stream, 0: closed */
 static int iq_page(tg_ui *ui) {
     static const struct { const char *name, *text; int is; } R[] = {
         { "IQ recorder", "Raw radio samples to the SD card, no picture", 1 },
         { "IQ stream", "Raw radio samples and logs over USB-C, no picture", 2 },
     };
-    const int first = TG_CAPS_WIDE ? 0 : 1, n = 2, h = CH_POPUP ? 110 : 150, pad = CH_POPUP ? 18 : 28;
+    const int first = 0, n = 2, h = CH_POPUP ? 110 : 150, pad = CH_POPUP ? 18 : 28;
     for (int sel = first;;) {
         kit_page(ui, "IQ", "");
         for (int i = first; i < n; i++) {
@@ -847,6 +847,8 @@ int main(int argc, char **argv) {
     snprintf(osd_s, sizeof osd_s, "%d", osd);
 
     char bin[256];
+    if (ui && !g_iq && !g_iq_net) setenv(OFDM_LIST_ENV, "1", 1);      /* picked on the list: BACK comes back to it */
+    else unsetenv(OFDM_LIST_ENV);
     execl(ofdm_view_bin(bin, sizeof bin), "open_ofdm_view", "-f", freq_s, "--band", band, "--gain", gain_s, "--osd", osd_s, g_iq_net ? "--iq-capture" : g_iq ? "--iq" : (char *)NULL, (char *)NULL);
     return 1;
 }

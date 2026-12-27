@@ -92,7 +92,7 @@ git clone --branch dev https://github.com/OpenOFDM/openofdm
 
 1. On the goggles open **Apps → OpenOFDM**.
 2. Pick your channel or press **Scan**. **UP / DOWN** changes the channel.
-3. **BACK** leaves the mod and brings the DJI radio back.
+3. **BACK** in the picture goes back to the channel list. From the list, **BACK** twice leaves the mod and brings the DJI radio back.
 
 **Settings** and **Recordings** are in the channel list, below the bands. How to record and get an MP4: [README](../README.md#record-and-get-an-mp4). What each setting does: [SETTINGS.md](SETTINGS.md).
 
@@ -108,7 +108,7 @@ More answers: <https://openofdm.org/help>.
 | The firmware is not supported | The goggles are not on `01.00.1600`. Do not go on |
 | Black picture, no picture | In **Settings → Radio** set **Engine** to `DSP (recommended)` (the default), or to `E3T` for 540p60. For 720p60 you can also set **RF band** to `Wide` (with **Settings → More → Advanced settings** on). Press **BACK** and open the channel again. Channels L1 to L3 are too low for the goggles' radio. Check the VTX channel and power |
 | Picture breaks up | Expected at distance. Check that **Engine** is `DSP (recommended)`, and the antennas and power of the VTX |
-| Goggles stuck in the mod | **BACK**. If nothing reacts: restart the goggles (a try in RAM is gone then) |
+| Goggles stuck in the mod | **BACK** until DJI's screen is back. If nothing reacts: restart the goggles (a try in RAM is gone then) |
 
 **Logs.** The easiest way is <https://openofdm.org/logs>. On the goggles: **More → tinkerglass → Logs**, then choose **OpenOFDM**. On the computer:
 
@@ -123,7 +123,7 @@ Look through a log before you post it. Ask on [Discord](https://discord.gg/6zQ3A
 
 | You want | Do |
 |---|---|
-| The DJI radio back now | **BACK** in the mod |
+| The DJI radio back now | **BACK** in the mod: three times from the live picture |
 | End a try in RAM | Restart the goggles |
 | Remove only OpenOFDM | **Remove OpenOFDM** on <https://openofdm.org/install>. tinkerglass and your other mods stay |
 | Remove tinkerglass completely | **Remove tinkerglass and all mods** on the same page. It asks if the mods' settings go too. CLI: `./tg uninstall` (`--purge` also deletes settings and data) |

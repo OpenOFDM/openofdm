@@ -51,6 +51,8 @@ static inline const char *ofdm_view_bin(char *out, size_t n)
  * are kept awake for OFDM_MENU_AWAKE_MS after it */
 #define OFDM_MENU_FILE "menu_used"
 #define OFDM_MENU_AWAKE_MS 60000
+/* Set by the channel list when it starts the viewer: BACK in the live picture opens the list again */
+#define OFDM_LIST_ENV "OPEN_OFDM_FROM_LIST"
 #define OFDM_SIDE_ENV "OPEN_OFDM_SIDE"      /* set by Recordings when it goes back to the list: its line is in focus */
 /* Another program of the mod's ("channels"), beside the receiver's */
 static inline const char *ofdm_bin(char *out, size_t n, const char *name)

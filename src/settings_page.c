@@ -169,8 +169,7 @@ static void step(set_t *s, int r, int dir) {
         for (char *p = strtok_r(o, "|", &save); p && n < VALUES; p = strtok_r(NULL, "|", &save)) {
             if (!strcmp(p, v->v)) at = n;
             else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
-            /* the N3 has no 16-bit engine yet: the choice would give the usual one */
-            else if (!TG_CAPS_WIDE && !strcmp(p, "DSP 16-bit (test)")) continue;
+            else if (TG_CAPS_WIDE && !strcmp(p, "AVI (60 fps)")) continue;      /* the N3's: it has the JPEG encoder */
             opt[n++] = p;
         }
         if (!n) return;

@@ -128,6 +128,7 @@ static int screen_wait_cb(void) {
 static pthread_t g_key_th;
 static int g_key_started = 0;
 static volatile int g_keys_quit = 0;   /* ends the key thread without stopping the receiver (fallback path) */
+static volatile int g_back = 0;        /* the live picture was left with BACK */
 static volatile int g_cam_view = 0;    /* DJI's camera view has the screen (cam_fn): BACK closes it, the rest is DJI's */
 static void cam_close_ask(void);
 
@@ -225,7 +226,7 @@ static void *key_thread(void *arg) {
                     if (ev[i].value == 0) right.down = 0;
                     continue;
                 }
-                if (ev[i].code == TG_KEY_BACK_CODE) { g_stop = 1; break; }
+                if (ev[i].code == TG_KEY_BACK_CODE) { g_back = 1; g_stop = 1; break; }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
                 if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE) {      /* in the IQ recorder OK is its own */
                     const int now_on = __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) != 1;
@@ -620,7 +621,7 @@ static int      g_cells = 0;       /* the lossless recording may run (cells_rec.
 #if TG_TUNE_LAYOUT == 2
 static int      g_avi = 0;         /* and it is the AVI one (avi_rec.h) */
 static int      g_n3_avi = 0;      /* test.txt avi = 1: Recording "Lossless" writes the AVI one instead (the N3 only) */
-#define AVI_WANTED(s) (g_n3_avi && (s)->recording == OFDM_REC_LOSSLESS && screen_jpeg())
+#define AVI_WANTED(s) ((g_n3_avi || (s)->avi) && (s)->recording == OFDM_REC_LOSSLESS && screen_jpeg())
 #endif
 static int      g_c2d = 0;         /* strips for the 2D unit (c2d.h), 0: upscale.c */
 static int      g_hide = 0;        /* draw blocks received badly softer (ofdm_blocks.h soft) */
@@ -661,7 +662,7 @@ static uint64_t g_rx_until;        /* us: the HUD has it in place of the mode un
 
 static int rx_wanted(const ofdm_settings_t *set) {
     return set->rx | (set->rx != OFDM_RX_FLOWN && set->dc_frame ? RX_DC : 0)
-                   | (set->rx == OFDM_RX_V4 && set->pair && set->diversity ? RX_PAIR : 0)
+                   | (TG_CAPS_WIDE && set->rx == OFDM_RX_V4 && set->pair && set->diversity ? RX_PAIR : 0)   /* the N3 has no pair hook */
                    | (set->rx == OFDM_RX_V4 && set->ant_fast ? RX_ANT_FAST : 0)
                    | (set->rx == OFDM_RX_V4 && set->look_short ? RX_LOOK_SHORT : 0);
 }
@@ -2859,7 +2860,7 @@ static void s2_load_test(live_ctx_t *ctx, const char *hook_path, int freq_mhz) {
 /* ---- The IQ recorder (iq_rec.h): the radio's samples to the SD card, no picture, nothing decoded ----
  * A page of its own (channels --iq, the viewer's --iq). READY: the radio streams and its level shows, nothing is written.
  * OK or Record begins a recording, the same again ends it, as often as wanted; BACK saves and leaves. One antenna
- * (dev.conf iq_ant, or the strongest at the start), the ring's 30.72 MS/s, 8+8 bits (iq_bits=6, and always on the N3: 27, 6+6). The gain: fixed
+ * (dev.conf iq_ant, or the strongest at the start), the ring's 30.72 MS/s, 8+8 bits (iq_bits=6: 27, 6+6). The gain: fixed
  * (iq_gain) or the E3T AGC, whose every change the sidecar lists with its sample. Drawn every 0.5 s; the writer logs the
  * card's speed every 2 s */
 typedef struct {
@@ -2898,7 +2899,7 @@ static void iq_rec_live(live_ctx_t *lctx, int freq_mhz, int gain_db, int use_nco
     char key_file[300], line[160];
     run_path(key_file, sizeof key_file, IQ_KEY_FILE);
     const int fixed = set->iq_gain != OFDM_IQ_GAIN_AUTO;
-    const int six = !TG_CAPS_WIDE || set->iq_bits == 6;       /* the N3's USB and hook do not take 8+8 bits */
+    const int six = set->iq_bits == 6;
     const int bits = six ? 6 : 8;
     int gain = fixed ? set->iq_gain : gain_db;
     lctx->band = OFDM_BAND_WIDE;
@@ -5149,6 +5150,7 @@ out_screen:
     pthread_mutex_destroy(&lctx.screen_mu);
     keys_stop();
     later_stop();
+    if (back < 0) g_back = 0;                                  /* no radio: no list to pick from */
     if (back < 0) write_home_status("red", "Radio off", "Switch the goggles off and on", "Off", 0);
     else write_home_status("grey", "Off", off_text(), "Off", 0);
     if (lock_fd >= 0) close(lock_fd);
@@ -5395,7 +5397,27 @@ static int n3_s2_live(int freq_mhz, int band_sel, int gain_db, int show_osd, con
     for (int f = 0; f < 5; f++)
         snprintf(file[f], sizeof file[f], "%.*s%s", slash ? (int)(slash + 1 - hook_path) : 0, hook_path,
                  f == 0 && g_n3_s2_level ? ap_level : name[f]);
-    const dsp_files_t files = { file[0], file[1], file[2], file[3], file[4], 4, 0 };
+    dsp_files_t files = { file[0], file[1], file[2], file[3], file[4], 4, 0 };
+    /* "DSP 16-bit (test)": fw/ant4w/'s images built for the N3, and the N3's radio program with door 2 */
+    static char wfile[4][320];
+    int wide = 0;
+    if (fol && ofdm_dsp4_bits16(set)) {
+        const char *const w[4] = { doubts ? "ap_ofdm4wd_lv.bin" : "ap_ofdm4w_lv.bin", "cp_ofdm4w.bin", "l1c_ofdm4wn.bin",
+                                   doubts ? "dsp_rpc4wd.bin" : "dsp_rpc4w.bin" };
+        wide = 1;
+        for (int f = 0; f < 4; f++) {
+            snprintf(wfile[f], sizeof wfile[f], "%.*s%s", slash ? (int)(slash + 1 - hook_path) : 0, hook_path, w[f]);
+            if (access(wfile[f], R_OK) != 0) wide = 0;
+        }
+        if (wide) {
+            files.ap = wfile[0]; files.cp = wfile[1]; files.l1c = wfile[2]; files.rpc = wfile[3];
+            files.wide_only = 1;
+            fprintf(stderr, "open_ofdm: N3 DSP engine: 16-bit samples of all 4 antennas (test; %s, %s, %s, %s)\n",
+                    w[0], w[1], w[2], w[3]);
+        }
+    }
+    if (set->bits16 && !wide) fprintf(stderr, "open_ofdm: N3 DSP engine: no 16-bit images for these settings, 8 bits\n");
+    s2_radio_set_bits16(wide);
     if (g_n3_s2_trim) unsetenv("OFDM_NO_AMT_TRIM");
     else setenv("OFDM_NO_AMT_TRIM", "1", 1);
     if (g_n3_s2_dcoc) unsetenv("OFDM_NO_DCOC");
@@ -5418,12 +5440,13 @@ static int n3_s2_live(int freq_mhz, int band_sel, int gain_db, int show_osd, con
     s2_radio_set_chunk(set->race);                   /* DSP race, ultra: the AP sends 8 or 4 symbols at a time */
     if (set->race) fprintf(stderr, "open_ofdm: N3 DSP engine: %s, %d symbols at a time\n",
                            set->race >= 2 ? "DSP ultra" : "DSP race", set->race >= 2 ? 4 : 8);
-    cells_rec_meta(-2, OFDM_ENGINE_DSP4, g_n3_s2_level ? ap_level : name[0]);    /* the lossless recording tells what it was received with */
+    cells_rec_meta(-2, OFDM_ENGINE_DSP4, wide ? strrchr(wfile[0], '/') ? strrchr(wfile[0], '/') + 1 : wfile[0]
+                                         : g_n3_s2_level ? ap_level : name[0]);    /* the lossless recording tells what it was received with */
     return run_live_dsp(freq_mhz, band_sel, 1, gain_db, show_osd, &files);
 }
 #endif
 
-int main(int argc, char **argv) {
+static int viewer_main(int argc, char **argv) {
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
     ofdm_blocks_init();
@@ -5684,4 +5707,16 @@ int main(int argc, char **argv) {
     if ((engine < 0 || g_iq_mode) && rf_bw == 0) rf_bw = 27;
     cells_rec_meta(-2, OFDM_ENGINE_E3T, "");
     return run_live(freq_mhz, band_sel, rf_bw, use_nco, gain_db, show_osd, hook_path);
+}
+
+/* BACK in a picture picked on the channel list opens the list again, in this process, as Recordings does */
+int main(int argc, char **argv) {
+    const int from_list = getenv(OFDM_LIST_ENV) != NULL;
+    unsetenv(OFDM_LIST_ENV);
+    const int r = viewer_main(argc, argv);
+    if (r != 0 || !from_list || !g_back) return r;
+    for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
+    char bin[256];
+    execl(ofdm_bin(bin, sizeof bin, "channels"), "channels", (char *)NULL);
+    return r;
 }

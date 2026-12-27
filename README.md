@@ -28,7 +28,7 @@ It runs in your browser and uploads none of your files. No goggles? **Try the de
 - **Your OSD, your way:** size, position, brightness, and hide what you do not need. ★
 - **Picture looks:** Natural, Vivid, Night, Sun or your own colours. ★
 - **Signal lost?** The last picture stays while it searches.
-- **Easy way back:** BACK returns to DJI's radio for your O4 quads.
+- **Easy way back:** BACK returns to the channel list, and BACK from the list to DJI's radio for your O4 quads.
 
 ★ New in v0.2.4. On the Goggles N3 only the picture looks and the OSD.
 
@@ -59,7 +59,7 @@ OpenOFDM runs on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass), 
 
 ## Use
 
-- **UP / DOWN** changes the channel, **BACK** leaves.
+- **UP / DOWN** changes the channel, **BACK** goes back to the channel list.
 - **Push right** while watching to change brightness and colours.
 - **Settings:** Apps → OpenOFDM → Settings. For 540p60 set **Radio → Engine** to `E3T`. [All settings](docs/SETTINGS.md)
 
@@ -83,7 +83,7 @@ Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a min
 - **From OpenOFDM to Analog** without a restart.
 - **Panel follows the camera** (Goggles 3), so the delay does not grow. Bench tested, not flown.
 - **Goggles N3:** finds a weak signal again after a loss.
-- **For testers**, with Advanced settings only: IQ recorder (Goggles 3), IQ stream and a 16-bit engine.
+- **For testers**, with Advanced settings only: IQ recorder, IQ stream and a 16-bit engine (on the N3 not tried).
 
 All changes: [CHANGELOG.md](CHANGELOG.md)
 
