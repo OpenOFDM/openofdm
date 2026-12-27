@@ -21,7 +21,7 @@
 #endif
 
 /* How many symbols past the frame a picture is waited for. The N3 has a trial of one more: its short pictures
- * missed one symbol's cells, all with two of the symbols before not taken (docs/N3-TODO.md item 21). */
+ * missed one symbol's cells, all with two of the symbols before not taken. */
 #if TG_TUNE_LAYOUT == 2
 #define DSP_TAIL_END (OFDM_TAIL_END + 1)
 #else

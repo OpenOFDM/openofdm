@@ -73,8 +73,8 @@ For the N3 follow [docs/BUILD-N3.md](docs/BUILD-N3.md) instead. Before working o
 
 | Limit | Value | Where |
 |---|---|---|
-| `mod.json` as compact JSON | ≤ 12288 bytes (now about 11.3 KB) | newer tinkerglass refuses more; keep help texts in `docs/SETTINGS.md` |
-| Settings (`config`) | ≤ 32 (now 26), ≤ 6 of type `string` | `contract/device.json` `settings_fields` |
+| `mod.json` as compact JSON | ≤ 12288 bytes (now 12280 bytes: 8 left) | newer tinkerglass refuses more; keep help texts in `docs/SETTINGS.md` |
+| Settings (`config`) | ≤ 32 (now 32: full), ≤ 6 of type `string` | `contract/device.json` `settings_fields` |
 | Options of one enum | ≤ 12 | `device/core/settings/settings.c` `MAX_OPTS` |
 | Label or option text | 1 to 60 characters, no tab, CR, LF, `\|`, NUL | `tools/test/test_manifest_size.py` |
 

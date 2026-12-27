@@ -1,12 +1,12 @@
 # N3: moving the receiver onto the radio chip (DSP engine migration plan)
 
-Written 2026-12-21. Companion to [N3-TODO.md](N3-TODO.md) (items 2, 4, 10, 11, 12, 13). This is the history of the work, oldest first. State on 2026-12-22: the 4-antenna engine with our own L1C gives a picture as a test (`test.txt s2_live=1`); see N3-TODO items 13 to 22.
+Written 2026-12-21. This is the history of the work, oldest first. State on 2026-12-22: the 4-antenna engine with our own L1C gives a picture as a test (`test.txt s2_live=1`).
 
 ## 1. Goal and non-goals
 
 **Goal.** Free the goggles' main CPU by running the OFDM front end (FFT, pilot tracking, combining, slicing) on the radio chip's AP and CEVA-XC DSP, as upstream's *DSP* and *DSP 4 antennas* engines do on the Goggles 3. The main CPU would then do only framing, the OSD and the picture. E3T stays the default and the fallback.
 
-**Why.** On the N3 all four cores sit at 98-99 %: `oo_eq` 91-98 %, tracker 57-68 %, rot about 22 %, picture about 57 % (N3-TODO item 12). The result is queue drops, lag, noise at 2 m and recording stutter.
+**Why.** On the N3 all four cores sit at 98-99 %: `oo_eq` 91-98 %, tracker 57-68 %, rot about 22 %, picture about 57 %. The result is queue drops, lag, noise at 2 m and recording stutter.
 
 **Non-goals.** Flashing anything (everything loads into RAM; a restart undoes it), narrowband, transmit.
 
@@ -15,7 +15,7 @@ Written 2026-12-21. Companion to [N3-TODO.md](N3-TODO.md) (items 2, 4, 10, 11, 1
 ## 2. What the engine is, and what it needs from the radio
 
 - It replaces DJI's `ap.img`, `cp.img` and `dsp.img` in RAM with our `ap_ofdm`, `cp_ofdm`, `dsp_boot` and `dsp_rpc` (`dsp_rpc4` for four antennas). DJI's L1C stays and is driven over IPC channel 19 (AMT messages 0x01 and 0x12). Cells go to the host over the engine's own USB 3 device, 1209:5332 (`view/s2_radio.c`, `view/ofdm_rx_dsp.c`).
-- State in the tree: the merge `5f238d3` brought in upstream's `fw/hook/s2/*`, `fw/hook/ap_ofdm.c`, `fw/hook/cp_ofdm.c`, `fw/ant4/`, `fw/dsp/`, the `ap_ofdm4*` and `cp_ofdm4*` images and `dsp_rpc4.bin`. The older-code blocker of N3-TODO item 13 is gone. `contract.json` still says `s2: 0` for zv300, so `view.c` picks E3T there.
+- State in the tree: the merge `5f238d3` brought in upstream's `fw/hook/s2/*`, `fw/hook/ap_ofdm.c`, `fw/hook/cp_ofdm.c`, `fw/ant4/`, `fw/dsp/`, the `ap_ofdm4*` and `cp_ofdm4*` images and `dsp_rpc4.bin`. The older-code blocker is gone. `contract.json` still says `s2: 0` for zv300, so `view.c` picks E3T there.
 - **What it needs from the N3's L1C (01.00.0900).** Fixed addresses, taken from the Goggles 3's firmware. Counts of hex constants: `s2_l1c_amt.h` 106, `ap_ofdm.c` 136, `s2_hw.h` 63, `cp_ofdm.c` 45, `view/load.c` 37, `s2_dsp.h` 35, `s2_ipc.h` 18. The SoC ones (`s2_hw.h`, `s2_dsp.h`, `s2_ipc.h`: DWC3, mailbox, DSP power and clock) are probably the same, the chip being the same. The L1C ones (`s2_l1c_amt.h`, parts of `ap_ofdm.c` and `load.c`) are firmware-specific and must be found again.
 - **The sample rate.** The G3 S2 engine expects 27.000 MS/s at its demodulator input. The N3's combined L1C rate-word + NCO trial produced an off-channel stream refusal and a later tune mismatch; it did not isolate whether the rate patch alone is unsupported. The current N3 FE27 path converts 30.72 MS/s to 27 MS/s on the DSP, but that is not yet integrated with the standalone S2 engine.
 
@@ -46,7 +46,7 @@ Every phase is RAM only, answers one question, and has a gate: if the gate fails
 
 **P8. One antenna, then two.** The `s2` demodulator: lock, EVM, and a picture next to E3T from the same transmitter. *Gate:* a picture with no freeze for 10 minutes, and EVM within about 1 dB of E3T on one antenna.
 
-**P9. Four antennas.** The `ant4` firmware (upstream's branch, unfinished, README in `fw/ant4/`). It needs N3 per-antenna calibration and weights. No antenna is named, biased or excluded (N3-TODO items 2 and 11): the combination judges each by what it measures. *Gate:* combined EVM at least as good as E3T's four-antenna runs (-14 to -22 dB), no queue drops, `ap_ovr=0`.
+**P9. Four antennas.** The `ant4` firmware (upstream's branch, unfinished, README in `fw/ant4/`). It needs N3 per-antenna calibration and weights. No antenna is named, biased or excluded: the combination judges each by what it measures. *Gate:* combined EVM at least as good as E3T's four-antenna runs (-14 to -22 dB), no queue drops, `ap_ovr=0`.
 
 **P10. Integration.** `s2: 1` for zv300 in `contract.json` (and its comment), `view.c` no longer forces E3T on the N3, the engine list shows what each model has (limits in AGENTS.md: at most 12 options in an enum, 32 settings, `mod.json` at most 12288 bytes; run `python3 tools/test/test_manifest_size.py`), then `SETTINGS.md` and `TECHNICAL.md`. E3T stays the default.
 
@@ -112,9 +112,9 @@ Source: `zoladkow/tinkerglass-mod-analog-n3-bz`, `findings/sdr/rxdfe-and-iq-stre
 - `assets/dsp_boot.bin` (576 B) and `assets/dsp_rpc.bin` (50,976 B) are built only from `fw/dsp/build_dsp.py`, `fw/dsp/ceva_asm.py` (assembler and disassembler for the CEVA-XC ISA), `fw/dsp/ceva_sim.py` (simulator), `fw/dsp/dsp_kernels.py` and `fw/dsp/dsp_ofdm_kernels.py`. No DJI bytes. `python fw/dsp/build_dsp.py --check` reports "Verified reproducible clean-room DSP images" on this machine (2026-12-21).
 - Kernel self-tests (simulated) pass, e.g. the 1024-point FFT for two antennas at SQNR 46.4 dB and the NCO mix at 57.5 dB.
 - The RPC: the image is staged at `0x73340000` (bootstrap) and `0x73200000` (container). AP sets `DSP_BOOT_VEC` (`0x500d0004`) = `0x73340000`, releases the resets (`0x50013090/94` = 3), clears the stall (`0x500d0008` = 0) and kicks (`0x500d000c` = `0x20`). The DSP runs from PMEM `0x2d0`, writes `S2RP` at DMEM `0x100` (AP `0x72000100`) when ready, then serves ops: FFT 64 to 2048, conj, ifft1024, power, vavg, cmul_conj, DDMA in/out, deint, cp_prod, vadd16 and the two-antenna de-interleave.
-- The SoC addresses in that sequence (`0x500d...`, `0x5001...`, `0x73340000`, `0x72000100`) are in `fw/hook/s2/s2_dsp.h`, `s2_dsp_rpc.h`, `s2_hw.h`. The chip is the same family, so they are probably the same on the N3 (N3-TODO item 13 says "carries over"). Not tested on the N3.
+- The SoC addresses in that sequence (`0x500d...`, `0x5001...`, `0x73340000`, `0x72000100`) are in `fw/hook/s2/s2_dsp.h`, `s2_dsp_rpc.h`, `s2_hw.h`. The chip is the same family, so they are probably the same on the N3. Not tested on the N3.
 
-**What this means.** The DSP needs no L1C addresses at all. Its only dependencies on the radio are the sample input (the ring from L1C and the 27 MS/s rate, P7) and the IPC from L1C. So the 160 fixed addresses in the N3-TODO are mostly the AP and CP side, and the DSP side is cheaper than the plan assumed. The remaining unknowns are:
+**What this means.** The DSP needs no L1C addresses at all. Its only dependencies on the radio are the sample input (the ring from L1C and the 27 MS/s rate, P7) and the IPC from L1C. So the 160 fixed addresses are mostly the AP and CP side, and the DSP side is cheaper than the plan assumed. The remaining unknowns are:
 1. Whether the SoC boot sequence works on the N3 (P4/P5). This can be tested with no tune and no L1C writes: stage the bootstrap, kick it, look for `S2RP` at `0x72000100`. A failure would show the N3 boot differs from the G3 one.
 2. The 27 MS/s input (P7), which is still the real blocker.
 

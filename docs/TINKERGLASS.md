@@ -26,7 +26,7 @@ tinkerglass `v0.4.0`, the version the app on tinkerglass.org ships today, has no
 | `tools/pack.sh`: the same zip locally, byte for byte with the same NDK | done |
 | Topic `tinkerglass-mod` | done |
 | A release `v<version>` with `tinkerglass-mod.zip` | done from v0.2.1: tags run `mod-release.yml` and announce to the catalog (listed as untrusted) |
-| Manifest within limits | 12273 of 12288 bytes, 32 of 32 settings: no room left, see below |
+| Manifest within limits | 12280 of 12288 bytes, 32 of 32 settings: no room left, see below |
 | Mod id | **to settle**: `open_ofdm` is also the id of [earlynerd/tinkerglass-mod-open-ofdm](https://github.com/earlynerd/tinkerglass-mod-open-ofdm). An install refuses two repositories with one id, and tinkerglass asks non-official mods for `<owner>_<name>` |
 | Sources of every binary | the `.bin` files in `assets/` and `fw/ant4*/` are built outside `build.images`; reviewers need to rebuild them |
 | Goggles N3 (`zv300`) | extremely experimental, in `platforms` since v0.2.3; a release has a zip of its own for it ([N3.md](N3.md)) |

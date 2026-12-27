@@ -41,8 +41,7 @@ band, the HUD bars per antenna) are not taken: the engine receives the wide band
 `hook/l1c/rfic.c` swaps the two RF chips, takes the frequency-dependent values from `hook/l1c/rfic_n3.h` (table from
 upstream `7d250a6`) and writes the N3's channel enable and bank 5/7 values (`../../docs/N3-L1C-MAP.md`). It also
 routes the front end's pins and drives the external receive amplifiers as DJI's N3 firmware does. Without the define
-the image is byte for byte the same as before. `../../test/n3_l1c_test.c` runs the driver for both. On the N3 it is loaded only
-by the test key `s2_live=1` (and the `s2_*` load tests).
+the image is byte for byte the same as before. `../../test/n3_l1c_test.c` runs the driver for both. On the N3 the DSP engine, the default there, loads it (menu **Engine**; test key `s2_live` overrides).
 
 Tests: `../../test/upstream_cal_test.c`, `../../test/upstream_tune_test.c`, `../../test/upstream_host_test.c`. Never run on the
 radio here.

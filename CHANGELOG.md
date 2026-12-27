@@ -12,6 +12,8 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
 - **No black screen in the menus:** the goggles stay awake for at least 60 s after the last button press on an OpenOFDM page
   (N3 and Goggles 3).
+- ***Natural* is the picture as received again**, as on the Goggles 3. The less coloured look of v0.2.4 is now
+  *Custom* with brightness +8, saturation 80 %, gamma 85.
 - **Recordings** page: watch, delete, export a MOV.
 - **DJI's camera view** (double tap): off, `camview=1` in `dev.conf`.
 - **Narrow band (540p60) with DSP**: the RF band setting is no longer ignored. No 540p60 transmitter to test it with.
