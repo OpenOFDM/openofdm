@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "tg.h"
@@ -32,7 +33,7 @@
 TG_MOD("open_ofdm");
 
 static const tg_host *g_host;
-static char g_lock[256], g_status[256], g_opened[256], g_log[256], g_restart[256], g_player[256];
+static char g_lock[256], g_status[256], g_opened[256], g_log[256], g_restart[256], g_player[256], g_menu[256];
 
 static int view_running(void) {
     if (!g_lock[0]) return 0;
@@ -180,6 +181,20 @@ static void engine_restart(int on) {
            r == 0 ? "not opened again, radio unavailable" : "the launch request cannot be written");
 }
 
+/* Was a page of the mod's used in the last OFDM_MENU_AWAKE_MS (kit.h kit_key)? */
+static int menu_used(void) {
+    char b[24] = "";
+    int fd = g_menu[0] ? open(g_menu, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    const long long age = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000 - atoll(b);
+    return age >= 0 && age < OFDM_MENU_AWAKE_MS;
+}
+
 static void *worker(void *arg) {
     (void)arg;
     for (int i = 0; i < 160; i++) {
@@ -197,6 +212,7 @@ static void *worker(void *arg) {
         int sw = -1, refresh = 0, live = 0;
         const int batt = on ? read_hud_battery(&sw, &refresh, &live) : 0;
         ofdm_stock_ui_player(on && player_running());
+        ofdm_stock_ui_menu(menu_used());
         ofdm_stock_ui_set(on, batt);
         ofdm_record_live(live);
         ofdm_record_step(on, sw, refresh);
@@ -232,6 +248,7 @@ int tg_mod_init(const tg_host *h) {
         snprintf(g_lock, sizeof g_lock, "%s/view.lock", run);
         snprintf(g_status, sizeof g_status, "%s/status", run);
         snprintf(g_player, sizeof g_player, "%s/" OFDM_PLAYER_FILE, run);
+        snprintf(g_menu, sizeof g_menu, "%s/" OFDM_MENU_FILE, run);
         snprintf(g_log, sizeof g_log, "%s/%s", run, TG_OPEN_OFDM_LOG_FILE);
         snprintf(g_restart, sizeof g_restart, "%s/engine-restart", run);
         unlink(g_restart);                  /* left by a view before the UI started again */

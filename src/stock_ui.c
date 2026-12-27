@@ -309,6 +309,9 @@ static void stay_awake(int on)
 
 static int g_hud_battery;
 static int g_settled = 1;
+static int g_menu_used;
+
+void ofdm_stock_ui_menu(int used) { __atomic_store_n(&g_menu_used, used, __ATOMIC_RELAXED); }
 
 static void apply(void *arg)
 {
@@ -317,7 +320,7 @@ static void apply(void *arg)
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
     const int on = ofdm_stock_ui_active();
     void *osd = root ? child(root, U.osd, 0) : NULL;
-    stay_awake(on);
+    stay_awake(on || __atomic_load_n(&g_menu_used, __ATOMIC_RELAXED));
     if (root) menu_apply(root, on && __atomic_load_n(&g_player, __ATOMIC_RELAXED));
     if (osd) {
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
@@ -354,8 +357,11 @@ void ofdm_stock_ui_set(int active, int hud_battery)
         __atomic_store_n(&g_on, active, __ATOMIC_RELAXED);
         __atomic_store_n(&g_settled, 0, __ATOMIC_RELAXED);
     }
-    if ((!active && __atomic_load_n(&g_settled, __ATOMIC_RELAXED)) ||
+    static int menu_held;               /* one more post after the last press is old, to let go */
+    const int menu = __atomic_load_n(&g_menu_used, __ATOMIC_RELAXED);
+    if ((!active && !menu && !menu_held && __atomic_load_n(&g_settled, __ATOMIC_RELAXED)) ||
         __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
+    menu_held = menu;
     __atomic_store_n(&g_hud_battery, active && hud_battery, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pending, 1, __ATOMIC_RELAXED);
     if (g_display->ui_post(apply, NULL) < 0)

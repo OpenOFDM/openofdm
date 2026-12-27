@@ -10,6 +10,8 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
 - **Panel at camera rate, Panel follows the camera, sync offset and manual resync** work, by the panel's pixel clock only.
 - **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
+- **No black screen in the menus:** the goggles stay awake for at least 60 s after the last button press on an OpenOFDM page
+  (N3 and Goggles 3).
 - **Recordings** page: watch, delete, export a MOV.
 - **DJI's camera view** (double tap): off, `camview=1` in `dev.conf`.
 - **Narrow band (540p60) with DSP**: the RF band setting is no longer ignored. No 540p60 transmitter to test it with.

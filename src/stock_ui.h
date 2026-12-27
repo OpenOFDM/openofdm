@@ -17,6 +17,8 @@
 __attribute__((visibility("hidden"))) void ofdm_stock_ui_start(const tg_host *host);
 __attribute__((visibility("hidden"))) void ofdm_stock_ui_set(int active, int hud_battery);
 __attribute__((visibility("hidden"))) int  ofdm_stock_ui_active(void);
+/* A page of the mod's was used a short while ago: the goggles are kept awake, DJI's UI is left as it is */
+__attribute__((visibility("hidden"))) void ofdm_stock_ui_menu(int used);
 /* A recording plays: DJI's menu, still open below when the pilot came through it, is not drawn over the video */
 __attribute__((visibility("hidden"))) void ofdm_stock_ui_player(int on);
 

@@ -57,7 +57,7 @@ Receives 5.8 GHz OFDM digital FPV video (HDZero-compatible, 720p60 tested) with 
 
 **Anything reviewers should look at:**
 - The radio chip (Sparrow2) is restarted in RAM with our images (`fw/hook/`, `fw/ant4/`, `fw/ant4u/`, `fw/ant4w/`, DSP images from `fw/dsp/`). Receive only; the transmit path is never enabled. Nothing is written to flash. On exit the stock radio firmware is loaded again; a restart of the goggles also restores it.
-- Preload into `dji_glasses`: hides stock link messages, keeps the goggles awake, caches background clip polls, starts and stops recordings, adds an aircraft entry. Entry point `entry.c`, the rest in `stock_ui.c`, `clip_poll.c`, `record.c`, `aircraft.c`.
+- Preload into `dji_glasses`: hides stock link messages, keeps the goggles awake (while the viewer runs, and for 60 s after a button press on one of its own pages), caches background clip polls, starts and stops recordings, adds an aircraft entry. Entry point `entry.c`, the rest in `stock_ui.c`, `clip_poll.c`, `record.c`, `aircraft.c`.
 - Files include the mod's own tinkerglass folders and the frame times of recordings it started, rewritten in place (`movtime.c`). To switch from Analog, it checks Analog's `service.lock` and `radio`, then writes `analog-leave` only after confirmation. *(Check this list against the code before sending.)*
 - Optional panel at 60 Hz in step with the camera (display controller registers), restored on exit.
 - Sources of every binary in `assets/` are in the repository; `tools/pack.sh` rebuilds the archive.

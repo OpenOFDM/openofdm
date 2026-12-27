@@ -81,7 +81,7 @@ int main(void) {
     const char *run = NULL;
     for (;;) {
         draw(ui, sel, testmode);
-        const int k = tg_ui_key(ui, -1);
+        const int k = kit_key(ui, -1);
         if (k == TG_UI_EXIT || k == TG_UI_BACK || k == TG_UI_LEFT) break;
         if (k == TG_UI_UP && sel > 0) sel--;
         else if (k == TG_UI_DOWN && sel < NTOPICS - 1) sel++;

@@ -299,7 +299,7 @@ static int hide_page(tg_ui *ui, op_t *p, int areas) {
         }
         kit_keys(ui, *set >> sel & 1u ? "OK|Show it|BACK|OSD" : "OK|Hide it|BACK|OSD");
         tg_ui_present(ui);
-        const int k = tg_ui_key(ui, -1);
+        const int k = kit_key(ui, -1);
         if (k == TG_UI_EXIT) return PAGE_EXIT;
         if (k == TG_UI_BACK) return PAGE_LIST;
         if (k == TG_UI_UP && sel >= cols) sel -= cols;
@@ -317,7 +317,7 @@ int osd_page(tg_ui *ui, const page_env_t *env) {
     p.back = page_back(env);
     draw_page(ui, &p, sel, large);
     for (;;) {
-        const int k = tg_ui_key(ui, -1);
+        const int k = kit_key(ui, -1);
         if (k == TG_UI_EXIT) { ret = PAGE_EXIT; break; }
         if (k == TG_UI_BACK) break;
         if (k == TG_UI_NONE) continue;

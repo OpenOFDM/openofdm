@@ -307,7 +307,7 @@ int settings_page(tg_ui *ui, const page_env_t *env, int watching) {
         if (s.sel >= n) s.sel = n - 1;                      /* a row above took it away */
         if (again) draw(ui, &s, env);
         again = 1;
-        const int k = tg_ui_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
+        const int k = kit_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
         if (k == TG_UI_NONE) {
             const int waits = s.dirty_row >= 0;
             store(&s);

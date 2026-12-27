@@ -303,7 +303,7 @@ static int switch_from_analog(const char *dir, int interactive) {
             error = "Analog did not release the radio in time";
             goto failed;
         }
-        int k = tg_ui_key(ui, TG_OPEN_OFDM_ANALOG_POLL_MS);
+        int k = kit_key(ui, TG_OPEN_OFDM_ANALOG_POLL_MS);
         if (k == TG_UI_BACK || k == TG_UI_EXIT) goto cancel;
     }
     if (state < 0) goto failed;
@@ -313,7 +313,7 @@ static int switch_from_analog(const char *dir, int interactive) {
 failed:
     tgc_log('W', "open_ofdm", "%s", error);
     kit_note(ui, error, "Select a DJI aircraft, wait for O4, then try OpenOFDM again.", "OK|Close");
-    tg_ui_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
+    kit_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
 cancel:
     kit_close(ui);
     return 0;
@@ -326,7 +326,7 @@ static int radio_free(const char *dir, tg_ui *ui) {
     if (ui) {
         kit_dim(ui);
         kit_note(ui, "The radio is busy", "Analog has started. Open OpenOFDM again to switch.", "OK|Close");
-        tg_ui_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
+        kit_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
     }
     return 0;
 }
@@ -357,7 +357,7 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
             draw(ui, v, rows);
         }
         if (w == pid || w < 0) { whole = w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0; break; }
-        int k = tg_ui_key(ui, 150);
+        int k = kit_key(ui, 150);
         if (k == TG_UI_BACK || k == TG_UI_EXIT) { kill(pid, SIGTERM); waitpid(pid, &st, 0); break; }
     }
     v->scanning = 0;
@@ -379,7 +379,7 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
     for (int left = 30; left > 0; left--) {                 /* 3 s: OK now, any other key not at all */
         snprintf(v->status, sizeof v->status, "Found %s, opens in %d s. BACK: stay here", OFDM_CH[best].label, (left + 9) / 10);
         if (left % 10 == 0) draw(ui, v, rows);
-        const int k = tg_ui_key(ui, 100);
+        const int k = kit_key(ui, 100);
         if (k == TG_UI_OK) break;
         if (k != TG_UI_NONE) { snprintf(v->status, sizeof v->status, "One transmitter found, on %s", OFDM_CH[best].label); return -1; }
     }
@@ -413,7 +413,7 @@ static void tell_user(const char *title, const char *text) {
     tg_ui *ui = kit_open_note("open_ofdm_notice");
     if (!ui) return;
     kit_note(ui, title, text, "OK|Close");
-    tg_ui_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
+    kit_key(ui, TG_OPEN_OFDM_ANALOG_NOTICE_MS);
     kit_close(ui);
 }
 
@@ -545,7 +545,7 @@ static void tp_show(const char *title, const char *const *lines, const uint32_t 
     kit_keys(ui, "OK|Go on");
     tg_ui_present(ui);
     for (int left = ms; left > 0; left -= 100) {
-        const int k = tg_ui_key(ui, 100);
+        const int k = kit_key(ui, 100);
         if (k == TG_UI_OK || k == TG_UI_BACK || k == TG_UI_EXIT) break;
     }
     kit_close(ui);
@@ -675,7 +675,7 @@ static int iq_page(tg_ui *ui) {
         }
         kit_keys(ui, "OK|Open|BACK|Close");
         tg_ui_present(ui);
-        const int k = tg_ui_key(ui, 500);
+        const int k = kit_key(ui, 500);
         if (k == TG_UI_UP && sel > first) sel--;
         else if (k == TG_UI_DOWN && sel < n - 1) sel++;
         else if (k == TG_UI_OK || k == TG_UI_RIGHT) return R[sel].is;
@@ -800,7 +800,7 @@ int main(int argc, char **argv) {
     }
     while (launch < 0) {
         draw(ui, &v, rows);
-        const int k = tg_ui_key(ui, 500);
+        const int k = kit_key(ui, 500);
         if (k == TG_UI_EXIT) break;
         if (v.focus == 0) {
             if (k == TG_UI_UP && v.side > 0) v.side--;

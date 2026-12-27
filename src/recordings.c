@@ -312,7 +312,7 @@ static int convert(tg_ui *ui, page_t *p) {
         look(state, &w);
         if (r == pid || r < 0) break;
         draw_run(ui, p, &w, told != 0);
-        const int k = tg_ui_key(ui, 300);
+        const int k = kit_key(ui, 300);
         if (!told && (k == TG_UI_EXIT || k == TG_UI_BACK)) {
             const int stop = k == TG_UI_EXIT ? -1 : kit_ask(ui, "Stop the export?", "The unfinished video is deleted. The original recording stays.", "Stop export", "Continue", 1);
             if (stop) { kill(pid, SIGTERM); told = tgc_mono_ms(); leave = stop < 0; }
@@ -416,7 +416,7 @@ static int bar(int number) {
         const int64_t now = tgc_mono_ms();
         shown = w.paused || w.ended || now - key < BAR_MS;
         if (shown != was || (shown && memcmp(&w, &drawn, sizeof w))) { draw_bar(ui, &w, number, shown); was = shown; drawn = w; }
-        const int c = tg_ui_key(ui, 40);
+        const int c = kit_key(ui, 40);
         if (c == TG_UI_NONE) continue;
         held = c == last && tgc_mono_ms() - key < HELD_MS ? held + 1 : 0;
         key = tgc_mono_ms(); last = c;
@@ -481,7 +481,7 @@ int main(int argc, char **argv) {
         if (!(ui = kit_open_note("open_ofdm_notice"))) return 1;
         kit_note(ui, more ? "Recordings cannot open" : "This needs the Goggles 3", more ? "Another picture is on the screen. Close it, then try again." :
                  "On these goggles, take the SD card to a computer to see the recordings.", "OK|Close");
-        tg_ui_key(ui, 6000);
+        kit_key(ui, 6000);
         kit_close(ui);
         return 1;
     }
@@ -500,7 +500,7 @@ int main(int argc, char **argv) {
         if (!p.n && now - listed > 1000) { load(&p, -1); listed = now; draw = 1; }                          /* the card came */
         if (draw) draw_page(ui, &p, 1);
         draw = 0;
-        k = tg_ui_key(ui, g_th.asked >= 0 ? 15 : 100);
+        k = kit_key(ui, g_th.asked >= 0 ? 15 : 100);
         if (k == TG_UI_NONE) continue;
         if (k == TG_UI_EXIT) { back = 0; break; }
         p.said[0] = 0;

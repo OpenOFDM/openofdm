@@ -28,6 +28,10 @@ A hidden setting keeps its value.
 
 ![The mod's page in tinkerglass](media/readme/mod-page.png)
 
+While one of OpenOFDM's pages is open (channel list, Settings, OSD, Picture, Recordings), the goggles stay awake for at
+least 60 s after the last button press; then DJI's own screensaver timer applies again. DJI's menus get no buttons while
+such a page is open. Not tried on the goggles yet.
+
 ## Simple
 
 | Tab | Setting | Default | What it does | Tested |
