@@ -39,7 +39,7 @@ static const srow_t PICTURE[] = {
     { "look",   "Look", "The picture's colours. Natural is as received. Custom is what you set under Adjust colours.", 0, 0 },
     { NULL,     "Adjust colours", "Brightness, contrast, saturation, gamma and warmth.", 0, GO_PICTURE },
     { "aspect", "Shape", "Native shows every pixel 1:1 in the middle, 1.5 to 3 ms later. Camera aspect ratio adds side bars for 4:3 cameras and the 540 modes.", 0, 0 },
-    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Hide (cells) is a test. E3T can only soften.", ADV, 0 },
+    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Sparkles only paints over single specks. Hide (cells) is a test. E3T: no Hide.", ADV, 0 },
 };
 static const srow_t RADIO[] = {
     { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency, Goggles 3 only. The picture is gone for some seconds: never change it in flight.", 0, 0 },

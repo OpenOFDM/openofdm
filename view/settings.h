@@ -62,7 +62,8 @@ typedef struct {
     int c2d;        /* strips that the goggles' 2D unit stretches the picture in (c2d.h), 0 = the processor does it */
     int hide;       /* 1 = badly received blocks are drawn softer, from this picture alone */
     int conceal;    /* 1 = single broken blocks are replaced by what is around them or was there before (ofdm_conceal.h);
-                     * 2 = and rows with many doubts by the picture before, whole ("Hide rows") */
+                     * 2 = and rows with many doubts by the picture before, whole ("Hide rows");
+                     * 3 = not that, only single sparkles in a good picture are painted over ("Sparkles only", sparkle.h) */
     int doubt_cells;/* 1 = with conceal 1, "Hide (cells)": DSP 4 antennas also sends the slicer's doubt of every carrier
                      * (ap_ofdm4fd2/4sd2 + dsp_rpc4d), Hide judges a block by them (OFDM_CONCEAL_CELLS) */
     int rx;         /* OFDM_RX_* (ofdm_rx.h): 0 = as flown, 1 = v3, 2 = v4 */

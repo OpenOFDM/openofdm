@@ -3,6 +3,13 @@
 All notable changes to OpenOFDM. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions marked `-experimental` are test builds: fly them only where losing the picture is safe.
 
+## [Unreleased]
+
+- **Glitch cleanup: Sparkles only** (new option, not the default). Single white, black or coloured specks in a good picture are
+  painted over from beside them; nothing old is shown. From about 15 % of the picture broken on it does nothing at all, so a
+  weak signal is shown as it came. DSP and E3T, both goggles. Simulated only, not tried on the goggles yet
+  ([SETTINGS.md](docs/SETTINGS.md#sparkles-only)).
+
 ## [v0.2.4] – recordings on the goggles, settings in tabs, choose your antennas
 
 ### DJI's menu over a recording

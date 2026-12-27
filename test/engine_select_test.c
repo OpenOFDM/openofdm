@@ -186,6 +186,9 @@ int main(void) {
     s = with("broken=Hide\n");            CHECK(!s.hide && s.conceal == 1);
     s = with("broken=Soften + hide\n");   CHECK(s.hide && s.conceal == 1);
     s = with("broken=Hide rows\n");       CHECK(!s.hide && s.conceal == 2);
+    s = with("broken=Sparkles only\n");   CHECK(!s.hide && s.conceal == 3 && !s.doubt_cells);
+    s = with("engine=E3T\nbroken=Sparkles only\n"); CHECK(!s.hide && s.conceal == 3);
+    s = dev("conceal=3\n");               CHECK(!s.hide && s.conceal == 3);
     s = dev("hide=1\nconceal=0\n");       CHECK(s.hide && !s.conceal);   /* a file of before, now dev.conf */
     /* E3T: Hide and Hide rows soften, as E3T could not be flown with them */
     s = with("engine=E3T\n");                        CHECK(s.hide && !s.conceal);

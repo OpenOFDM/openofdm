@@ -648,7 +648,7 @@ static int cells_now(void) {
 }
 static int doubt_mode(void) {
     const int conceal = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
-    if (!conceal && !__atomic_load_n(&g_hide, __ATOMIC_RELAXED)) return 0;
+    if ((!conceal || conceal == 3) && !__atomic_load_n(&g_hide, __ATOMIC_RELAXED)) return 0;       /* 3: sparkle.h asks nobody */
     return graded_now() ? 3 : conceal && g_rx == &OFDM_RX_DSP ? (cells_now() ? 5 : 4) : 2;
 }
 /* (a picture begun before a change has the marks of before in its first rows: so one picture is hidden a little off) */
@@ -943,7 +943,7 @@ typedef struct { ofdm_osd_t osd; const osd_skin_t *skin; int w, h, on, cached; }
 /* Zero-hop inline DSP row decoder state (owned strictly by run_live_dsp when pic_worker_fn is idle). */
 typedef struct {
     int            enabled, active, expected_row, lh, shown_w, shown_h, row_us, po_on;
-    int            can_hide, can_conceal, use_hide, use_conceal;
+    int            can_hide, can_conceal, can_sparkle, use_hide, use_conceal, use_sparkle;
     const ofdm_mode_t *mode;
     screen_buf_t  *cur;
     uint64_t       t_begin, t_came;
@@ -952,6 +952,7 @@ typedef struct {
     uint32_t       n_row, us_row, us_row_max, cpu_us;
     ofdm_hide_t    hide;
     ofdm_conceal_t conceal;
+    sparkle_t      sparkle;
 } inline_pic_t;
 /* Picture decoding on its own threads, see picstream.h */
 typedef struct {
@@ -966,7 +967,8 @@ typedef struct {
     uint32_t      n_row, us_row, us_row_max;                   /* a row of cells here -> drawn */
     uint32_t      n_came, us_came, us_shown, us_shown_max;     /* the USB block that a picture begins with came in -> the picture's
                                                                 * beginning was found, -> that sync: with both engines the same */
-    uint32_t      hidden, coloured, hid_was, col_was;          /* ofdm_conceal_t's, and as last logged */
+    uint32_t      hidden, coloured, hid_was, col_was;          /* ofdm_conceal_t's and sparkle_t's, and as last logged */
+    uint32_t      sp_rows, sp_off, sp_rows_was, sp_off_was;    /* sparkle_t's rows and rows_off, and as last logged */
     uint32_t      turn, looked, odd;                           /* on_live_row: pictures; luma blocks looked at, coded impossibly */
 } pic_worker_t;
 
@@ -1597,6 +1599,8 @@ static void *pic_worker_fn(void *arg) {
     const int can_conceal = ofdm_conceal_init(&conceal) == 0;
     look_t look = { 0 };
     uint64_t look_of = 0;                                   /* the g_look it was built from */
+    sparkle_t sparkle;
+    const int can_sparkle = sparkle_init(&sparkle) == 0;
     pic_c2d_t hw_ctx = { NULL };
     pic_hw_t hw = { .strips = __atomic_load_n(&g_c2d, __ATOMIC_RELAXED), .run = pic_c2d_run, .ctx = &hw_ctx };
     if (hw.strips) {                                        /* (the screen is open by now, so its memory device is) */
@@ -1697,7 +1701,9 @@ static void *pic_worker_fn(void *arg) {
             job.hide = can_hide && __atomic_load_n(&g_hide, __ATOMIC_RELAXED) ? &hide : NULL;
             hide.graded = graded_now();
             if (!job.hide) hide.units = 0;                  /* turned on again: nothing remembered from before */
-            job.conceal = can_conceal && __atomic_load_n(&g_conceal, __ATOMIC_RELAXED) ? &conceal : NULL;
+            const int cleanup = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
+            job.conceal = can_conceal && cleanup && cleanup != 3 ? &conceal : NULL;
+            job.sparkle = can_sparkle && cleanup == 3 ? &sparkle : NULL;
             job.marks = conceal_marks();
             conceal.whole_rows = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED) == 2;
             conceal.odd_rows = __atomic_load_n(&g_hide_odd, __ATOMIC_RELAXED);
@@ -1761,8 +1767,10 @@ static void *pic_worker_fn(void *arg) {
             w->us_tail += tail;
             w->us_push += (uint32_t)(t - t_drawn);
             w->us_cpu += cpu;
-            w->hidden = conceal.hidden;
-            w->coloured = conceal.coloured;
+            w->hidden = conceal.hidden + sparkle.mended;
+            w->coloured = conceal.coloured + sparkle.coloured;
+            w->sp_rows = sparkle.rows;
+            w->sp_off = sparkle.rows_off;
             if (tail > w->us_tail_max) w->us_tail_max = tail;
             pthread_mutex_unlock(&w->mu);
             pic_osd_take(&w->po, &s->osd);
@@ -1785,6 +1793,7 @@ static void *pic_worker_fn(void *arg) {
     pic_job_stop(&job);
     ofdm_hide_free(&hide);
     ofdm_conceal_free(&conceal);
+    sparkle_free(&sparkle);
     free(sc_y);
     free(sc_uv);
     free(hid.y);
@@ -1850,12 +1859,14 @@ static void inline_pic_init(inline_pic_t *inl) {
     inl->can_hide = ofdm_hide_init(&inl->hide) == 0;
     inl->hide.soft = 1;
     inl->can_conceal = ofdm_conceal_init(&inl->conceal) == 0;
+    inl->can_sparkle = sparkle_init(&inl->sparkle) == 0;
 }
 
 static void inline_pic_free(inline_pic_t *inl) {
     if (!inl->enabled) return;
     if (inl->can_hide) ofdm_hide_free(&inl->hide);
     if (inl->can_conceal) ofdm_conceal_free(&inl->conceal);
+    if (inl->can_sparkle) sparkle_free(&inl->sparkle);
     inl->enabled = inl->active = 0;
 }
 
@@ -1908,7 +1919,9 @@ static int inline_try_begin(pic_worker_t *w, const ofdm_mode_t *mode, uint64_t t
     if (inl->use_hide) { inl->hide.graded = 0; inl->hide.hurry = 0; ofdm_hide_mode(&inl->hide, mode); }
     else inl->hide.units = 0;
     const int conc = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
-    inl->use_conceal = inl->can_conceal && conc;
+    inl->use_conceal = inl->can_conceal && conc && conc != 3;
+    inl->use_sparkle = inl->can_sparkle && conc == 3;
+    if (inl->use_sparkle) sparkle_begin(&inl->sparkle, mode, now);
     if (inl->use_conceal) {
         inl->conceal.whole_rows = conc == 2;
         inl->conceal.odd_rows = __atomic_load_n(&g_hide_odd, __ATOMIC_RELAXED);
@@ -1941,6 +1954,7 @@ static void inline_decode_row(pic_worker_t *w, int row, const uint8_t *cells, si
     const uint64_t c0 = ps_clock_us(CLOCK_THREAD_CPUTIME_ID);
     ofdm_decode_row_nv12_hide(mode, cells, n, row, 0, by, buv, BAND_STRIDE, inl->use_hide ? &inl->hide : NULL);
     if (inl->use_conceal) ofdm_conceal_row(&inl->conceal, cells, n, row, by, buv, BAND_STRIDE);
+    if (inl->use_sparkle) sparkle_row(&inl->sparkle, cells, n, row, by, buv, BAND_STRIDE);
     uint8_t *dy = inl->cur->y + (size_t)(row * inl->lh) * (size_t)inl->cur->stride;
     uint8_t *duv = inl->cur->uv + (size_t)(row * inl->lh / 2) * (size_t)inl->cur->stride;
     if (inl->po_on && inl->lh <= 16 && w->po.skin && osd_draw_rows(NULL, 0, inl->shown_w, inl->shown_h, &w->po.osd, w->po.skin, row * inl->lh, inl->lh, 1)) {
@@ -1994,8 +2008,11 @@ static void link_line(pic_worker_t *w, const link_evm_t *now, link_evm_t *was, c
     pthread_mutex_lock(&w->mu);
     const uint32_t hid = w->hidden - w->hid_was, col = w->coloured - w->col_was;
     w->hid_was = w->hidden; w->col_was = w->coloured;
+    const uint32_t rows = w->sp_rows - w->sp_rows_was, off = w->sp_off - w->sp_off_was;
+    w->sp_rows_was = w->sp_rows; w->sp_off_was = w->sp_off;
     pthread_mutex_unlock(&w->mu);
     snprintf(out + strlen(out), size - strlen(out), " hid=%u/%u", hid, col);      /* blocks replaced: luma / colour */
+    if (rows) snprintf(out + strlen(out), size - strlen(out), " sparkles off=%.0f%%", 100.0 * off / rows);     /* of the rows: too much was broken */
 }
 
 static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
@@ -2049,8 +2066,10 @@ static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, cons
             w->us_tail += tail;
             if (tail > w->us_tail_max) w->us_tail_max = tail;
             w->us_cpu += inl->cpu_us;
-            w->hidden = inl->conceal.hidden;
-            w->coloured = inl->conceal.coloured;
+            w->hidden = inl->conceal.hidden + inl->sparkle.mended;
+            w->coloured = inl->conceal.coloured + inl->sparkle.coloured;
+            w->sp_rows = inl->sparkle.rows;
+            w->sp_off = inl->sparkle.rows_off;
             pthread_mutex_unlock(&w->mu);
             if (w->po.skin) pic_osd_take(&w->po, osd); else w->po.osd = *osd;   /* osd_prepare: switch sign, osd.conf hiding */
             if (inl->need > 0.0) panel_measure(mode, inl->t_begin, inl->need, (double)inl->row_us / inl->lh);
@@ -3980,7 +3999,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 g_rx->set_doubt(fe, doubt_mode());
                 g_rx->status(fe, &ast);
                 have_ast = 1;
-                if (rx_grades() && (__atomic_load_n(&g_conceal, __ATOMIC_RELAXED) || __atomic_load_n(&g_hide, __ATOMIC_RELAXED))) {
+                if (rx_grades() && (doubt_mode() || __atomic_load_n(&g_hide, __ATOMIC_RELAXED))) {
                     const int turn = dg_step(&dguard, now, wk.drops, ast.eq_us, (uint64_t)syms_all);
                     if (turn) {
                         __atomic_store_n(&g_doubt_low, dguard.low, __ATOMIC_RELAXED);
