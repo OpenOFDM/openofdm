@@ -42,7 +42,7 @@
 #include "../view/panel_first.h"
 #include "wbdiv.h"
 
-enum { BY_MOTOR_UP = 4, BY_MOTOR_OFF = 5, BY_SWITCH = 100, BY_PICTURE = 101 };
+enum { BY_MOTOR_UP = 4, BY_MOTOR_OFF = 5, BY_SWITCH = 100, BY_PICTURE = 101, BY_OK_HOLD = 102 };
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
 #define STARTS_ROUNDS 8         /* 2 s: a start was accepted, but the state may not say so yet */
 #define SETTLE_ROUNDS 8         /* 2 s: the status file is still the last run's when a viewer starts */
@@ -215,7 +215,7 @@ static int cells_wish(int how)
 /* A start waits while the viewer sets the panel: what the recorder runs through then has no effect (view/panel_first.h) */
 static rec_gate_t g_gate;
 static int g_by, g_starts;
-static char g_panel[256], g_recorder[256], g_iq_key[256];
+static char g_panel[256], g_recorder[256], g_iq_key[256], g_press[256];
 
 int ofdm_record_runs(void) { return runs() || cells_runs() || __atomic_load_n(&g_gate.pending, __ATOMIC_RELAXED); }
 
@@ -224,6 +224,7 @@ void ofdm_record_files(const char *run)
     snprintf(g_panel, sizeof g_panel, "%.200s/%s", run, PANEL_FILE);
     snprintf(g_recorder, sizeof g_recorder, "%.200s/%s", run, RECORDER_FILE);
     snprintf(g_iq_key, sizeof g_iq_key, "%.200s/%s", run, IQ_KEY_FILE);
+    snprintf(g_press, sizeof g_press, "%.200s/%s", run, REC_PRESS_FILE);
 }
 
 /* How long the lossless recording runs, for DJI's REC counter while it is the only one (stock_ui.c): DJI's recorder is
@@ -342,6 +343,7 @@ static void step(int on, int sw, int refresh)
     else if (s == RECORDING) recorded = 1;
     else if (s == IDLE && recorded) { cells_wish(CELLS_OFF); recorded = 0; }    /* DJI's stopped by itself: a full card */
     if (!on) {
+        if (g_press[0]) unlink(g_press);                        /* a hold the viewer left behind is not for the next one */
         if (rounds) { last = -1; rounds = 0; tries = 0; }       /* it has just ended */
         by_picture = 0;
         g_gate = (rec_gate_t){ 0 };
@@ -362,6 +364,8 @@ static void step(int on, int sw, int refresh)
         by_picture = 1;
         if (rec_start_mode() == OFDM_REC_START_PICTURE && !ofdm_record_runs()) ask(1, BY_PICTURE);
     }
+    /* OK held in the picture (Switch or button (Start recording)): as a press of the Record button, whoever began what runs */
+    if (g_press[0] && unlink(g_press) == 0) ask(!ofdm_record_runs(), BY_OK_HOLD);
 
     const int now = rec_gate_step(&g_gate, panel_now(-1), runs(), state() == IDLE, g_ours);
     if (now == 0) {

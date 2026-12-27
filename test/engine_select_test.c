@@ -45,7 +45,7 @@ int main(void) {
     ofdm_settings_read("there/is/no/such.conf", &s);
     /* the release's defaults, as mod.json has them */
     CHECK(!s.read && !s.dev && ofdm_engine_pick(-1, 0, &s) == DSP4 && DEFAULT_WEIGHTS(s));
-    CHECK(!s.hide && s.conceal == 1 && s.recording == OFDM_REC_LOSSLESS && s.cells == 2 && s.rec_start == OFDM_REC_START_SWITCH);
+    CHECK(!s.hide && s.conceal == 1 && s.recording == OFDM_REC_LOSSLESS && s.cells == 2 && s.rec_start == OFDM_REC_START_SWITCH && s.rec_hold_ok);
     CHECK(s.osd && s.hud_side == 3 && s.early && s.match && s.warnings == 1 && s.lost && s.aspect == 0 && s.rec_switch);
     CHECK(!s.testmode && !s.rx_log && !s.pair && !s.c2d && !s.direct && !s.pll_lock && !s.inline_row && !s.panel_rows && !s.panel_90 && !s.race);
     CHECK(s.hold == 8);                                 /* On signal loss: Last picture 8 s */
@@ -220,6 +220,8 @@ int main(void) {
     s = with("rec_start=As soon as the picture is there\n"); CHECK(s.rec_start == OFDM_REC_START_PICTURE);
     s = with("rec_start=Switch or button\n");                CHECK(s.rec_start == OFDM_REC_START_SWITCH);
     s = with("rec_start=Automatic\n");                       CHECK(s.rec_start == OFDM_REC_START_PICTURE);
+    s = with("rec_start=Switch or button\n");                CHECK(s.rec_hold_ok);
+    s = with("rec_start=Automatic\n");                       CHECK(!s.rec_hold_ok);
     s = with("rec_switch=0\n");                CHECK(s.rec_switch);        /* always: the setting is gone */
     s = both("", "rec_switch=0\n");            CHECK(!s.rec_switch);
     /* the LO offset of DSP 4 antennas (view/load.h): -92 kHz unless dev.conf replaces it; not from the menu */
