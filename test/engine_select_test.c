@@ -51,7 +51,7 @@ int main(void) {
     CHECK(s.hold == 8);                                 /* On signal loss: Last picture 8 s */
     CHECK(!s.manual_sync && !s.sync_offset);
     /* the N3's AVI choice is "Lossless" to the mod, with avi set */
-    s = with("recording=AVI (60 fps)\n");
+    s = with("recording=AVI\n");
     CHECK(s.recording == OFDM_REC_LOSSLESS && s.cells == 2 && s.avi);
     CHECK(!with("recording=Lossless (60 fps)\n").avi);
     s = with("manual_sync=1\nsync_offset=1\n");

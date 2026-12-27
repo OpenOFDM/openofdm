@@ -1746,7 +1746,10 @@ static void *pic_worker_fn(void *arg) {
                 __atomic_store_n(&g_pic_on_panel, 1, __ATOMIC_RELAXED);
             }
 #if TG_TUNE_LAYOUT == 2
-            if (!early.hidden) avi_rec_picture(cur, shown_mode.w, shown_mode.h);     /* complete, the craft's OSD in it */
+            if (!early.hidden) {     /* complete, the craft's OSD in it; the rate is the mode's name after its p */
+                const char *p = strchr(mode->name, 'p');
+                avi_rec_picture(cur, shown_mode.w, shown_mode.h, p && atoi(p + 1) > 0 ? atoi(p + 1) : 60);
+            }
 #endif
             /* a complete picture (hold.h, SIGNAL LOST): only these, never single rows, say the signal is there */
             if (!early.hidden) __atomic_store_n(&w->lctx->pic_us, now_us(), __ATOMIC_RELEASE);

@@ -14,7 +14,7 @@
 
 enum { OFDM_REC_OFF, OFDM_REC_DJI, OFDM_REC_LOSSLESS, OFDM_REC_BOTH };
 /* The N3's fifth choice: "Lossless" to every part of the mod, written as an AVI by the viewer (settings.h avi) */
-#define OFDM_REC_AVI_NAME "AVI (60 fps)"
+#define OFDM_REC_AVI_NAME "AVI"
 enum { OFDM_REC_START_SWITCH, OFDM_REC_START_PICTURE };
 
 static const char *const OFDM_REC_MODES[] = { "Off", "DJI (30 fps)", "Lossless (60 fps)", "Both", NULL };

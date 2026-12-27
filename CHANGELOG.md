@@ -5,7 +5,12 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
-- **Goggles N3: *Recording* has the choice *AVI (60 fps)*** (not tried from the menu); before it was the test key `avi=1`.
+- **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
+  It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:
+  always 30 at 30 Mbit/s). The CPU load at 60 and 90 is not measured.
+
+- **"What do these do?"** no longer says the IQ recorder and the Recordings page are for the Goggles 3 only, and names
+  AVI on the N3.
 
 - **BACK in the live picture goes back to the channel list** (N3 and Goggles 3, not tried on either), when the channel was
   picked there. From there BACK twice more returns to DJI.

@@ -65,7 +65,7 @@ OpenOFDM runs on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass), 
 
 ## Record and get an MP4
 
-Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a minute: use a fast SD card. Three ways to an MP4 with your OSD:
+Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a minute: use a fast SD card. On the N3, **Settings → Recording → AVI** records a video that plays on a computer as it is, at the video mode's frame rate, up to 450 MB a minute ([details](docs/BUILD-N3.md#recording-that-plays-on-a-computer-avi); CPU load while receiving not measured). Three ways to an MP4 of a lossless recording, with your OSD:
 
 - **In the browser:** open the card's folder `OpenOFDM` on the [Recordings page](https://openofdm.org/recordings).
 - **On the Goggles 3:** unplug USB, open **Apps → OpenOFDM → Recordings**, press **right** and choose **Export MP4**. It takes about twice as long as the flight. **OK** plays a flight.

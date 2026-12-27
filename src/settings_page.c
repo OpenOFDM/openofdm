@@ -62,7 +62,11 @@ static const srow_t OSDHUD[] = {
     { "warnings", "Warnings", "SIGNAL LOST and the goggles' battery. Recording too: also when nothing is recorded, or the SD card is missing or full.", ADV, 0 },
 };
 static const srow_t RECORD[] = {
-    { "recording", "Record", "Lossless: every picture, about 620 MB a minute. DJI: small files, 30 pictures a second. Both: the two at once.", 0, 0 },
+    { "recording", "Record", "Lossless: every picture, about 620 MB a minute. DJI: small files, 30 pictures a second. Both: the two at once."
+#if !TG_CAPS_WIDE                             /* the Goggles N3 */
+      " AVI: plays on a computer as it is, up to 450 MB a minute."
+#endif
+      , 0, 0 },
     { "rec_start", "Start", "With the Record button or a switch on your radio (Betaflight AUX value in the OSD), or by itself at the first picture.", 0, 0 },
     { NULL,        "Watch recordings", "Watch lossless recordings, export a video, delete.", REC, GO_RECORDINGS },
     { "rec_all",   "DJI: all 60 pictures", "With Panel at camera rate, DJI's recordings get all 60 pictures a second. Not tested.", ADV | MATCH, 0 },
@@ -169,7 +173,7 @@ static void step(set_t *s, int r, int dir) {
         for (char *p = strtok_r(o, "|", &save); p && n < VALUES; p = strtok_r(NULL, "|", &save)) {
             if (!strcmp(p, v->v)) at = n;
             else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
-            else if (TG_CAPS_WIDE && !strcmp(p, "AVI (60 fps)")) continue;      /* the N3's: it has the JPEG encoder */
+            else if (TG_CAPS_WIDE && !strcmp(p, "AVI")) continue;      /* the N3's: it has the JPEG encoder */
             opt[n++] = p;
         }
         if (!n) return;

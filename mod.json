@@ -124,9 +124,9 @@
       "type": "enum",
       "label": "Recording",
       "default": "Lossless (60 fps)",
-      "options": ["Off", "DJI (30 fps)", "Lossless (60 fps)", "Both", "AVI (60 fps)"],
+      "options": ["Off", "DJI (30 fps)", "Lossless (60 fps)", "Both", "AVI"],
       "live": true,
-      "help": "What gets recorded. Lossless: 620 MB/min."
+      "help": "What gets recorded. Lossless: 620 MB/min. AVI (N3): 450."
     },
     "rec_start": {
       "type": "enum",
