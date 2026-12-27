@@ -3,6 +3,20 @@
 All notable changes to OpenOFDM. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions marked `-experimental` are test builds: fly them only where losing the picture is safe.
 
+## [Unreleased]
+
+### DSP ultra: 3.249 ms (Spacebug)
+
+- **`DSP ultra` is now the 3.25 ms mode** (Goggles 3, test, Advanced settings). On Spacebug's photodiode bench, 720p60, dark room:
+  **3.249 ms** from the LED to the first change on the panel (installed on the goggles), HDZero goggles **3.823 ms** with the same
+  camera and VTX; before 5.03 ms. The 26 Dec development version was steady over 30 minutes (3.305–3.358 ms run to run). [RESULTS.md](docs/RESULTS.md#dsp-ultra-with-the-timing-changes-spacebug-26-and-27-dec)
+- What ultra turns on in addition: the busy threads on cores of their own (`lat_pin`), the USB interrupt beside the reader
+  (`lat_irq`), the panel scanning as fast as the rows come in (`lat_match`), and the sync after 95 % instead of 90 % of what
+  pictures needed (`pll_pct`). Each can be turned off in `dev.conf`. [ULTRA_RACE_VARIANT.md](docs/ULTRA_RACE_VARIANT.md#ultra-at-325-ms)
+- About one picture in 400 (0.25 %) has a band of rows a refresh late. Ultra keeps core 3 for the picture: lossless recording with
+  ultra is not measured.
+- `DSP (recommended)` stays the default and is unchanged; so is `DSP race`.
+
 ## [v0.2.4] – recordings on the goggles, settings in tabs, choose your antennas
 
 ### DJI's menu over a recording
