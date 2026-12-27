@@ -199,7 +199,7 @@ int picture_page(tg_ui *ui, const page_env_t *env) {
     pic_load(&p, env);
     draw_page(ui, &p, sel, page_back(env), before);
     for (;;) {
-        const int k = tg_ui_key(ui, 1000);
+        const int k = kit_key(ui, 1000);
         if (k == TG_UI_EXIT) { ret = PAGE_EXIT; break; }
         if (k == TG_UI_BACK) break;
         if (k == TG_UI_NONE) continue;
@@ -258,7 +258,7 @@ int picture_bar(const page_env_t *env) {
     draw_bar(ui, &p, sel);
     int64_t last = tgc_mono_ms();
     for (;;) {
-        const int k = tg_ui_key(ui, 250);
+        const int k = kit_key(ui, 250);
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
         if (k == TG_UI_NONE) {
             if (tgc_mono_ms() - last > IDLE_MS) break;

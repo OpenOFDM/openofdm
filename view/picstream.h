@@ -19,6 +19,7 @@
 #endif
 #include "ofdm_blocks.h"
 #include "ofdm_conceal.h"
+#include "sparkle.h"
 #include "ofdm_datalink.h"
 #include "ofdm_mode.h"
 #include "look.h"
@@ -231,6 +232,7 @@ typedef struct {
     ofdm_hide_t    *hide;                       /* what is hidden with what was shown before; NULL: nothing */
     ofdm_conceal_t *conceal;                    /* replaces single broken blocks; NULL: not */
     int             marks;                      /* with conceal: what the cells are marked with, OFDM_CONCEAL_* */
+    sparkle_t      *sparkle;                    /* instead of conceal: paints over single sparkles only; NULL: not */
     const look_t   *look;                       /* brightness, colour ...; NULL or not on: the picture as it came */
     const pic_hw_t *hw;                         /* for the next picture; NULL: none. Only with fill and without a helper */
     pic_slot_t     *s;
@@ -296,6 +298,8 @@ static inline int pic_job_strips(pic_job_t *j) {
             if (j->conceal)                                 /* the unit's source is plain memory: read and mended in place */
                 ofdm_conceal_row(j->conceal, s->cells + (size_t)r * rc, nc, r, hw->y + (size_t)(8 * r) * (size_t)hw->stride,
                                  hw->uv + (size_t)(4 * r) * (size_t)hw->stride, hw->stride);
+            if (j->sparkle) sparkle_row(j->sparkle, s->cells + (size_t)r * rc, nc, r, hw->y + (size_t)(8 * r) * (size_t)hw->stride,
+                                        hw->uv + (size_t)(4 * r) * (size_t)hw->stride, hw->stride);
             if (look) look_rows(look, hw->y + (size_t)(8 * r) * (size_t)hw->stride, hw->uv + (size_t)(4 * r) * (size_t)hw->stride,
                                 hw->stride, m->w, 8);
         }
@@ -333,11 +337,12 @@ static inline void pic_job_rows(pic_job_t *j, int helper) {
         const size_t nc = pic_row_cells(s, v, r, rc);
         if (!j->fill) {
             uint8_t *const py = j->y + (size_t)(r * 8) * (size_t)j->stride, *const puv = j->uv + (size_t)(r * 4) * (size_t)j->stride;
-            if (!j->conceal && !look) {
+            if (!j->conceal && !j->sparkle && !look) {
                 ofdm_decode_row_nv12_hide(m, s->cells + at, nc, r, r, j->y, j->uv, j->stride, j->hide);
             } else {                                        /* they read what was drawn: not from the slow screen */
                 ofdm_decode_row_nv12_hide(m, s->cells + at, nc, r, 0, by, buv, BAND_STRIDE, j->hide);
                 if (j->conceal) ofdm_conceal_row(j->conceal, s->cells + at, nc, r, by, buv, BAND_STRIDE);
+                if (j->sparkle) sparkle_row(j->sparkle, s->cells + at, nc, r, by, buv, BAND_STRIDE);
                 if (look) look_rows(look, by, buv, BAND_STRIDE, m->w, 8);
                 for (int i = 0; i < 8; i++) memcpy(py + (size_t)i * (size_t)j->stride, by + i * BAND_STRIDE, (size_t)m->w);
                 for (int i = 0; i < 4; i++) memcpy(puv + (size_t)i * (size_t)j->stride, buv + i * BAND_STRIDE, (size_t)m->w);
@@ -349,6 +354,7 @@ static inline void pic_job_rows(pic_job_t *j, int helper) {
         const int lh = band_lines(m), dw = j->fill;
         ofdm_decode_row_nv12_hide(m, s->cells + at, nc, r, 0, by, buv, BAND_STRIDE, j->hide);
         if (j->conceal) ofdm_conceal_row(j->conceal, s->cells + at, nc, r, by, buv, BAND_STRIDE);
+        if (j->sparkle) sparkle_row(j->sparkle, s->cells + at, nc, r, by, buv, BAND_STRIDE);
         if (look) look_rows(look, by, buv, BAND_STRIDE, m->w, 8);
         uint8_t *dy = j->y + (size_t)(r * lh) * (size_t)j->stride, *duv = j->uv + (size_t)(r * lh / 2) * (size_t)j->stride;
         if (pic_row_over(j, r, lh, by, BAND_STRIDE)) {
@@ -410,6 +416,7 @@ static inline int pic_job_run(pic_job_t *j, pic_slot_t *s, uint8_t *y, uint8_t *
     while (j->busy) pthread_cond_wait(&j->done, &j->mu);     /* woke up late for the last one */
     if (j->hide) ofdm_hide_mode(j->hide, s->mode);
     if (j->conceal) ofdm_conceal_begin(j->conceal, s->mode, j->marks, s->t_begin);
+    if (j->sparkle) sparkle_begin(j->sparkle, s->mode, s->t_begin);
     j->s = s; j->y = y; j->uv = uv; j->stride = stride; j->fill = fill;
     __atomic_store_n(&j->next, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&j->dead, 0, __ATOMIC_RELAXED);

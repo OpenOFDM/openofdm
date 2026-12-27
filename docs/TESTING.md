@@ -53,7 +53,7 @@ Leave **Recording → Record** at `Lossless (60 fps)` (the default). If you use 
 ## IQ recorder
 
 For range and receiver work without flying these goggles: they lie beside you and only record, while you fly on other
-goggles (HDZero with its DVR). Goggles 3 only.
+goggles (HDZero with its DVR). The steps are for the Goggles 3. The Goggles N3 have the recorder too, with the same two formats (not tried on them).
 
 1. Unplug USB: while a computer has the SD card, the goggles cannot write to it.
 2. **Settings → More → IQ** (with Advanced settings), **IQ recorder**, pick the channel, OK. The page says `READY`: antenna, gain, level, room on the card.

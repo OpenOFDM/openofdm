@@ -233,6 +233,12 @@ TARGETS = {
     "ap-doubt": dict(TARGETS["ap-doubt"], out=REPO.parent.parent / "assets" / "ap_ofdm4wd.bin"),
     "cp-fast": dict(TARGETS["cp-fast"], out=REPO.parent.parent / "assets" / "cp_ofdm4w.bin"),
 }
+# The Goggles N3's: with its mailbox and gain limits (S2_BOARD_N3), every antenna's level for the HUD and the relock, as
+# fw/ant4/'s "..._lv" images
+for _key, _name in (("ap", "ap_ofdm4w"), ("ap-doubt", "ap_ofdm4wd")):
+    TARGETS[_key + "-n3level"] = dict(TARGETS[_key], out=REPO.parent.parent / "assets" / f"{_name}_lv.bin",
+                                      defs=[*TARGETS[_key].get("defs", []), "-DS2_BOARD_N3=1", "-DS2_AP_LEVEL=1",
+                                            "-DS2_AP_RELOCK=1"])
 
 
 def find_ndk() -> Path | None:

@@ -5,7 +5,7 @@ matters is the board and its two RF chips, not DJI's data addresses.
 
 Read 2026-12-22 from memory dumps of a running N3 (`view/radio.c`, `n3_dump_region`). The dumps are DJI firmware: they
 are not in this repository and must not be added or posted. This file holds addresses and register values in our words.
-When written, none of it had run with our L1C. Since 2026-12-22 our L1C runs on the N3 as a test (`test.txt s2_live=1`) and gives a picture; the open faults are in [N3-TODO.md](N3-TODO.md), items 14 to 21.
+When written, none of it had run with our L1C. Since 2026-12-22 our L1C runs on the N3 as a test (`test.txt s2_live=1`) and gives a picture; it has open faults ([N3.md](N3.md)).
 
 ## Same as the Goggles 3 driver (`fw/ant4u/hook/l1c/`)
 

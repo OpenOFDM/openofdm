@@ -16,12 +16,12 @@
 #undef TG_CLOCK_NODE
 #undef TG_CLOCK_REFERENCE
 #undef TG_CLOCK_MEM
-#undef TG_PANEL_FIXED
+#undef TG_CLOCK_BASE_PPM
 #define TG_CLOCK_NODE "pll"
 #define TG_CLOCK_REFERENCE "tcxo"
 #define TG_CLOCK_MEM "mem"
-static int g_fixed;
-#define TG_PANEL_FIXED g_fixed
+static int g_base;                      /* 0: the G3; -999: the N3, whose own mode is 60.000 Hz */
+#define TG_CLOCK_BASE_PPM g_base
 #include "../view/trim.c"
 
 static int fails;
@@ -134,7 +134,18 @@ int main(void) {
     }
     good();
 
-    g_fixed = 1; refused("the N3 (TG_PANEL_FIXED)", -1); g_fixed = 0;
+    /* the N3: as far as base_ppm beyond most_ppm slower, no further faster */
+    g_base = -999;
+    CHECK(trim_open() == 0 && same(), "N3: opens at its own rate");
+    trim_set(-999); CHECK(fabs(ppm_of(word()) + 999) < 0.001, "N3: 59.94 Hz, %.3f ppm", ppm_of(word()));
+    trim_set(-1249); CHECK(fabs(ppm_of(word()) + 1249) < 0.001 && rest_same(), "N3: the slowest");
+    trim_set(-1249.5); trim_set(250.5); trim_set(-2000); CHECK(fabs(ppm_of(word()) + 1249) < 0.001, "N3: beyond the range: ignored");
+    trim_close(); CHECK(same(), "N3: closed at its own rate");
+    registers(CTRL, TOP | (uint32_t)lround(OWN - 1249e-6 * (M_ + 0.75) * 16777216.0));
+    CHECK(trim_open() == 0 && word() == (TOP | OWN), "N3: left at the slowest by a run that was killed: its own rate again");
+    trim_close(); good();
+    g_base = 0;
+    trim_open(); trim_set(-250.5); CHECK(same(), "G3: no slower than before"); trim_close();
     PROP("pll/dji,clk-version", TG_CLOCK_VERSION + 1); refused("another version", -1);
     unlink("pll/" TG_CLOCK_FIXED); refused("no mark that the kernel leaves the rate alone", -1);
     PROP("pll/dji,def-rate", RATE + RATE / 1000); refused("a rate 1000 ppm off", -1);

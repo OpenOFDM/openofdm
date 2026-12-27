@@ -107,12 +107,23 @@ struct s2_amt_lite_mailbox {
     uint32_t dcoc_before_rms;    /* +0xc4: packed 4 x uint8 pre-cal |DC_I|+|DC_Q| residual */
     uint32_t dcoc_after_rms;     /* +0xc8: packed 4 x uint8 post-cal |DC_I|+|DC_Q| residual */
     uint32_t reserved_ext;       /* +0xcc: pad to 0xd0 */
+#if defined(S2_N3_DOOR2)
+    uint32_t door2_en;           /* +0xd0 */
+    uint32_t door2_ring_base;
+    uint32_t door2_lane_stride;
+    uint32_t door2_ring_words;
+    uint32_t door2_wr0;
+#endif
 };
 
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, req_seq) == 0x10u, "AMT Lite request layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rsp_seq) == 0x24u, "AMT Lite response layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, tune) == 0x38u, "AMT Lite tune layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rc_code_port) == 0xa0u, "AMT Lite ext layout");
+#if defined(S2_N3_DOOR2)
+_Static_assert(offsetof(struct s2_amt_lite_mailbox, door2_en) == 0xd0u, "AMT Lite N3 door 2 layout");
+#else
 _Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xd0u, "AMT Lite mailbox size");
+#endif
 
 #endif

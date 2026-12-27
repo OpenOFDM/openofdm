@@ -133,7 +133,7 @@ int tester_page(tg_ui *ui, const page_env_t *env) {
     tp_load(&p, env);
     tp_draw(ui, &p, sel, page_back(env));
     for (;;) {
-        const int k = tg_ui_key(ui, -1);
+        const int k = kit_key(ui, -1);
         if (k == TG_UI_EXIT) return PAGE_EXIT;
         if (k == TG_UI_BACK || k == TG_UI_LEFT) return PAGE_LIST;
         if (k == TG_UI_NONE) continue;

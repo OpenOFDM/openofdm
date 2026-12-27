@@ -50,6 +50,10 @@ int main(void) {
     CHECK(!s.testmode && !s.rx_log && !s.pair && !s.c2d && !s.direct && !s.pll_lock && !s.inline_row && !s.panel_rows && !s.panel_90 && !s.race);
     CHECK(s.hold == 8);                                 /* On signal loss: Last picture 8 s */
     CHECK(!s.manual_sync && !s.sync_offset);
+    /* the N3's AVI choice is "Lossless" to the mod, with avi set */
+    s = with("recording=AVI\n");
+    CHECK(s.recording == OFDM_REC_LOSSLESS && s.cells == 2 && s.avi);
+    CHECK(!with("recording=Lossless (60 fps)\n").avi);
     s = with("manual_sync=1\nsync_offset=1\n");
     CHECK(s.manual_sync && s.sync_offset);
     s = with("manual_sync=0\nsync_offset=1\n");
@@ -186,6 +190,9 @@ int main(void) {
     s = with("broken=Hide\n");            CHECK(!s.hide && s.conceal == 1);
     s = with("broken=Soften + hide\n");   CHECK(s.hide && s.conceal == 1);
     s = with("broken=Hide rows\n");       CHECK(!s.hide && s.conceal == 2);
+    s = with("broken=Sparkles only\n");   CHECK(!s.hide && s.conceal == 3 && !s.doubt_cells);
+    s = with("engine=E3T\nbroken=Sparkles only\n"); CHECK(!s.hide && s.conceal == 3);
+    s = dev("conceal=3\n");               CHECK(!s.hide && s.conceal == 3);
     s = dev("hide=1\nconceal=0\n");       CHECK(s.hide && !s.conceal);   /* a file of before, now dev.conf */
     /* E3T: Hide and Hide rows soften, as E3T could not be flown with them */
     s = with("engine=E3T\n");                        CHECK(s.hide && !s.conceal);

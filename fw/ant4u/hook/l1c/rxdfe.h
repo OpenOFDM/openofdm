@@ -13,5 +13,9 @@ void s2_amt_lite_rxdfe_set_dcoc_bypass(int bypass);
 int  s2_amt_lite_rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q[4]);
 void s2_amt_lite_rxdfe_stop(void);
 
+#if defined(S2_N3_DOOR2)
+uint32_t s2_amt_lite_rxdfe_door2_info(uint32_t *ring_base, uint32_t *lane_stride,
+                                      uint32_t *ring_words, uint32_t *wr0);
 #endif
 
+#endif

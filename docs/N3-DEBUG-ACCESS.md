@@ -28,7 +28,7 @@ The commands are for Git Bash. The layout they assume (of the PC above):
 | What | Where |
 |---|---|
 | This mod | `<path to this repository>` |
-| tinkerglass (commit `79b643f`) | `<path to tinkerglass>` |
+| tinkerglass (commit `52e7838` or later) | `<path to tinkerglass>` |
 | NDK | `<Android SDK>/ndk/28.2.13676358` |
 | adb | `<Android SDK>/platform-tools/adb.exe` |
 

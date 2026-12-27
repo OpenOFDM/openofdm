@@ -37,16 +37,36 @@
 #define S2_AGC_DEAD_LO      160u  /* -4.9 dB below 280 */
 #define S2_AGC_DEAD_HI      450u  /* +4.1 dB above 280 */
 #define S2_AGC_PANIC_PEAK   1450u
+#if defined(S2_BOARD_N3)
+#define S2_AGC_MIN_DB (-15)
+#else
 #define S2_AGC_MIN_DB       (-33) /* External FEM bypass (+18 dB RFIC comp) extends monotonic gain to -33 dB */
+#endif
 #define S2_AGC_MAX_DB       45
 /* The AGC's top, S2_AGC_MAX_DB unless DEMOD_STREAM asks for less (a3 bits 24..31 without S2_DEMOD_GAIN_HOLD, view's
  * agc_max): at +45 dB the carriers around the DC hole come wrong in every symbol (the stripes of 2026-12-22) */
 static int32_t g_s2_agc_cut_db;                 /* how far below S2_AGC_MAX_DB the top is (zero: no .data in the image) */
 #define g_s2_agc_top_db (S2_AGC_MAX_DB - g_s2_agc_cut_db)
+#if defined(S2_BOARD_N3)
+#define S2_AGC_LNA_LOW_MAX 8
+#else
 #define S2_AGC_LNA_LOW_MAX  8     /* External FEM LNA bypassed regime: -33..+8 dB (matches rfic.c) */
+#endif
+#if defined(S2_BOARD_N3)
+#define S2_AGC_LNA_HI_MIN 9
+#else
 #define S2_AGC_LNA_HI_MIN   0     /* External FEM LNA high-gain regime: 0..+45 dB (matches rfic.c) */
+#endif
+#if defined(S2_BOARD_N3)
+#define S2_AGC_LNA_UP_THR 13
+#else
 #define S2_AGC_LNA_UP_THR   9     /* Bypass -> FEM ON threshold (+9 dB, 10 dB hysteresis) */
+#endif
+#if defined(S2_BOARD_N3)
+#define S2_AGC_LNA_DN_THR 4
+#else
 #define S2_AGC_LNA_DN_THR   (-1)  /* FEM ON -> Bypass threshold (-1 dB, 10 dB hysteresis) */
+#endif
 #define S2_AGC_LNA_CD_TICKS    48u /* 48 * 1.25 ms = 60 ms LNA cooldown */
 #define S2_AGC_SETTLE_TICKS    32u /* 32 * 1.25 ms = 40 ms SPI settle hold on gain-up (zero ping-pong!) */
 #define S2_AGC_SETTLE_DN_TICKS 16u /* 16 * 1.25 ms = 20 ms faster step-down on fade re-entry */

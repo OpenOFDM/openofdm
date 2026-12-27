@@ -27,7 +27,7 @@
 #define VALUES   16
 
 /* When a row is shown */
-enum { ADV = 1, E3T = 2, MATCH = 4, OSD = 8, HUD = 16, RX34 = 32, G3 = 64, DSP = 128 };
+enum { ADV = 1, E3T = 2, MATCH = 4, OSD = 8, HUD = 16, RX34 = 32, G3 = 64, DSP = 128, REC = 256 };
 /* What a row without a key opens */
 enum { GO_NONE, GO_PICTURE, GO_OSD, GO_RECORDINGS, GO_LOGS, GO_IQ };
 
@@ -39,10 +39,10 @@ static const srow_t PICTURE[] = {
     { "look",   "Look", "The picture's colours. Natural is as received. Custom is what you set under Adjust colours.", 0, 0 },
     { NULL,     "Adjust colours", "Brightness, contrast, saturation, gamma and warmth.", 0, GO_PICTURE },
     { "aspect", "Shape", "Native shows every pixel 1:1 in the middle, 1.5 to 3 ms later. Camera aspect ratio adds side bars for 4:3 cameras and the 540 modes.", 0, 0 },
-    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Hide (cells) is a test. E3T can only soften.", ADV, 0 },
+    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Sparkles only paints over single specks. Hide (cells) is a test. E3T: no Hide.", ADV, 0 },
 };
 static const srow_t RADIO[] = {
-    { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency, Goggles 3 only. The picture is gone for some seconds: never change it in flight.", 0, 0 },
+    { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
     { "side_ant",   "Antennas", "The two in the middle are always in use. Left and right use the fold-out antenna or the one in the forehead pad. From the next channel you open.", ADV | G3 | DSP, 0 },
     { "video_mode", "Video mode", "Auto follows the video transmitter. A fixed mode starts sooner.", 0, 0 },
     { "hold",       "On signal loss", "How long the last picture stays with SIGNAL LOST while the goggles search. Then the search page.", 0, 0 },
@@ -62,9 +62,13 @@ static const srow_t OSDHUD[] = {
     { "warnings", "Warnings", "SIGNAL LOST and the goggles' battery. Recording too: also when nothing is recorded, or the SD card is missing or full.", ADV, 0 },
 };
 static const srow_t RECORD[] = {
-    { "recording", "Record", "Lossless: every picture, about 620 MB a minute. DJI: small files, 30 pictures a second. Both: the two at once.", 0, 0 },
+    { "recording", "Record", "Lossless: every picture, about 620 MB a minute. DJI: small files, 30 pictures a second. Both: the two at once."
+#if !TG_CAPS_WIDE                             /* the Goggles N3 */
+      " AVI: plays on a computer as it is, up to 450 MB a minute."
+#endif
+      , 0, 0 },
     { "rec_start", "Start", "With the Record button or a switch on your radio (Betaflight AUX value in the OSD), or by itself at the first picture.", 0, 0 },
-    { NULL,        "Watch recordings", "Watch lossless recordings, make an MP4, delete.", G3, GO_RECORDINGS },
+    { NULL,        "Watch recordings", "Watch lossless recordings, export a video, delete.", REC, GO_RECORDINGS },
     { "rec_all",   "DJI: all 60 pictures", "With Panel at camera rate, DJI's recordings get all 60 pictures a second. Not tested.", ADV | MATCH, 0 },
     { "rec_times", "DJI: true speed", "Corrects the times in finished files, so that they play at true speed. Hardly tested.", ADV, 0 },
     { "match_first", "DJI: wait for the panel", "A recording starts only when the panel is set, 6 seconds at the most. Not flown.", ADV | MATCH, 0 },
@@ -120,6 +124,7 @@ static int shown(const set_t *s, int when) {
     if (when & OSD && val(s, "osd")[0] != '1') return 0;
     if (when & HUD && !strcmp(val(s, "hud_side"), "Off")) return 0;
     if (when & G3 && !TG_CAPS_WIDE) return 0;
+    if (when & REC && !TG_CAPS_RECORDINGS) return 0;
     return 1;
 }
 /* The rows of tab t that are shown now, by their place in TABS; how many */
@@ -168,6 +173,7 @@ static void step(set_t *s, int r, int dir) {
         for (char *p = strtok_r(o, "|", &save); p && n < VALUES; p = strtok_r(NULL, "|", &save)) {
             if (!strcmp(p, v->v)) at = n;
             else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
+            else if (TG_CAPS_WIDE && !strcmp(p, "AVI")) continue;      /* the N3's: it has the JPEG encoder */
             opt[n++] = p;
         }
         if (!n) return;
@@ -304,7 +310,7 @@ int settings_page(tg_ui *ui, const page_env_t *env, int watching) {
         if (s.sel >= n) s.sel = n - 1;                      /* a row above took it away */
         if (again) draw(ui, &s, env);
         again = 1;
-        const int k = tg_ui_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
+        const int k = kit_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
         if (k == TG_UI_NONE) {
             const int waits = s.dirty_row >= 0;
             store(&s);

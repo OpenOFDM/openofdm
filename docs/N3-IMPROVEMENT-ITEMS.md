@@ -2,13 +2,13 @@
 
 > **Update (2026-12-22):** the handoff described below has changed. The DSP now clamps and packs the samples to 6+6 bits, and the radio core only copies words: 17 cycles a sample, no ring loss (`docs/N3-DSP-MIGRATION.md` 7.9). The IQ44 notes below are from the earlier 4+4-bit runs.
 
-This is a performance review of the current N3 worktree, including the in-progress FE27 DSP front end. It follows the path from radio samples to the displayed picture and recording paths. Findings combine source review with historical N3 bench runs recorded in `docs/N3-TODO.md`; they are not a diagnosis of a new, unprovided live log.
+This is a performance review of the current N3 worktree, including the in-progress FE27 DSP front end. It follows the path from radio samples to the displayed picture and recording paths. Findings combine source review with historical N3 bench runs; they are not a diagnosis of a new, unprovided live log.
 
 ## Summary
 
 There are two distinct CPU problems to separate:
 
-1. **Receive-side overload:** raw-IQ capture, resampling, OFDM tracking/equalization, queueing, and cell/video decode can fall behind. `docs/N3-TODO.md` already describes CPU saturation, decoder queue drops, resampler lag, and radio-ring loss.
+1. **Receive-side overload:** raw-IQ capture, resampling, OFDM tracking/equalization, queueing, and cell/video decode can fall behind. The bench runs showed CPU saturation, decoder queue drops, resampler lag, and radio-ring loss.
 2. **Presentation-side overload:** cell-to-NV12 decode, OSD composition, optional scaling, display synchronization, and recording can consume CPU or delay a picture after the receiver has decoded it.
 
 The current FE27 path moves combining, DC removal, frequency shifting, and resampling to the Sparrow2 DSP. It does **not** make the CPU handoff free: the DSP writes an intermediate I/Q slot, and the CPU invalidates, reads, gathers, and repacks it before USB. The next offload should reduce total host work including that handoff, rather than only reduce DSP execution time.
@@ -169,7 +169,6 @@ An offload is a win only when **total host CPU time falls after including cache 
 
 ## References
 
-- [N3 TODO and current bottleneck notes](N3-TODO.md)
 - [N3 DSP migration notes](N3-DSP-MIGRATION.md)
 - [Technical architecture and diagnostics](TECHNICAL.md)
 - [Testing guidance](TESTING.md)

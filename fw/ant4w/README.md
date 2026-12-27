@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 4-antenna firmware of the DSP engine with 16-bit samples (test)
 
-For the setting **Engine: DSP 16-bit (test)**, Goggles 3 only. A copy of [`../ant4/`](../ant4/README.md) with
+For the setting **Engine: DSP 16-bit (test)**, Goggles 3, and ported to the N3 (not tried on the goggles): there the radio program is `fw/ant4u/`'s with door 2 (`-DS2_BOARD_N3 -DS2_N3_DOOR2`, `l1c_ofdm4wn.bin`; this folder's RF chip driver is for the Goggles 3's pins and is not used), and the AP images are built with `--target ap-n3level` and `ap-doubt-n3level`. A copy of [`../ant4/`](../ant4/README.md) with
 [earlynerd](https://github.com/earlynerd/tinkerglass-mod-open-ofdm)'s `240c444` and `ce7eab0` ported into it (pull request
 \#14), kept apart so that `DSP (recommended)` stays byte for byte as it was. A fix in `../ant4/` has to be made here too.
 

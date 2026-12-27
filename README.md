@@ -28,7 +28,7 @@ It runs in your browser and uploads none of your files. No goggles? **Try the de
 - **Your OSD, your way:** size, position, brightness, and hide what you do not need. ★
 - **Picture looks:** Natural, Vivid, Night, Sun or your own colours. ★
 - **Signal lost?** The last picture stays while it searches.
-- **Easy way back:** BACK returns to DJI's radio for your O4 quads.
+- **Easy way back:** BACK returns to the channel list, and BACK from the list to DJI's radio for your O4 quads.
 
 ★ New in v0.2.4. On the Goggles N3 only the picture looks and the OSD.
 
@@ -59,13 +59,13 @@ OpenOFDM runs on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass), 
 
 ## Use
 
-- **UP / DOWN** changes the channel, **BACK** leaves.
+- **UP / DOWN** changes the channel, **BACK** goes back to the channel list.
 - **Push right** while watching to change brightness and colours.
 - **Settings:** Apps → OpenOFDM → Settings. For 540p60 set **Radio → Engine** to `E3T`. [All settings](docs/SETTINGS.md)
 
 ## Record and get an MP4
 
-Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a minute: use a fast SD card. Three ways to an MP4 with your OSD:
+Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a minute: use a fast SD card. On the N3, **Settings → Recording → AVI** records a video that plays on a computer as it is, at the video mode's frame rate, up to 450 MB a minute ([details](docs/BUILD-N3.md#recording-that-plays-on-a-computer-avi); CPU load while receiving not measured). Three ways to an MP4 of a lossless recording, with your OSD:
 
 - **In the browser:** open the card's folder `OpenOFDM` on the [Recordings page](https://openofdm.org/recordings).
 - **On the Goggles 3:** unplug USB, open **Apps → OpenOFDM → Recordings**, press **right** and choose **Export MP4**. It takes about twice as long as the flight. **OK** plays a flight.
@@ -73,7 +73,7 @@ Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a min
 
 ## Goggles N3
 
-**Extremely experimental, for testers who send logs.** The picture glitches, range is shorter than on the Goggles 3, and it can freeze or need a reboot. No Recordings page and no DJI camera view yet. The website installs it too. [Details](docs/N3.md) · [Build it](docs/BUILD-N3.md)
+**Extremely experimental, for testers who send logs.** The picture glitches, range is shorter than on the Goggles 3, and it can freeze or need a reboot. v0.2.4 has no Recordings page and no DJI camera view on the N3; the code since has the Recordings page (not tried on the goggles), and the camera view stays off unless you [turn it on](docs/SETTINGS.md#development-devconf). The website installs it too. [Details](docs/N3.md) · [Build it](docs/BUILD-N3.md)
 
 ## What's new in v0.2.4
 
@@ -83,7 +83,7 @@ Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a min
 - **From OpenOFDM to Analog** without a restart.
 - **Panel follows the camera** (Goggles 3), so the delay does not grow. Bench tested, not flown.
 - **Goggles N3:** finds a weak signal again after a loss.
-- **For testers**, with Advanced settings only: IQ recorder (Goggles 3), IQ stream and a 16-bit engine.
+- **For testers**, with Advanced settings only: IQ recorder, IQ stream and a 16-bit engine (on the N3 not tried).
 
 All changes: [CHANGELOG.md](CHANGELOG.md)
 

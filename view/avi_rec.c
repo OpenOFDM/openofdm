@@ -26,7 +26,7 @@
 #endif
 
 #define FOLDER    "/mnt/media_rw/sdcard0/OpenOFDM"
-#define SLOTS     20u                   /* pictures that wait for the card: 0.66 s */
+#define SLOTS     20u                   /* pictures that wait for the card: 0.33 s at 60 a second */
 #define SLOT      (512u << 10)          /* one */
 #define OUT       (1u << 20)            /* the encoder's output buffer: at 512 KB a busy 1080p picture overflowed it */
 #define ION_CACHED 0x10u                /* duss_hal_mem_alloc: reading uncached memory cost 2 ms a picture */
@@ -50,7 +50,7 @@ static struct {
     int (*encfrm)(void *, void *);
 } H;
 
-typedef struct { uint32_t size, slot; int w, h; } rec_t;
+typedef struct { uint32_t size, slot; int w, h, fps; } rec_t;
 
 static struct {
     int       want, busy, on;           /* atomic: shall run; a thread of it does; pictures are taken */
@@ -63,7 +63,7 @@ static struct {
     screen_buf_t *held;
     uint8_t   frame[FRAME];
     uint32_t  slot;
-    int       w, h;
+    int       w, h, fps;
     uint64_t  t0;
     uint32_t  next;                     /* the first slot not yet given: the picture's thread only */
     /* the encoder -> the writer */
@@ -86,12 +86,12 @@ static uint64_t clock_us(clockid_t c) {
 }
 
 /* ---- the picture's thread ---- */
-void avi_rec_picture(screen_buf_t *b, int w, int h) {
+void avi_rec_picture(screen_buf_t *b, int w, int h, int fps) {
     if (!__atomic_load_n(&R.on, __ATOMIC_RELAXED)) return;
     __atomic_store_n(&R.packing, 1, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&R.on, __ATOMIC_SEQ_CST)) {
-        const uint64_t now = clock_us(CLOCK_MONOTONIC), period = 1000000u / AVI_REC_FPS;
-        if (!R.t0) R.t0 = now;
+        const uint64_t now = clock_us(CLOCK_MONOTONIC), period = 1000000u / (unsigned)fps;
+        if (!R.t0 || fps != R.fps) { R.t0 = now; R.next = 0; R.fps = fps; }  /* a new rate: the clock starts anew */
         const uint32_t slot = (uint32_t)((now - R.t0 + period / 4u) / period);
         if (slot >= R.next && w >= 96 && h >= 96 && !((w | h) & 1)) {
             if (__atomic_load_n(&R.full, __ATOMIC_ACQUIRE)) {
@@ -159,7 +159,7 @@ static void *encoder_fn(void *arg) {
     ordinary_thread();
     const uint64_t c0 = clock_us(CLOCK_THREAD_CPUTIME_ID);
     uint8_t stream[STREAM];
-    int started = 0, w = 0, h = 0, bad = 0;
+    int started = 0, w = 0, h = 0, fps = 0, bad = 0;
     for (;;) {
         struct timespec t;
         clock_gettime(CLOCK_REALTIME, &t);
@@ -174,14 +174,14 @@ static void *encoder_fn(void *arg) {
         uint32_t len = 0;
         int r = 0;
         if (__atomic_load_n(&R.on, __ATOMIC_SEQ_CST)) {
-            if (R.w != w || R.h != h) {                         /* a new size: the encoder is set up again */
+            if (R.w != w || R.h != h || R.fps != fps) {         /* a new size or rate: the encoder is set up again */
                 if (started) H.stop(R.ienc, NULL);
                 uint32_t stride;
                 memcpy(&stride, R.frame + 0x40, 4);
                 struct { uint32_t w, h, stride, slice, format, rc, bitrate, fps, mode, rsv; } cfg =
-                    { (uint32_t)R.w, (uint32_t)R.h, stride, (uint32_t)R.h, 2, 1, AVI_REC_MBIT * 1000000u, AVI_REC_FPS, 1, 0 };
+                    { (uint32_t)R.w, (uint32_t)R.h, stride, (uint32_t)R.h, 2, 1, (uint32_t)(R.fps < AVI_REC_MBIT ? R.fps : AVI_REC_MBIT) * 1000000u, (uint32_t)R.fps, 1, 0 };
                 r = H.start(R.ienc, &cfg);
-                started = !r; w = started ? R.w : 0; h = started ? R.h : 0;
+                started = !r; w = started ? R.w : 0; h = started ? R.h : 0; fps = started ? R.fps : 0;
                 fprintf(stderr, "open_ofdm: AVI recording: %dx%d (%d)\n", R.w, R.h, r);
             }
             if (!r) {
@@ -205,7 +205,7 @@ static void *encoder_fn(void *arg) {
             if (len > SLOT || head - __atomic_load_n(&R.tail, __ATOMIC_ACQUIRE) >= SLOTS) __atomic_fetch_add(&R.lost, 1u, __ATOMIC_RELAXED);
             else {
                 memcpy(R.ring + (size_t)(head % SLOTS) * SLOT, R.out, len);
-                R.rec[head % SLOTS] = (rec_t){ len, R.slot, w, h };
+                R.rec[head % SLOTS] = (rec_t){ len, R.slot, w, h, fps };
                 __atomic_store_n(&R.head, head + 1u, __ATOMIC_RELEASE);
             }
         } else if (r) {
@@ -227,7 +227,7 @@ static void *encoder_fn(void *arg) {
 
 /* ---- the writer ---- */
 typedef struct {
-    int      fd, number, part;
+    int      fd, number, part, fps;
     uint8_t *stage, *head;              /* not yet written; the file's header pages */
     size_t   fill;
     uint64_t pos;                       /* stage[0]'s place in the file */
@@ -274,7 +274,7 @@ static int file_close(void) {
     return r;
 }
 
-static int file_open(int w, int h) {
+static int file_open(int w, int h, int fps) {
     char name[300];
     if (O.part > 1) snprintf(name, sizeof name, "%s/OFDM_%04d_%d.avi", R.dir, O.number, O.part);
     else snprintf(name, sizeof name, "%s/OFDM_%04d.avi", R.dir, O.number);
@@ -282,7 +282,8 @@ static int file_open(int w, int h) {
     if (O.fd < 0 && errno == EINVAL) O.fd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     fprintf(stderr, "open_ofdm: AVI recording: %s%s%s\n", name, O.fd < 0 ? ": " : "", O.fd < 0 ? strerror(errno) : "");
     if (O.fd < 0) return -1;
-    avi_begin(&O.a, w, h, w * 2 > h * 3, 1000000000u / AVI_REC_FPS);
+    avi_begin(&O.a, w, h, w * 2 > h * 3, 1000000000u / (unsigned)fps);
+    O.fps = fps;
     avi_head(&O.a, O.head);
     O.fill = 0; O.pos = AVI_HEAD;
     return cells_write_all(O.fd, O.head, AVI_HEAD);
@@ -310,14 +311,14 @@ static int take(void) {
     const uint32_t tail = R.tail;
     if (tail == __atomic_load_n(&R.head, __ATOMIC_ACQUIRE)) return 0;
     const rec_t r = R.rec[tail % SLOTS];
-    if (O.fd >= 0 && (r.w != O.a.w || r.h != O.a.h || O.pos + O.fill > PART || O.a.pieces >= AVI_PIECES - 4u)) {
+    if (O.fd >= 0 && (r.w != O.a.w || r.h != O.a.h || r.fps != O.fps || O.pos + O.fill > PART || O.a.pieces >= AVI_PIECES - 4u)) {
         if (file_close() < 0) return -1;
         O.part++;
     }
     if (O.fd < 0) {
-        if (file_open(r.w, r.h) < 0) return -1;
+        if (file_open(r.w, r.h, r.fps) < 0) return -1;
     } else {
-        for (uint32_t k = O.next; k < r.slot && k - O.next < 60u * AVI_REC_FPS; k++) {
+        for (uint32_t k = O.next; k < r.slot && k - O.next < 60u * (unsigned)r.fps; k++) {
             if (chunk_put(NULL, 0) < 0) return -1;
             __atomic_fetch_add(&R.repeated, 1u, __ATOMIC_RELAXED);
         }

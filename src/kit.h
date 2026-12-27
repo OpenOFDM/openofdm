@@ -10,7 +10,9 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__linux__) && !defined(TG_HOST)
 #include <linux/input.h>
@@ -20,6 +22,7 @@
 #include "tg_contract.h"
 #include "tg_open_ofdm_contract.h"
 #include "tg_ui.h"
+#include "paths.h"
 
 #define K_BG     0xff0e1316u
 #define K_PANEL  0xff182126u
@@ -66,6 +69,30 @@
 #define K_END   (K_FOOT - 28)           /* the content's last line */
 
 /* ---- text ---- */
+static inline void kit_used(void) {
+    const char *d = getenv("TG_RUN_DIR");
+    if (!d || !*d) return;
+    char path[300], text[24];
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    const int n = snprintf(text, sizeof text, "%lld", (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
+    snprintf(path, sizeof path, "%s/" OFDM_MENU_FILE, d);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, text, (size_t)n) != n) unlink(path);
+    close(fd);
+}
+
+/* tg_ui_key, for every page of the mod's: the page's first wait and each press are noted for the preload. While a page is
+ * open DJI's UI gets no buttons, so to it the goggles look unused and its screensaver blacks the screen out. */
+static inline int kit_key(tg_ui *ui, int ms) {
+    static int opened;
+    if (!opened) { opened = 1; kit_used(); }
+    const int k = tg_ui_key(ui, ms);
+    if (k != TG_UI_NONE) kit_used();
+    return k;
+}
+
 static inline int kit_w(tg_ui *ui, int font, const char *s) { return tg_ui_text_width(ui, font, s); }
 static inline int kit_mid(tg_ui *ui, int font, int y, int h) { return y + (h - tg_ui_line_height(ui, font)) / 2 + 2; }
 /* Within w: what is too long ends in dots. The width it took */

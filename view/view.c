@@ -130,6 +130,7 @@ static int screen_wait_cb(void) {
 static pthread_t g_key_th;
 static int g_key_started = 0;
 static volatile int g_keys_quit = 0;   /* ends the key thread without stopping the receiver (fallback path) */
+static volatile int g_back = 0;        /* the live picture was left with BACK */
 static volatile int g_cam_view = 0;    /* DJI's camera view has the screen (cam_fn): BACK closes it, the rest is DJI's */
 static void cam_close_ask(void);
 
@@ -227,9 +228,9 @@ static void *key_thread(void *arg) {
                     if (ev[i].value == 0) right.down = 0;
                     continue;
                 }
-                if (ev[i].code == TG_KEY_BACK_CODE) { g_stop = 1; break; }
+                if (ev[i].code == TG_KEY_BACK_CODE) { g_back = 1; g_stop = 1; break; }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
-                if (ev[i].code == TG_KEY_OK_CODE) {
+                if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE) {      /* in the IQ recorder OK is its own */
                     const int now_on = __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) != 1;
                     __atomic_store_n(&g_rec_key, now_on, __ATOMIC_RELAXED);
                     __atomic_store_n(&g_rec_dirty, 1, __ATOMIC_RELAXED);
@@ -622,7 +623,7 @@ static int      g_cells = 0;       /* the lossless recording may run (cells_rec.
 #if TG_TUNE_LAYOUT == 2
 static int      g_avi = 0;         /* and it is the AVI one (avi_rec.h) */
 static int      g_n3_avi = 0;      /* test.txt avi = 1: Recording "Lossless" writes the AVI one instead (the N3 only) */
-#define AVI_WANTED(s) (g_n3_avi && (s)->recording == OFDM_REC_LOSSLESS && screen_jpeg())
+#define AVI_WANTED(s) ((g_n3_avi || (s)->avi) && (s)->recording == OFDM_REC_LOSSLESS && screen_jpeg())
 #endif
 static int      g_c2d = 0;         /* strips for the 2D unit (c2d.h), 0: upscale.c */
 static int      g_hide = 0;        /* draw blocks received badly softer (ofdm_blocks.h soft) */
@@ -650,7 +651,7 @@ static int cells_now(void) {
 }
 static int doubt_mode(void) {
     const int conceal = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
-    if (!conceal && !__atomic_load_n(&g_hide, __ATOMIC_RELAXED)) return 0;
+    if ((!conceal || conceal == 3) && !__atomic_load_n(&g_hide, __ATOMIC_RELAXED)) return 0;       /* 3: sparkle.h asks nobody */
     return graded_now() ? 3 : conceal && g_rx == &OFDM_RX_DSP ? (cells_now() ? 5 : 4) : 2;
 }
 /* (a picture begun before a change has the marks of before in its first rows: so one picture is hidden a little off) */
@@ -663,7 +664,7 @@ static uint64_t g_rx_until;        /* us: the HUD has it in place of the mode un
 
 static int rx_wanted(const ofdm_settings_t *set) {
     return set->rx | (set->rx != OFDM_RX_FLOWN && set->dc_frame ? RX_DC : 0)
-                   | (set->rx == OFDM_RX_V4 && set->pair && set->diversity ? RX_PAIR : 0)
+                   | (TG_CAPS_WIDE && set->rx == OFDM_RX_V4 && set->pair && set->diversity ? RX_PAIR : 0)   /* the N3 has no pair hook */
                    | (set->rx == OFDM_RX_V4 && set->ant_fast ? RX_ANT_FAST : 0)
                    | (set->rx == OFDM_RX_V4 && set->look_short ? RX_LOOK_SHORT : 0);
 }
@@ -818,7 +819,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_aspect, set->aspect, __ATOMIC_RELAXED);
     __atomic_store_n(&g_early, set->early, __ATOMIC_RELAXED);
     __atomic_store_n(&g_match, set->match, __ATOMIC_RELAXED);
-    const int sync = !TG_PANEL_FIXED && set->match && set->early;
+    const int sync = set->match && set->early;
     __atomic_store_n(&g_manual_sync, sync && set->manual_sync, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sync_offset, sync && set->sync_offset, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rows, set->panel_rows, __ATOMIC_RELAXED);
@@ -827,7 +828,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set->panel_90, __ATOMIC_RELAXED);
     __atomic_store_n(&g_video_mode, set->video_mode, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set->direct, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set->pll_lock, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_lock, set->pll_lock, __ATOMIC_RELAXED);
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
@@ -946,7 +947,7 @@ typedef struct { ofdm_osd_t osd; const osd_skin_t *skin; int w, h, on, cached; }
 /* Zero-hop inline DSP row decoder state (owned strictly by run_live_dsp when pic_worker_fn is idle). */
 typedef struct {
     int            enabled, active, expected_row, lh, shown_w, shown_h, row_us, po_on;
-    int            can_hide, can_conceal, use_hide, use_conceal;
+    int            can_hide, can_conceal, can_sparkle, use_hide, use_conceal, use_sparkle;
     const ofdm_mode_t *mode;
     screen_buf_t  *cur;
     uint64_t       t_begin, t_came;
@@ -955,6 +956,7 @@ typedef struct {
     uint32_t       n_row, us_row, us_row_max, cpu_us;
     ofdm_hide_t    hide;
     ofdm_conceal_t conceal;
+    sparkle_t      sparkle;
 } inline_pic_t;
 /* Picture decoding on its own threads, see picstream.h */
 typedef struct {
@@ -969,7 +971,8 @@ typedef struct {
     uint32_t      n_row, us_row, us_row_max;                   /* a row of cells here -> drawn */
     uint32_t      n_came, us_came, us_shown, us_shown_max;     /* the USB block that a picture begins with came in -> the picture's
                                                                 * beginning was found, -> that sync: with both engines the same */
-    uint32_t      hidden, coloured, hid_was, col_was;          /* ofdm_conceal_t's, and as last logged */
+    uint32_t      hidden, coloured, hid_was, col_was;          /* ofdm_conceal_t's and sparkle_t's, and as last logged */
+    uint32_t      sp_rows, sp_off, sp_rows_was, sp_off_was;    /* sparkle_t's rows and rows_off, and as last logged */
     uint32_t      turn, looked, odd;                           /* on_live_row: pictures; luma blocks looked at, coded impossibly */
 } pic_worker_t;
 
@@ -1347,13 +1350,37 @@ static void rate_save(int last) {
  * each other. The receiving thread (main: DSP rows and their decode) gets core 3 alone, the USB reader (FIFO 10) core 2
  * with the USB host controller's interrupt, the picture threads core 1, HUD and OSD core 0 with the other interrupts.
  * panel_fn looks again every 3 s: threads come and go with the pictures. docs/RESULTS.md: -1.2 ms, half the tears. */
-static void lat_irq_move(void) {
+/* The N3 does not let /proc/interrupts be read: there the handler's name is a folder in /proc/irq/N */
+static int lat_irq_find(void) {
     FILE *f = fopen("/proc/interrupts", "r");
-    if (!f) return;
-    char line[256]; int irq = -1;
-    while (fgets(line, sizeof line, f)) if (strstr(line, "xhci-hcd")) { irq = atoi(line); break; }
-    fclose(f);
+    int irq = -1;
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) if (strstr(line, "xhci-hcd")) { irq = atoi(line); break; }
+        fclose(f);
+        return irq;
+    }
+    DIR *all = opendir("/proc/irq");
+    if (!all) return -1;
+    struct dirent *e;
+    while (irq <= 0 && (e = readdir(all))) {
+        const int n = atoi(e->d_name);
+        if (n <= 0) continue;
+        char p[64];
+        snprintf(p, sizeof p, "/proc/irq/%d", n);
+        DIR *one = opendir(p);
+        if (!one) continue;
+        struct dirent *h;
+        while ((h = readdir(one))) if (!strncmp(h->d_name, "xhci-hcd", 8)) { irq = n; break; }
+        closedir(one);
+    }
+    closedir(all);
+    return irq;
+}
+static void lat_irq_move(void) {
+    const int irq = lat_irq_find();
     if (irq <= 0) return;
+    FILE *f;
     char p[64], cur[32] = {0};
     snprintf(p, sizeof p, "/proc/irq/%d/smp_affinity", irq);
     f = fopen(p, "r"); if (f) { if (!fgets(cur, sizeof cur, f)) cur[0] = 0; fclose(f); }
@@ -1424,13 +1451,13 @@ static void *panel_fn(void *arg) {
         if (opened) fprintf(stderr, "open_ofdm: panel clock: %s\n", __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) ? "PLL genlock (pll_lock, race-ultra)" : "follows the camera (panel_follow)");
         const int clock = panel_clock_is_open();
         pthread_mutex_lock(&G.mu);
-        const int pll_want = !TG_PANEL_FIXED && __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) && clock;
+        const int pll_want = __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) && clock;
         if (G.g.pll_lock != pll_want) {
             G.g.pll_lock = pll_want;
             if (!pll_want) G.g.pll_trim = G.g.pll_learnt = G.g.pll_clock = 0.0;
         }
         const int pll = G.g.pll_lock;                          /* race-ultra: the PLL genlock has the clock, gl_follow stays out */
-        if (opened && !pll) gl_lock(&G.g, 1);
+        if (opened && (!pll || TG_PANEL_FIXED)) gl_lock(&G.g, 1);      /* a fixed panel is set only with its clock */
         /* G.seen can be newer than `now` (screen_tick waits a refresh): no unsigned wrap */
         const int quit = G.quit, keep = G.keep, shows = G.seen && (G.seen > now || now - G.seen < 1000000u);
         if (now - watched >= 1000000u && shows) { watched = now; gl_watch(&G.g, &bm); }
@@ -1455,7 +1482,8 @@ static void *panel_fn(void *arg) {
         }
         const int manual = request && !blocked;
         const int act = manual ? GL_SET :
-                        want && !other && !G.plain ? gl_panel(&G.g, &bm, runs_so, ground, (double)now) : GL_LEAVE;
+                        want && !other && !G.plain && (!TG_PANEL_FIXED || G.g.lock) ?     /* a fixed panel only with its clock */
+                                    gl_panel(&G.g, &bm, runs_so, ground, (double)now) : GL_LEAVE;
         G.held += act == GL_HELD;
         if (G.plain) G.g.set = 0;
         const double ppm = clock && !pll ? gl_follow(&G.g, &bm, shows, (double)now) : 0.0;
@@ -1501,7 +1529,7 @@ static void *panel_fn(void *arg) {
                 for (int i = 0; i < 30 && word_read(rec_file) == REC_RUNS; i++) usleep(50000);
             }
             if (screen_panel_begin() == 0) {
-                if (screen_own_rate() == 0) fprintf(stderr, "open_ofdm: panel back to 100 Hz\n");
+                if (screen_own_rate() == 0) fprintf(stderr, TG_PANEL_FIXED ? "open_ofdm: panel back to its own rhythm\n" : "open_ofdm: panel back to 100 Hz\n");
                 screen_panel_end();
             }
         } else if (do_pll > 0) {
@@ -1654,6 +1682,8 @@ static void *pic_worker_fn(void *arg) {
     const int can_conceal = ofdm_conceal_init(&conceal) == 0;
     look_t look = { 0 };
     uint64_t look_of = 0;                                   /* the g_look it was built from */
+    sparkle_t sparkle;
+    const int can_sparkle = sparkle_init(&sparkle) == 0;
     pic_c2d_t hw_ctx = { NULL };
     pic_hw_t hw = { .strips = __atomic_load_n(&g_c2d, __ATOMIC_RELAXED), .run = pic_c2d_run, .ctx = &hw_ctx };
     if (hw.strips) {                                        /* (the screen is open by now, so its memory device is) */
@@ -1738,7 +1768,7 @@ static void *pic_worker_fn(void *arg) {
             beam_t runs;
             screen_beam(&runs);
             pthread_mutex_lock(&G.mu);
-            early.row = G.g.h ? gl_next(&G.g) : 14.6;
+            early.row = TG_PANEL_FIXED ? BEAM_ROW : G.g.h ? gl_next(&G.g) : 14.6;
             early.panel = gl_runs(&G.g, &runs);
             early.own = runs.own > 0.0 && G.g.req > 0.0;       /* (a new camera: where its pictures begin is not known yet) */
             early.from = gl_not_before(&G.g, (double)s->t_begin);
@@ -1754,7 +1784,9 @@ static void *pic_worker_fn(void *arg) {
             job.hide = can_hide && __atomic_load_n(&g_hide, __ATOMIC_RELAXED) ? &hide : NULL;
             hide.graded = graded_now();
             if (!job.hide) hide.units = 0;                  /* turned on again: nothing remembered from before */
-            job.conceal = can_conceal && __atomic_load_n(&g_conceal, __ATOMIC_RELAXED) ? &conceal : NULL;
+            const int cleanup = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
+            job.conceal = can_conceal && cleanup && cleanup != 3 ? &conceal : NULL;
+            job.sparkle = can_sparkle && cleanup == 3 ? &sparkle : NULL;
             job.marks = conceal_marks();
             conceal.whole_rows = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED) == 2;
             conceal.odd_rows = __atomic_load_n(&g_hide_odd, __ATOMIC_RELAXED);
@@ -1768,7 +1800,7 @@ static void *pic_worker_fn(void *arg) {
             hw_ctx.b = cur;
             job.hw = hw.strips && c2d_ok() && cur && cur != &hid && !early.direct && bands && fill ? &hw : NULL;
             /* the panel reads the last strip from its top, and the unit needs its time: more than a strip's is not allowed for */
-            early.strip_us = job.hw ? (int)((double)(mode->rows / hw.strips + 1) * early.lh * (early.panel > 0.0 ? early.panel : 8.986)) + 1000 : 0;
+            early.strip_us = job.hw ? (int)((double)(mode->rows / hw.strips + 1) * early.lh * (early.panel > 0.0 ? early.panel : BEAM_ROW)) + 1000 : 0;
             if (cur && (bands || !fill)) {
                 ok = pic_job_run(&job, s, cur->y, cur->uv, cur->stride, fill);
                 cpu = __atomic_load_n(&job.cpu_us, __ATOMIC_RELAXED);
@@ -1795,7 +1827,10 @@ static void *pic_worker_fn(void *arg) {
                 __atomic_store_n(&g_pic_on_panel, 1, __ATOMIC_RELAXED);
             }
 #if TG_TUNE_LAYOUT == 2
-            if (!early.hidden) avi_rec_picture(cur, shown_mode.w, shown_mode.h);     /* complete, the craft's OSD in it */
+            if (!early.hidden) {     /* complete, the craft's OSD in it; the rate is the mode's name after its p */
+                const char *p = strchr(mode->name, 'p');
+                avi_rec_picture(cur, shown_mode.w, shown_mode.h, p && atoi(p + 1) > 0 ? atoi(p + 1) : 60);
+            }
 #endif
             /* a complete picture (hold.h, SIGNAL LOST): only these, never single rows, say the signal is there */
             if (!early.hidden) __atomic_store_n(&w->lctx->pic_us, now_us(), __ATOMIC_RELEASE);
@@ -1818,8 +1853,10 @@ static void *pic_worker_fn(void *arg) {
             w->us_tail += tail;
             w->us_push += (uint32_t)(t - t_drawn);
             w->us_cpu += cpu;
-            w->hidden = conceal.hidden;
-            w->coloured = conceal.coloured;
+            w->hidden = conceal.hidden + sparkle.mended;
+            w->coloured = conceal.coloured + sparkle.coloured;
+            w->sp_rows = sparkle.rows;
+            w->sp_off = sparkle.rows_off;
             if (tail > w->us_tail_max) w->us_tail_max = tail;
             pthread_mutex_unlock(&w->mu);
             pic_osd_take(&w->po, &s->osd);
@@ -1842,6 +1879,7 @@ static void *pic_worker_fn(void *arg) {
     pic_job_stop(&job);
     ofdm_hide_free(&hide);
     ofdm_conceal_free(&conceal);
+    sparkle_free(&sparkle);
     free(sc_y);
     free(sc_uv);
     free(hid.y);
@@ -1907,12 +1945,14 @@ static void inline_pic_init(inline_pic_t *inl) {
     inl->can_hide = ofdm_hide_init(&inl->hide) == 0;
     inl->hide.soft = 1;
     inl->can_conceal = ofdm_conceal_init(&inl->conceal) == 0;
+    inl->can_sparkle = sparkle_init(&inl->sparkle) == 0;
 }
 
 static void inline_pic_free(inline_pic_t *inl) {
     if (!inl->enabled) return;
     if (inl->can_hide) ofdm_hide_free(&inl->hide);
     if (inl->can_conceal) ofdm_conceal_free(&inl->conceal);
+    if (inl->can_sparkle) sparkle_free(&inl->sparkle);
     inl->enabled = inl->active = 0;
 }
 
@@ -1958,14 +1998,16 @@ static int inline_try_begin(pic_worker_t *w, const ofdm_mode_t *mode, uint64_t t
     double ppm;
     pthread_mutex_lock(&G.mu);
     if (!G.first) { G.first = now; G.has_rate = rate_get(&G.rates, panel_cycle_us(mode), &ppm); }
-    inl->row_panel = G.g.h ? gl_next(&G.g) : 14.6;
+    inl->row_panel = TG_PANEL_FIXED ? BEAM_ROW : G.g.h ? gl_next(&G.g) : 14.6;
     pthread_mutex_unlock(&G.mu);
     nv12_upscale_prepare(mode->w, sw);
     inl->use_hide = inl->can_hide && __atomic_load_n(&g_hide, __ATOMIC_RELAXED);
     if (inl->use_hide) { inl->hide.graded = 0; inl->hide.hurry = 0; ofdm_hide_mode(&inl->hide, mode); }
     else inl->hide.units = 0;
     const int conc = __atomic_load_n(&g_conceal, __ATOMIC_RELAXED);
-    inl->use_conceal = inl->can_conceal && conc;
+    inl->use_conceal = inl->can_conceal && conc && conc != 3;
+    inl->use_sparkle = inl->can_sparkle && conc == 3;
+    if (inl->use_sparkle) sparkle_begin(&inl->sparkle, mode, now);
     if (inl->use_conceal) {
         inl->conceal.whole_rows = conc == 2;
         inl->conceal.odd_rows = __atomic_load_n(&g_hide_odd, __ATOMIC_RELAXED);
@@ -1998,6 +2040,7 @@ static void inline_decode_row(pic_worker_t *w, int row, const uint8_t *cells, si
     const uint64_t c0 = ps_clock_us(CLOCK_THREAD_CPUTIME_ID);
     ofdm_decode_row_nv12_hide(mode, cells, n, row, 0, by, buv, BAND_STRIDE, inl->use_hide ? &inl->hide : NULL);
     if (inl->use_conceal) ofdm_conceal_row(&inl->conceal, cells, n, row, by, buv, BAND_STRIDE);
+    if (inl->use_sparkle) sparkle_row(&inl->sparkle, cells, n, row, by, buv, BAND_STRIDE);
     uint8_t *dy = inl->cur->y + (size_t)(row * inl->lh) * (size_t)inl->cur->stride;
     uint8_t *duv = inl->cur->uv + (size_t)(row * inl->lh / 2) * (size_t)inl->cur->stride;
     if (inl->po_on && inl->lh <= 16 && w->po.skin && osd_draw_rows(NULL, 0, inl->shown_w, inl->shown_h, &w->po.osd, w->po.skin, row * inl->lh, inl->lh, 1)) {
@@ -2051,8 +2094,11 @@ static void link_line(pic_worker_t *w, const link_evm_t *now, link_evm_t *was, c
     pthread_mutex_lock(&w->mu);
     const uint32_t hid = w->hidden - w->hid_was, col = w->coloured - w->col_was;
     w->hid_was = w->hidden; w->col_was = w->coloured;
+    const uint32_t rows = w->sp_rows - w->sp_rows_was, off = w->sp_off - w->sp_off_was;
+    w->sp_rows_was = w->sp_rows; w->sp_off_was = w->sp_off;
     pthread_mutex_unlock(&w->mu);
     snprintf(out + strlen(out), size - strlen(out), " hid=%u/%u", hid, col);      /* blocks replaced: luma / colour */
+    if (rows) snprintf(out + strlen(out), size - strlen(out), " sparkles off=%.0f%%", 100.0 * off / rows);     /* of the rows: too much was broken */
 }
 
 static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
@@ -2106,8 +2152,10 @@ static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, cons
             w->us_tail += tail;
             if (tail > w->us_tail_max) w->us_tail_max = tail;
             w->us_cpu += inl->cpu_us;
-            w->hidden = inl->conceal.hidden;
-            w->coloured = inl->conceal.coloured;
+            w->hidden = inl->conceal.hidden + inl->sparkle.mended;
+            w->coloured = inl->conceal.coloured + inl->sparkle.coloured;
+            w->sp_rows = inl->sparkle.rows;
+            w->sp_off = inl->sparkle.rows_off;
             pthread_mutex_unlock(&w->mu);
             if (w->po.skin) pic_osd_take(&w->po, osd); else w->po.osd = *osd;   /* osd_prepare: switch sign, osd.conf hiding */
             if (inl->need > 0.0) panel_measure(mode, inl->t_begin, inl->need, (double)inl->row_us / inl->lh);
@@ -2934,12 +2982,14 @@ static int iq_pressed(const char *key_file) {
 static void iq_rec_live(live_ctx_t *lctx, int freq_mhz, int gain_db, int use_nco, const ofdm_settings_t *set, int at_once) {
     char key_file[300], line[160];
     run_path(key_file, sizeof key_file, IQ_KEY_FILE);
-    const int fixed = set->iq_gain != OFDM_IQ_GAIN_AUTO, six = set->iq_bits == 6;
+    const int fixed = set->iq_gain != OFDM_IQ_GAIN_AUTO;
+    const int six = set->iq_bits == 6;
+    const int bits = six ? 6 : 8;
     int gain = fixed ? set->iq_gain : gain_db;
     lctx->band = OFDM_BAND_WIDE;
     lctx->freq_mhz = freq_mhz;
-    fprintf(stderr, "open_ofdm: iq recorder: %d MHz, %d+%d bits, gain %s %d dB, antenna %s\n", freq_mhz, set->iq_bits,
-            set->iq_bits, fixed ? "fixed" : "auto from", gain, set->iq_ant >= 0 ? "set" : "the strongest");
+    fprintf(stderr, "open_ofdm: iq recorder: %d MHz, %d+%d bits, gain %s %d dB, antenna %s\n", freq_mhz, bits,
+            bits, fixed ? "fixed" : "auto from", gain, set->iq_ant >= 0 ? "set" : "the strongest");
     write_home_status("amber", "IQ recorder", "Starting", "IQ", 0);
     iq_page_t page = { .head = "Tuning", .tone = HUD_WHITE, .keys = "BACK|Exit" };
     draw_iq_page(lctx, &page);
@@ -2994,7 +3044,7 @@ static void iq_rec_live(live_ctx_t *lctx, int freq_mhz, int gain_db, int use_nco
             if ((int)fmt != fmt_seen) {
                 fprintf(stderr, "open_ofdm: iq recorder: the radio sends fmt %u (%s), %u samples a frame%s\n", fmt,
                         fmt == IQP_FMT_IQ88_30M ? "8+8 bits, 30.72 MS/s" : fmt == IQP_FMT_IQ66_27M ? "6+6 bits, 27 MS/s" : "not what was asked for",
-                        f->u.h.n, set->iq_bits == 8 && fmt != IQP_FMT_IQ88_30M ? ": not the 8+8 bits asked for (a hook of before?)" : "");
+                        f->u.h.n, bits == 8 && fmt != IQP_FMT_IQ88_30M ? ": not the 8+8 bits asked for (a hook of before?)" : "");
                 fmt_seen = (int)fmt;
             }
             (void)iq_rec_put(f->u.bytes, sizeof f->u.h + iqp_payload_bytes(f->u.h.fmt, f->u.h.n), f->gain);
@@ -3168,7 +3218,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     ofdm_settings_read(cfg_path, &set);
     const int iq_dev = set.iq_rec && !g_iq_mode;               /* dev.conf's switch: the same page, but it records at once */
     if (g_iq_mode) set.iq_rec = 1;
-    if (set.iq_rec && TG_CAPS_WIDE) g_iq_mode = screen_claims_ok = 1;
+    if (set.iq_rec) g_iq_mode = screen_claims_ok = 1;
     char iq_key[300];
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));      /* left by a recorder that was killed */
     panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
@@ -3182,7 +3232,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     __atomic_store_n(&g_rows, set.panel_rows, __ATOMIC_RELAXED);
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set.panel_90, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set.direct, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set.pll_lock, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_lock, set.pll_lock, __ATOMIC_RELAXED);
     gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct; gl_match_in = set.lat_match && set.pll_lock;
     __atomic_store_n(&g_lat_pin, set.lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set.lat_irq, __ATOMIC_RELAXED);
     fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d; lat_pin %d lat_irq %d lat_match %d\n", set.pll_ahead, set.pll_pct,
@@ -3319,11 +3369,10 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     }
 #endif
 
-    if (set.iq_rec && TG_CAPS_WIDE) {
+    if (set.iq_rec) {
         iq_rec_live(&lctx, freq_mhz, gain_db, use_nco, &set, iq_dev);
         goto live_done;
     }
-    if (set.iq_rec) fprintf(stderr, "open_ofdm: the IQ recorder needs the Goggles 3: the picture instead\n");
     int ch_idx = ofdm_ch_index(freq_mhz);
     if (ch_idx < 0) ch_idx = 0;
     int again = 0, retried_ring = 0;
@@ -4039,7 +4088,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 g_rx->set_doubt(fe, doubt_mode());
                 g_rx->status(fe, &ast);
                 have_ast = 1;
-                if (rx_grades() && (__atomic_load_n(&g_conceal, __ATOMIC_RELAXED) || __atomic_load_n(&g_hide, __ATOMIC_RELAXED))) {
+                if (rx_grades() && (doubt_mode() || __atomic_load_n(&g_hide, __ATOMIC_RELAXED))) {
                     const int turn = dg_step(&dguard, now, wk.drops, ast.eq_us, (uint64_t)syms_all);
                     if (turn) {
                         __atomic_store_n(&g_doubt_low, dguard.low, __ATOMIC_RELAXED);
@@ -5187,6 +5236,7 @@ out_screen:
     pthread_mutex_destroy(&lctx.screen_mu);
     keys_stop();
     later_stop();
+    if (back < 0) g_back = 0;                                  /* no radio: no list to pick from */
     if (back < 0) write_home_status("red", "Radio off", "Switch the goggles off and on", "Off", 0);
     else write_home_status("grey", "Off", off_text(), "Off", 0);
     if (lock_fd >= 0) close(lock_fd);
@@ -5416,7 +5466,7 @@ static int n3_s2_test_keys(void) {
     return on;
 }
 
-static int n3_s2_live(int freq_mhz, int gain_db, int show_osd, const char *hook_path, const ofdm_settings_t *set) {
+static int n3_s2_live(int freq_mhz, int band_sel, int gain_db, int show_osd, const char *hook_path, const ofdm_settings_t *set) {
     /* the AP and CP images as the settings ask (weights that follow, the slicer's doubts), as on the Goggles 3; the L1C is
      * the N3's own */
     const char *ap_name = NULL, *cp_name = NULL;
@@ -5433,7 +5483,27 @@ static int n3_s2_live(int freq_mhz, int gain_db, int show_osd, const char *hook_
     for (int f = 0; f < 5; f++)
         snprintf(file[f], sizeof file[f], "%.*s%s", slash ? (int)(slash + 1 - hook_path) : 0, hook_path,
                  f == 0 && g_n3_s2_level ? ap_level : name[f]);
-    const dsp_files_t files = { file[0], file[1], file[2], file[3], file[4], 4, 0 };
+    dsp_files_t files = { file[0], file[1], file[2], file[3], file[4], 4, 0 };
+    /* "DSP 16-bit (test)": fw/ant4w/'s images built for the N3, and the N3's radio program with door 2 */
+    static char wfile[4][320];
+    int wide = 0;
+    if (fol && ofdm_dsp4_bits16(set)) {
+        const char *const w[4] = { doubts ? "ap_ofdm4wd_lv.bin" : "ap_ofdm4w_lv.bin", "cp_ofdm4w.bin", "l1c_ofdm4wn.bin",
+                                   doubts ? "dsp_rpc4wd.bin" : "dsp_rpc4w.bin" };
+        wide = 1;
+        for (int f = 0; f < 4; f++) {
+            snprintf(wfile[f], sizeof wfile[f], "%.*s%s", slash ? (int)(slash + 1 - hook_path) : 0, hook_path, w[f]);
+            if (access(wfile[f], R_OK) != 0) wide = 0;
+        }
+        if (wide) {
+            files.ap = wfile[0]; files.cp = wfile[1]; files.l1c = wfile[2]; files.rpc = wfile[3];
+            files.wide_only = 1;
+            fprintf(stderr, "open_ofdm: N3 DSP engine: 16-bit samples of all 4 antennas (test; %s, %s, %s, %s)\n",
+                    w[0], w[1], w[2], w[3]);
+        }
+    }
+    if (set->bits16 && !wide) fprintf(stderr, "open_ofdm: N3 DSP engine: no 16-bit images for these settings, 8 bits\n");
+    s2_radio_set_bits16(wide);
     if (g_n3_s2_trim) unsetenv("OFDM_NO_AMT_TRIM");
     else setenv("OFDM_NO_AMT_TRIM", "1", 1);
     if (g_n3_s2_dcoc) unsetenv("OFDM_NO_DCOC");
@@ -5441,17 +5511,28 @@ static int n3_s2_live(int freq_mhz, int gain_db, int show_osd, const char *hook_
     if (g_n3_s2_dcdiag) setenv("OFDM_DC_DIAG", "1", 1);
     else unsetenv("OFDM_DC_DIAG");
     s2_radio_set_upstream_cal(1);                    /* for the RC calibration */
+    if (!g_lo_given) (void)radio_set_s2_lo_khz(set->lo_offset);      /* dev.conf lo_offset, as on the Goggles 3 */
+    if (set->agc_max > 0) {                                          /* dev.conf agc_max (--agc-max wins) */
+        s2_stream_opts_t o;
+        s2_radio_get_opts(&o);
+        if (o.agc_max_db == 0) o.agc_max_db = set->agc_max;
+        s2_radio_set_opts(&o);
+    }
     fprintf(stderr, "open_ofdm: N3 DSP engine: analog DC calibration %s, factory trims %s\n",
             g_n3_s2_dcoc ? "on" : "off", g_n3_s2_trim ? "on" : "off");
     fprintf(stderr, "open_ofdm: N3 DSP engine: weights %s%s (%s, %s, %s)\n", !fol ? "as upstream" :
             set->steady == 2 ? "follow, symbols wait 0.31 ms for them" : set->steady ? "follow, symbols wait 0.47 ms for them" : "follow",
             doubts ? ", with the slicer's doubts" : "", g_n3_s2_level ? ap_level : name[0], name[1], name[4]);
-    cells_rec_meta(-2, OFDM_ENGINE_DSP4, g_n3_s2_level ? ap_level : name[0]);    /* the lossless recording tells what it was received with */
-    return run_live_dsp(freq_mhz, OFDM_BAND_WIDE, 1, gain_db, show_osd, &files);
+    s2_radio_set_chunk(set->race);                   /* DSP race, ultra: the AP sends 8 or 4 symbols at a time */
+    if (set->race) fprintf(stderr, "open_ofdm: N3 DSP engine: %s, %d symbols at a time\n",
+                           set->race >= 2 ? "DSP ultra" : "DSP race", set->race >= 2 ? 4 : 8);
+    cells_rec_meta(-2, OFDM_ENGINE_DSP4, wide ? strrchr(wfile[0], '/') ? strrchr(wfile[0], '/') + 1 : wfile[0]
+                                         : g_n3_s2_level ? ap_level : name[0]);    /* the lossless recording tells what it was received with */
+    return run_live_dsp(freq_mhz, band_sel, 1, gain_db, show_osd, &files);
 }
 #endif
 
-int main(int argc, char **argv) {
+static int viewer_main(int argc, char **argv) {
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
     ofdm_blocks_init();
@@ -5624,7 +5705,6 @@ int main(int argc, char **argv) {
     }
 
     if (g_iq_mode) {                            /* the hook's engine, whatever the settings say */
-        if (!TG_CAPS_WIDE) { fprintf(stderr, "open_ofdm: the IQ recorder needs the Goggles 3\n"); return 1; }
         engine = OFDM_ENGINE_E3T;
     }
     ofdm_settings_t set;
@@ -5642,8 +5722,9 @@ int main(int argc, char **argv) {
         set.follow_fix = 0;
         set.steady = g_n3_steadier;
     }
-    if (s2_key >= 0 ? s2_key : ofdm_engine_pick(engine, rf_bw != 0, &set) != OFDM_ENGINE_E3T)
-        return n3_s2_live(freq_mhz, gain_db, show_osd, hook_path, &set);
+    if (!g_iq_mode && !set.iq_rec &&          /* the IQ recorder is the E3T hook's */
+        (s2_key >= 0 ? s2_key : ofdm_engine_pick(engine, rf_bw != 0, &set) != OFDM_ENGINE_E3T))
+        return n3_s2_live(freq_mhz, band_sel, gain_db, show_osd, hook_path, &set);
 #endif
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
     if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;      /* (--agc-max wins) */
@@ -5712,4 +5793,16 @@ int main(int argc, char **argv) {
     if ((engine < 0 || g_iq_mode) && rf_bw == 0) rf_bw = 27;
     cells_rec_meta(-2, OFDM_ENGINE_E3T, "");
     return run_live(freq_mhz, band_sel, rf_bw, use_nco, gain_db, show_osd, hook_path);
+}
+
+/* BACK in a picture picked on the channel list opens the list again, in this process, as Recordings does */
+int main(int argc, char **argv) {
+    const int from_list = getenv(OFDM_LIST_ENV) != NULL;
+    unsetenv(OFDM_LIST_ENV);
+    const int r = viewer_main(argc, argv);
+    if (r != 0 || !from_list || !g_back) return r;
+    for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
+    char bin[256];
+    execl(ofdm_bin(bin, sizeof bin, "channels"), "channels", (char *)NULL);
+    return r;
 }

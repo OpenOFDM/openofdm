@@ -23,7 +23,7 @@ enum { FRACTION_ON = 1u << 27, FRACTION = 0xffffff };
 
 /* reg is set last and cleared first: a signal handler that finds it finds the rest too. own: the fraction of its own rate, and
  * most: how far from it, in steps; a_ppm: steps */
-static struct { volatile uint32_t *reg; void *map; size_t size; int32_t own, most; double a_ppm; } T;
+static struct { volatile uint32_t *reg; void *map; size_t size; int32_t own, most, least; double a_ppm; } T;
 
 /* Big-endian words of a property */
 static int words(const char *path, uint32_t *w, int n) {
@@ -47,7 +47,6 @@ static void put(int32_t f) {
 
 int trim_open(void) {
     uint32_t reg[2], shift[4], version, rate, tcxo;
-    if (TG_PANEL_FIXED) return -1;      /* the Goggles N3: not tried there */
     if (T.reg) { trim_own(); return 0; }
     if (words(NODE "reg", reg, 2) || words(NODE "dji,reg-shift", shift, 4) || words(NODE "dji,clk-version", &version, 1) ||
         words(NODE "dji,def-rate", &rate, 1) || words(TG_CLOCK_REFERENCE, &tcxo, 1) || version != TG_CLOCK_VERSION || !tcxo || !rate ||
@@ -69,11 +68,12 @@ int trim_open(void) {
         /* its own rate is the device tree's, whatever a run that was killed left in F */
         const double own = (double)rate * N * P1 * P2 / tcxo - M;
         const double now = (double)tcxo * (M + f / 16777216.0) / N / P1 / P2;
-        const double span = (M + own) * TRIM_MOST * 1e-6;       /* M stays as it is over the whole range */
-        if (own >= span && own <= 1 - span && fabs(now / rate - 1) <= 2 * TRIM_MOST * 1e-6) {
+        const double span = (M + own) * -TRIM_LEAST * 1e-6;       /* M stays as it is over the whole range */
+        if (own >= span && own <= 1 - span && fabs(now / rate - 1) <= (TRIM_MOST - TRIM_LEAST) * 1e-6) {
             T.own = (int32_t)lround(own * 16777216.0);
             T.a_ppm = (M + own) * 16.777216;
             T.most = (int32_t)(TRIM_MOST * T.a_ppm) + 1;
+            T.least = (int32_t)(TRIM_LEAST * T.a_ppm) - 1;
             ok = 1;
         }
     }
@@ -91,14 +91,14 @@ int trim_open(void) {
 void trim_set(double ppm) {
     /* With -ffast-math the compiler takes it that there is no NaN and drops a test for one: the bits are compared, as it
      * finds them in memory. Without the sign they are in the order of the numbers, inf and NaN above all */
-    const double most = TRIM_MOST;
+    const double most = -TRIM_LEAST;          /* the larger of the two; each end is looked at in steps below */
     volatile union { double d; uint64_t u; } v;
     uint64_t top;
     v.d = ppm;
     memcpy(&top, &most, sizeof top);
     if (!T.reg || (v.u & ~(1ull << 63)) > top) return;
     const int32_t by = (int32_t)lround(ppm * T.a_ppm);
-    if (by < -T.most || by > T.most) return;
+    if (by < T.least || by > T.most) return;
     put(T.own + by);
 }
 

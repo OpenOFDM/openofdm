@@ -2,8 +2,7 @@
 /* The picture's look (view/look.h): Natural changes nothing, the fast ways equal the plain ones, and the pictures of every way
  * through view/picstream.h (native, stretched, in strips, one or two threads, with broken blocks replaced and with OSD) are those
  * without a look, looked at afterwards; the settings that lead there.
- *   cc -O2 -ffast-math -std=gnu11 -Wall -Wextra -D_GNU_SOURCE -Iview -Igen -o t test/look_test.c view/settings.c view/ofdm_blocks.c view/ofdm_tables.c view/upscale.c view/ofdm_conceal.c -lm -lpthread
- * As the Goggles N3: with -DLOOK_N3=1 too. */
+ *   cc -O2 -ffast-math -std=gnu11 -Wall -Wextra -D_GNU_SOURCE -Iview -Igen -o t test/look_test.c view/settings.c view/ofdm_blocks.c view/ofdm_tables.c view/upscale.c view/ofdm_conceal.c -lm -lpthread */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,9 +37,8 @@ static void tables(void) {
     look_colour(&l, uv, 512);                                   /* even if it were run */
     for (int i = 0; i < 512; i++) CHECK(uv[i] == i / 2);
     for (int i = LOOK_NATURAL + 1; i < LOOK_CUSTOM; i++) { look_build(&l, &LOOK_PRESET[i]); CHECK(l.on); }
-    look_build(&l, &LOOK_PRESET[LOOK_NATURAL]);                 /* as received, on the N3 less colour and open shadows */
-    CHECK(l.on == LOOK_N3);
-    if (LOOK_N3) CHECK(l.y[0] == 8 && l.y[32] > 32 + 15 && l.y[255] == 255 && l.gain == 102 && !l.off[0] && !l.off[1]);
+    look_build(&l, &LOOK_PRESET[LOOK_NATURAL]);                 /* as received */
+    CHECK(!l.on);
 
     int n = 0;
     for (int b = -40; b <= 40; b += 8) for (int c = 50; c <= 150; c += 10) for (int g = 60; g <= 160; g += 10) {
@@ -229,7 +227,7 @@ static int is(const ofdm_settings_t *s, int look, int b, int c, int sat, int g, 
     const look_set_t v = { { b, c, sat, g, w } };
     return s->look == look && !memcmp(&s->look_set, &v, sizeof v);
 }
-static int natural(const ofdm_settings_t *s) { return LOOK_N3 ? is(s, LOOK_NATURAL, 8, 100, 80, 85, 0) : is(s, LOOK_NATURAL, 0, 100, 100, 100, 0); }
+static int natural(const ofdm_settings_t *s) { return is(s, LOOK_NATURAL, 0, 100, 100, 100, 0); }
 static void settings(void) {
     const char *own = "brightness=10\ncontrast=120\nsaturation=80\ngamma=90\nwarmth=-3\n";
     ofdm_settings_t s = with("", own);                          CHECK(natural(&s));

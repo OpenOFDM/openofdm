@@ -69,7 +69,7 @@ handler). After a SIGKILL the next start of the viewer puts it back, if the file
 there; a restart of the goggles always does. When the same camera is only looked for again (`G.keep`) the panel keeps its timing and
 the clock its rate.
 
-Out of scope: Goggles N3 (`TG_PANEL_FIXED`): never opened there. No firmware, no flash, no partition is written.
+Out of scope: Goggles N3 (`TG_PANEL_FIXED`): never opened there. No firmware, no flash, no partition is written. (Changed 2026-12-27: the N3 now moves its panel's pixel clock too, not tried on the goggles; [N3.md](N3.md).)
 
 ## Steps
 

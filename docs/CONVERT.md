@@ -11,12 +11,16 @@ makes the pixels square, encodes, and writes the video next to the recording. Th
 
 ## Try it
 
-**Apps → OpenOFDM → Recordings**, below OSD. The last recording is on top; RIGHT, then **Export MP4** converts it, BACK stops. On the N3 run the
-[probe](#the-probe) first, then put `convert=1` into [`dev.conf`](SETTINGS.md#development-devconf). `convert=0` hides it.
+**Apps → OpenOFDM → Recordings**, below OSD. The last recording is on top; RIGHT, then **Export MP4** converts it, BACK stops. `convert=0` in
+[`dev.conf`](SETTINGS.md#development-devconf) hides the page.
+
+On the N3 the button says **Export MOV** (Motion JPEG): the H.264 encoder has not been tried there. To try it, run the
+[probe](#the-probe) first. The N3's page has not been tried on the goggles yet.
 
 | `convert=` | Makes | With |
 |---|---|---|
 | `1`, `auto` | `.mp4`, or `.mov` if the H.264 encoder cannot be had | `h264`, then `jpeg` |
+| not set | Goggles 3: as `auto`. N3: as `jpeg` | |
 | `h264` | `.mp4` (H.264) | the goggles' encoder through OpenMAX (`view/venc_omx.c`) |
 | `jpeg` | `.mov` (Motion JPEG) | the processor (`view/jpeg_sw.c`) |
 | `ienc` | `.mov` (Motion JPEG) | the goggles' JPEG encoder (`view/venc_ienc.c`), as the AVI recorder on the N3 |

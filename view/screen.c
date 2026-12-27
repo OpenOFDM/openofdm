@@ -312,7 +312,7 @@ static void on_crash(int sig) {
         S.own = 0;
         signal(SIGALRM, SIG_DFL);
         alarm(2);                       /* DJI's library may hang here: then we are gone all the same */
-        (void)mode_set(MODE_PANEL);
+        (void)mode_set(TG_PANEL_FIXED ? S.mode : MODE_PANEL);     /* a fixed panel: its own mode */
         (void)H.output(S.disp, 1);
     }
     panel_clock_crash();                /* another thread may have been about to write it: that is done by now */
@@ -380,6 +380,7 @@ int screen_stop(int h, int v, int pal) {
     if (TG_PANEL_FIXED) {       /* one timing, the modes are DJI's */
         H.wait_sync(S.disp);
         if (H.output(S.disp, 0)) return -1;
+        S.own = 1;                  /* its rhythm is ours from here on (screen_own_rate) */
         if (S.v == v) return 0;
         if (mode_set(pal ? TG_PANEL_PAL_MODE : S.mode)) return -1;
         S.h = h; S.v = v;
@@ -411,15 +412,20 @@ int screen_dji_mode(void) {
 
 void screen_rhythm(double own) {
     pthread_mutex_lock(&S.mu);
-    if (own > 0.0) S.given = own;
+    if (own > 0.0 && !TG_PANEL_FIXED) S.given = own;     /* (a fixed panel has no other refresh to tell apart) */
     S.beam = (beam_t){ .own = own };
-    S.other = (beam_other_t){ .b = { .own = own > 0.0 ? 0.0 : S.given } };
+    S.other = (beam_other_t){ .b = { .own = TG_PANEL_FIXED ? own : own > 0.0 ? 0.0 : S.given } };
     pthread_mutex_unlock(&S.mu);
 }
 
 int screen_own_rate(void) {
     panel_clock_own();                  /* race-ultra: the PLL genlock leaves the clock at its own rate with the panel */
     if (!S.disp || !S.own) return 0;
+    if (TG_PANEL_FIXED) {               /* DJI's mode all along: only its phase was ours */
+        S.own = 0;
+        screen_rhythm(0.0);
+        return 0;
+    }
     const int r = mode_set(MODE_PANEL);
     if (r) return -1;                   /* S.own stays: screen_close() tries again */
     S.own = 0;
@@ -625,6 +631,7 @@ void screen_close(void) {
             if (mode_set(S.mode)) fprintf(stderr, "screen: the panel keeps our timing\n");
             else S.own = 0;
         }
+        if (TG_PANEL_FIXED) S.own = 0;
         if (S.plane >= 0) H.release_plane(S.disp, S.plane);
         H.display_close(S.dev, &S.disp);
     }
@@ -668,7 +675,8 @@ int screen_away(void) {
     }
     /* the panel as it was when we came: DJI's pipeline notes the mode it finds and goes back to it (see MODE_OWN) */
     if (S.own || S.h) {
-        if (mode_set(S.mode)) {
+        /* a fixed panel is in DJI's mode already, unless a PAL camera has it */
+        if ((!TG_PANEL_FIXED || (S.h && S.v != (int)NTSC[T_V])) && mode_set(S.mode)) {
             fprintf(stderr, "screen: the panel keeps our timing: the screen stays ours\n");
             pthread_mutex_unlock(&S.panel_mu);
             return -1;

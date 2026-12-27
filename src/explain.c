@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "tg_contract.h"
+#include "tg_open_ofdm_contract.h"
 #include "tg_ui.h"
 #include "kit.h"
 #include "tgc.h"
@@ -30,16 +31,24 @@ static const topic_t TOPICS[] = {
       "(narrow band)." },
     { "IQ recorder", "For tests", "Settings, Advanced, IQ. No picture: the radio's raw samples (one antenna, 30.72 MS/s, 8+8 bits, 61 MB/s) go to the SD card "
       "(OpenOFDM/IQ_NNNN.iqp), for range tests with these goggles beside you while you fly on others. Unplug USB first. OK or Record starts and stops, "
-      "BACK saves and leaves. Goggles 3 only." },
+      "BACK saves and leaves." },
     { "Recording", NULL, "DJI: small files, 30 fps. Lossless: every picture at the camera's rate (60 fps, 540p90: 90), about 620 MB a "
-      "minute: watch it on the goggles, or make an MP4 there. Both: the two at once." },
+      "minute: watch it on the goggles, or make a video there. Both: the two at once."
+#if !TG_CAPS_WIDE                             /* the Goggles N3 */
+      " AVI: at the camera's rate, up to 450 MB a minute, plays on a computer as it is."
+#endif
+    },
     { "Resume last channel", NULL, "Opens the channel you flew last when the goggles start." },
     { "On signal loss", NULL, "The last picture stays with SIGNAL LOST and the seconds since it while the goggles search; the "
       "picture goes on when it comes back. The search page only after the time set (8 s)." },
     { "Picture look", NULL, "Colours of the picture: Natural as received, Vivid, Night, Sun, or Custom with brightness, contrast, "
       "saturation, gamma and warmth. Push the joystick right over the picture, or open Picture in the channel list." },
-    { "Recordings", NULL, "Lossless recordings can be watched on the goggles: OpenOFDM > Recordings. There you also make an MP4 of one, or delete it. "
-      "Goggles 3 only." },
+    { "Recordings", NULL, "Lossless recordings can be watched on the goggles: OpenOFDM > Recordings. There you also "
+#if TG_CAPS_WIDE
+      "make an MP4 of one, or delete it." },
+#else
+      "export one as a video, or delete it." },
+#endif
     { "Settings", NULL, "Simple shows these; Advanced shows all." },
 };
 #define NTOPICS (int)(sizeof TOPICS / sizeof TOPICS[0])
@@ -81,7 +90,7 @@ int main(void) {
     const char *run = NULL;
     for (;;) {
         draw(ui, sel, testmode);
-        const int k = tg_ui_key(ui, -1);
+        const int k = kit_key(ui, -1);
         if (k == TG_UI_EXIT || k == TG_UI_BACK || k == TG_UI_LEFT) break;
         if (k == TG_UI_UP && sel > 0) sel--;
         else if (k == TG_UI_DOWN && sel < NTOPICS - 1) sel++;

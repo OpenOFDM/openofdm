@@ -11,4 +11,6 @@ void trim_set(double ppm);      /* faster by that much than its own rate; ignore
 void trim_own(void);            /* its own rate; one register write, may be called from a crash handler */
 void trim_close(void);          /* its own rate, and unmapped */
 #define TRIM_MOST ((double)TG_CLOCK_MOST_PPM)
+/* The slowest: a panel whose own mode is 60.000 Hz (the N3) needs base_ppm more for a camera of 59.94; elsewhere -TRIM_MOST */
+#define TRIM_LEAST ((double)((TG_CLOCK_BASE_PPM < 0 ? TG_CLOCK_BASE_PPM : 0) - TG_CLOCK_MOST_PPM))
 #endif

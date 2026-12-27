@@ -5,6 +5,45 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
+  It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:
+  always 30 at 30 Mbit/s). The CPU load at 60 and 90 is not measured.
+
+- **"What do these do?"** no longer says the IQ recorder and the Recordings page are for the Goggles 3 only, and names
+  AVI on the N3.
+
+- **BACK in the live picture goes back to the channel list** (N3 and Goggles 3, not tried on either), when the channel was
+  picked there. From there BACK twice more returns to DJI.
+
+### Goggles N3: closer to the Goggles 3 (not tried on the goggles yet)
+
+- **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
+- **Panel at camera rate, Panel follows the camera, sync offset and manual resync** work, by the panel's pixel clock only.
+- **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
+- **No black screen in the menus:** the goggles stay awake for at least 60 s after the last button press on an OpenOFDM page
+  (N3 and Goggles 3).
+- ***Natural* is the picture as received again**, as on the Goggles 3. The less coloured look of v0.2.4 is now
+  *Custom* with brightness +8, saturation 80 %, gamma 85.
+- **Recordings** page: watch, delete, export a MOV.
+- **DJI's camera view** (double tap): off, `camview=1` in `dev.conf`.
+- **Narrow band (540p60) with DSP**: the RF band setting is no longer ignored. No 540p60 transmitter to test it with.
+  With *Auto*, a channel without a picture is also tried narrow, as on the Goggles 3.
+- **`dev.conf` `lo_offset` and `agc_max`** apply to DSP.
+- **Raw IQ recorder**, as on the Goggles 3: 8+8 bits at 30.72 MS/s, or 6+6 at 27 MS/s with `iq_bits=6`. OK starts and stops it.
+- **`pll_lock`** (DSP ultra) holds the panel's clock on the N3 too.
+- **DSP ultra's 3.25 ms changes** (below) on the N3: the faster symbol decoding and `pll_pct=95` apply as they are.
+  `lat_irq` finds the USB interrupt in `/proc/irq` there (the N3 blocks `/proc/interrupts`). `lat_pin` runs as on the
+  Goggles 3; which of the N3's threads it moves has not been seen. On one N3, `DSP ultra` ran with the interrupt moved and,
+  with *Panel at camera rate* on, the panel locked to the camera. `lat_match` does nothing: the N3's panel timing is
+  fixed. No latency measured.
+
+### All goggles
+
+- **Glitch cleanup: Sparkles only** (new option, not the default). Single white, black or coloured specks in a good picture are
+  painted over from beside them; nothing old is shown. From about 15 % of the picture broken on it does nothing at all, so a
+  weak signal is shown as it came. DSP and E3T, both goggles. Simulated only, not tried on the goggles yet
+  ([SETTINGS.md](docs/SETTINGS.md#sparkles-only)).
+
 ### DSP ultra: 3.249 ms (Spacebug)
 
 - **`DSP ultra` is now the 3.25 ms mode** (Goggles 3, test, Advanced settings). On Spacebug's photodiode bench, 720p60, dark room:
@@ -71,6 +110,9 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   after connecting. Older goggles builds ignore the packet, so a client that sends it works with both.
 
 ### 16-bit engine
+
+- **Goggles N3: `DSP 16-bit (test)` ported** (not tried on the goggles). The N3 keeps its own RF chip driver and gets only
+  the 16-bit capture. Without its images the usual 8-bit engine starts and the log says so.
 
 - **Fixed: `DSP 16-bit (test)` stopped with *Radio restarts* when no picture came within 2 s.** With *Video mode* on `Auto`
   the search went on to 540p60, which this firmware cannot receive. It stays on the wide band now, and says so when

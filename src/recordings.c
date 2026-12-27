@@ -4,8 +4,8 @@
  * watches it ("open_ofdm_view play", view/play.c); at the right also "Export MP4" ("open_ofdm_view convert",
  * view/convert_run.h; BACK stops it) and "Delete".
  *
- * In the channel list on the Goggles 3, and on the mod's page. On the N3, where neither the video encoder nor the player
- * was tried yet, only with convert= in data/open_ofdm/dev.conf (docs/CONVERT.md).
+ * In the channel list and on the mod's page where contract.json caps.recordings is 1. On the N3 the export is Motion JPEG
+ * (docs/CONVERT.md).
  *   --from-channels    BACK goes back to the channel list
  *   --at 6             back from the player, on this one; --unplayable 6: which could not show it
  *   --bar 6            the player's controls, a popup over its picture (view/play.h says what the two tell each other)
@@ -55,11 +55,13 @@ static const char *folder(void) {
 static void backend(char *out, size_t n) {
     char p[300], text[4096];
     const char *data = getenv("TG_DATA_DIR");
-    snprintf(out, n, "auto");
+    /* the N3's H.264 encoder is not tried: Motion JPEG unless dev.conf asks otherwise */
+    const char *const usual = TG_CAPS_WIDE ? "auto" : "jpeg";
+    snprintf(out, n, "%s", usual);
     if (data && *data) snprintf(p, sizeof p, "%s/%s", data, OFDM_DEV_FILE);
     else snprintf(p, sizeof p, "%s", OFDM_DEV_PATH);
     if (tgc_read(p, text, sizeof text) >= 0) ofdm_conf_value(text, "convert", out, n);
-    if (!*out || !strcmp(out, "1")) snprintf(out, n, "auto");
+    if (!*out || !strcmp(out, "1")) snprintf(out, n, "%s", usual);
 }
 
 /* Why the list is empty. With a computer on the USB port the card is the computer's, not the goggles' (as in stock) */
@@ -239,7 +241,7 @@ static void draw_page(tg_ui *ui, const page_t *p, int keys) {
     kit_scroll(ui, K_X + LIST_W + 14, K_TOP, K_END - K_TOP, p->first, ROWS, p->n);
     draw_shot(ui, p);
     if (!keys) return;                                         /* the caller goes on below the picture */
-    const char *const label[ACTIONS] = { "Watch", !strcmp(p->how, "mjpeg") ? "Export MOV" : p->it[p->sel].video ? "Export MP4 again" : "Export MP4", "Delete" };
+    const char *const label[ACTIONS] = { "Watch", !strcmp(p->how, "jpeg") || !strcmp(p->how, "ienc") ? "Export MOV" : p->it[p->sel].video ? "Export MP4 again" : "Export MP4", "Delete" };
     int y = K_TOP + SHOT_H + 20;
     for (int i = 0; i < ACTIONS; i++, y += ACT_H + 10) {
         const int on = p->act == i, bad = i == A_DELETE;
@@ -310,7 +312,7 @@ static int convert(tg_ui *ui, page_t *p) {
         look(state, &w);
         if (r == pid || r < 0) break;
         draw_run(ui, p, &w, told != 0);
-        const int k = tg_ui_key(ui, 300);
+        const int k = kit_key(ui, 300);
         if (!told && (k == TG_UI_EXIT || k == TG_UI_BACK)) {
             const int stop = k == TG_UI_EXIT ? -1 : kit_ask(ui, "Stop the export?", "The unfinished video is deleted. The original recording stays.", "Stop export", "Continue", 1);
             if (stop) { kill(pid, SIGTERM); told = tgc_mono_ms(); leave = stop < 0; }
@@ -414,7 +416,7 @@ static int bar(int number) {
         const int64_t now = tgc_mono_ms();
         shown = w.paused || w.ended || now - key < BAR_MS;
         if (shown != was || (shown && memcmp(&w, &drawn, sizeof w))) { draw_bar(ui, &w, number, shown); was = shown; drawn = w; }
-        const int c = tg_ui_key(ui, 40);
+        const int c = kit_key(ui, 40);
         if (c == TG_UI_NONE) continue;
         held = c == last && tgc_mono_ms() - key < HELD_MS ? held + 1 : 0;
         key = tgc_mono_ms(); last = c;
@@ -441,11 +443,11 @@ static int bar(int number) {
     return 0;
 }
 
-/* The mod's page also has it on the N3 */
+/* Where the page is not offered, dev.conf convert= shows it */
 static int allowed(void) {
     char p[300], text[4096], v[16];
     const char *data = getenv("TG_DATA_DIR");
-    if (TG_CAPS_WIDE) return 1;
+    if (TG_CAPS_RECORDINGS) return 1;
     if (data && *data) snprintf(p, sizeof p, "%s/%s", data, OFDM_DEV_FILE);
     else snprintf(p, sizeof p, "%s", OFDM_DEV_PATH);
     return tgc_read(p, text, sizeof text) >= 0 && ofdm_conf_value(text, "convert", v, sizeof v) && v[0] && strcmp(v, "0");
@@ -479,7 +481,7 @@ int main(int argc, char **argv) {
         if (!(ui = kit_open_note("open_ofdm_notice"))) return 1;
         kit_note(ui, more ? "Recordings cannot open" : "This needs the Goggles 3", more ? "Another picture is on the screen. Close it, then try again." :
                  "On these goggles, take the SD card to a computer to see the recordings.", "OK|Close");
-        tg_ui_key(ui, 6000);
+        kit_key(ui, 6000);
         kit_close(ui);
         return 1;
     }
@@ -498,7 +500,7 @@ int main(int argc, char **argv) {
         if (!p.n && now - listed > 1000) { load(&p, -1); listed = now; draw = 1; }                          /* the card came */
         if (draw) draw_page(ui, &p, 1);
         draw = 0;
-        k = tg_ui_key(ui, g_th.asked >= 0 ? 15 : 100);
+        k = kit_key(ui, g_th.asked >= 0 ? 15 : 100);
         if (k == TG_UI_NONE) continue;
         if (k == TG_UI_EXIT) { back = 0; break; }
         p.said[0] = 0;
