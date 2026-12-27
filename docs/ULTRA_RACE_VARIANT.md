@@ -54,7 +54,9 @@ The same build also decodes the sequence and block-check of each symbol with NEO
 
 ### On the Goggles N3
 
-Not measured and not tried on the goggles. The NEON decoding and `pll_pct=95` apply as they are. `lat_pin` and `lat_irq` are
-on with `DSP ultra` as on the Goggles 3; the N3 has four cores too, but whether its threads and USB interrupt have the same
-names is not checked (`lat_irq` says so in the log when it moves the interrupt). `lat_match` has no effect: the N3's panel
+Latency not measured. Run once on one N3: `lat_irq` moved the interrupt to core 2, and with *Panel at camera rate* on the
+panel locked to the camera. The NEON decoding and `pll_pct=95` apply as they are. `lat_pin` and `lat_irq` are
+on with `DSP ultra` as on the Goggles 3. The N3 has four cores too and its USB interrupt is also `xhci-hcd`, on core 0; it
+blocks `/proc/interrupts`, so `lat_irq` looks in `/proc/irq` (it says so in the log when it moves the interrupt). Whether the
+N3's threads have the same names is not checked. `lat_match` has no effect: the N3's panel
 timing stays as DJI set it, only its clock is trimmed. The figures above are from the Goggles 3.

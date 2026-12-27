@@ -1350,13 +1350,37 @@ static void rate_save(int last) {
  * each other. The receiving thread (main: DSP rows and their decode) gets core 3 alone, the USB reader (FIFO 10) core 2
  * with the USB host controller's interrupt, the picture threads core 1, HUD and OSD core 0 with the other interrupts.
  * panel_fn looks again every 3 s: threads come and go with the pictures. docs/RESULTS.md: -1.2 ms, half the tears. */
-static void lat_irq_move(void) {
+/* The N3 does not let /proc/interrupts be read: there the handler's name is a folder in /proc/irq/N */
+static int lat_irq_find(void) {
     FILE *f = fopen("/proc/interrupts", "r");
-    if (!f) return;
-    char line[256]; int irq = -1;
-    while (fgets(line, sizeof line, f)) if (strstr(line, "xhci-hcd")) { irq = atoi(line); break; }
-    fclose(f);
+    int irq = -1;
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) if (strstr(line, "xhci-hcd")) { irq = atoi(line); break; }
+        fclose(f);
+        return irq;
+    }
+    DIR *all = opendir("/proc/irq");
+    if (!all) return -1;
+    struct dirent *e;
+    while (irq <= 0 && (e = readdir(all))) {
+        const int n = atoi(e->d_name);
+        if (n <= 0) continue;
+        char p[64];
+        snprintf(p, sizeof p, "/proc/irq/%d", n);
+        DIR *one = opendir(p);
+        if (!one) continue;
+        struct dirent *h;
+        while ((h = readdir(one))) if (!strncmp(h->d_name, "xhci-hcd", 8)) { irq = n; break; }
+        closedir(one);
+    }
+    closedir(all);
+    return irq;
+}
+static void lat_irq_move(void) {
+    const int irq = lat_irq_find();
     if (irq <= 0) return;
+    FILE *f;
     char p[64], cur[32] = {0};
     snprintf(p, sizeof p, "/proc/irq/%d/smp_affinity", irq);
     f = fopen(p, "r"); if (f) { if (!fgets(cur, sizeof cur, f)) cur[0] = 0; fclose(f); }

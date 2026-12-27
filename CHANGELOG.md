@@ -32,8 +32,10 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **Raw IQ recorder**, as on the Goggles 3: 8+8 bits at 30.72 MS/s, or 6+6 at 27 MS/s with `iq_bits=6`. OK starts and stops it.
 - **`pll_lock`** (DSP ultra) holds the panel's clock on the N3 too.
 - **DSP ultra's 3.25 ms changes** (below) on the N3: the faster symbol decoding and `pll_pct=95` apply as they are.
-  `lat_pin` and `lat_irq` run as on the Goggles 3, but the N3's thread names and USB interrupt have not been looked at;
-  what they do not find they leave alone. `lat_match` does nothing: the N3's panel timing is fixed. No latency measured.
+  `lat_irq` finds the USB interrupt in `/proc/irq` there (the N3 blocks `/proc/interrupts`). `lat_pin` runs as on the
+  Goggles 3; which of the N3's threads it moves has not been seen. On one N3, `DSP ultra` ran with the interrupt moved and,
+  with *Panel at camera rate* on, the panel locked to the camera. `lat_match` does nothing: the N3's panel timing is
+  fixed. No latency measured.
 
 ### All goggles
 
