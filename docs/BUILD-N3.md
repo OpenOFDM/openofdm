@@ -1,8 +1,7 @@
 # Build OpenOFDM for the Goggles N3
 
 One command builds `tinkerglass-mod-zv300.zip`, OpenOFDM for the **Goggles N3** (platform `zv300`, firmware
-`01.00.0900`). You install it from the tinkerglass web app. Nothing is flashed: a try in RAM is undone by a restart of
-the goggles. For the Goggles 3 (`zv902`) see [INSTALL.md](INSTALL.md).
+`01.00.0900`). You install it from the tinkerglass web app. Nothing is flashed. For the Goggles 3 (`zv902`) see [INSTALL.md](INSTALL.md).
 
 ## What you need
 
@@ -12,8 +11,8 @@ the goggles. For the Goggles 3 (`zv902`) see [INSTALL.md](INSTALL.md).
 | pnpm | any recent | `npm i -g pnpm` |
 | Android NDK | r25 or newer (tested: 28.2.13676358) | builds the goggles programs |
 | Git | any | two checkouts, below |
-| tinkerglass with N3 support | commit `79b643f` (pull request #285, `v0.4.0-170`) | the plain `v0.4.0` tag has no `zv300` platform |
-| OpenOFDM | branch `n3` of `OpenOFDM/openofdm` | the N3 work |
+| tinkerglass with N3 support | commit `52e7838` or later | the plain `v0.4.0` tag has no `zv300` platform |
+| OpenOFDM | `OpenOFDM/openofdm`, default branch | the same code builds both goggles (the old branch `n3` is behind) |
 | Python 3 | 3.10 or newer | only for the offline checks |
 
 The commands below are for Windows PowerShell. On Mac or Linux use `./tg` instead of `./tg.cmd` and
@@ -28,17 +27,17 @@ Put the two checkouts side by side in one folder:
 git clone https://github.com/tinkerglass-org/tinkerglass tinkerglass-n3
 cd tinkerglass-n3
 git fetch origin pull/285/head:pr285
-git checkout 79b643f
+git checkout 52e7838
 pnpm install
 ./tg.cmd doctor
 cd ..
 
-# OpenOFDM, branch n3
-git clone --branch n3 https://github.com/OpenOFDM/openofdm
+# OpenOFDM
+git clone https://github.com/OpenOFDM/openofdm
 ```
 
-- Later updates: `git pull` in the OpenOFDM folder. Leave tinkerglass on `79b643f` unless a newer N3 commit is needed.
-- Your own fork: `git remote add fork <your fork's URL>`, then `git push fork n3`.
+- Later updates: `git pull` in the OpenOFDM folder. Leave tinkerglass on `52e7838` unless a newer N3 commit is needed.
+- Your own fork: `git remote add fork <your fork's URL>`, then push your branch to it.
 
 ## Build the zip
 
@@ -93,7 +92,6 @@ a line. The log line `open_ofdm: tests: ...` shows what was read. Without the fi
 | `s2_plain` | 0 | 1, with the DSP engine: the plain radio images instead of the weights that follow |
 | `s2_level` | 1 | with the DSP engine: the radio images that send each antenna's level (its average power, DC removed), shown in the HUD (not calibrated). With four antennas each icon's bars are that antenna's own signal compared with its partner's at that moment, `R0` with `R1` (the middle patches) and `A2` with `A3` (the outer ones): 4 within 5 dB of it or stronger, 3 within 10, 2 within 16, 1 within 24. So all four can be full on a weak link, and two failed antennas of one kind would not show and `ALL` is the link's quality. The log's `A0`..`A3` are the HUD's `R1`, `R0`, `A3`, `A2`. 0: the images without it, as on the Goggles 3: the HUD shows `-- dB` and the same bars on every antenna. With `rx_log` there is no level |
 | `fly_keep` | 1 | with the DSP engine, weak-signal handling (partly ported from earlynerd `ab09849`): a weak picture is shown, broken parts and all, rather than dropped and the last one held (dropped only for noise or, while the picture's place is known, symbols worse than -4 dB, else -7 dB); pictures go on being begun on schedule for about 3 s without a header; "picture lost" comes after 3.5 s. 0: as on the Goggles 3 |
-| `lo_offset` | 0 | kHz, -500..500: would move the receiver's own noise spike deeper into the unused middle of the signal (-92 is what earlynerd and the Goggles 3 use). Not applied on the N3 yet: its LO stays on the channel. The N3's L1C and all 4-antenna AP images take a signed offset. Not tested on the goggles |
 | `rf_pins` | `1` | The 31 pads from `0x400050d0` are routed to the radio's GPIO, as DJI's firmware has them, so the receive amplifier enables and antenna switches reach the front end. `0`: left as our firmware finds them. The log tells the routing and pin outputs (`pin words`, `pin output`). On an N3 at one weak spot (2026-12-23, one run with it, two without): about 10 dB more signal, EVM -16 dB instead of -3 to -8, and no dropped pictures instead of over 1500 |
 | `adc_dji` | 0 | 1: ADC lane register `0x10` = 2, as DJI's firmware holds it while receiving (ours: 0). What it does is not known. The log tells the four lanes' registers (`ADC lane`). Not tested on the goggles |
 | `avi` | 0 | 1: **Recording → Lossless (60 fps)** writes an AVI (MJPEG, 30 fps) instead, see [below](#recording-that-plays-on-a-computer-avi). N3 builds only |
@@ -106,6 +104,9 @@ The HUD's antenna bars on the N3 show each antenna's signal-to-noise ratio, whic
 continual pilots against the empty carriers around DC. 1 bar from 1 dB, 2 from 6, 3 from 12, 4 from 18. Nothing to calibrate
 or store. The dBm figure is -95 plus that ratio, an estimate, and stops at -64. Without lock there are no bars. The 4-antenna
 engine with the extra log (`rx_log`) sends no figures. Not tried on the goggles.
+
+The receiver's frequency offset is not a key of this file: it is `lo_offset` in [`dev.conf`](SETTINGS.md#development-devconf),
+and the N3 applies it as the Goggles 3 do (default -92 kHz, -58 kHz in the narrow band).
 
 Example N3 override to disable the default DSP front end:
 
@@ -163,8 +164,8 @@ recording. The goggles' JPEG encoder writes
 `OpenOFDM/OFDM_nnnn.avi` (MJPEG), which VLC plays as it is: no conversion. About 230 MB a minute. Pictures are as shown
 on the screen. A moment without a new picture repeats the one before, so the file keeps true speed.
 
-Measured from the USB shell only: 2.7 % of one core. **Not tried yet** while receiving, on the SD card, or from the
-mod itself. The log (`AVI recording ended: ...`) gives pictures, repeated, lost and CPU. If it names an encoder error,
+The encoder took 2.7 % of one core, measured from the USB shell. Recordings have since been written to the SD card from
+the mod on one N3; long runs and the CPU cost while receiving are not measured. The log (`AVI recording ended: ...`) gives pictures, repeated, lost and CPU. If it names an encoder error,
 remove `avi=1` (back to lossless) or set **DJI 30 fps**.
 
 ## Offline checks (no goggles)
@@ -185,7 +186,7 @@ The C tests in `test/*_test.c` have their build command in each file's header co
 | Problem | Fix |
 | --- | --- |
 | `ANDROID_NDK_HOME` not set or wrong | set it in the same PowerShell window before `dev pack` |
-| `zv300` not found or no N3 zip | tinkerglass is not on the N3 commit: `git checkout 79b643f` |
+| `zv300` not found or no N3 zip | tinkerglass is not on the N3 commit: `git checkout 52e7838` |
 | Build fails on `mod.json` | run `python tools/test/test_manifest_size.py`; limits are in [AGENTS.md](../AGENTS.md) |
 | Zip installed but no picture | **RF Band → Wide** for 720p60, **Engine → E3T**, then BACK and open the channel again |
 | `test.txt` seems ignored | it must be `OPENOFDM/test.txt` exactly; a copy such as `test - Copy.txt` is not read |

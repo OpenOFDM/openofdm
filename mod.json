@@ -72,7 +72,7 @@
       "default": "DSP (recommended)",
       "options": ["DSP (recommended)", "DSP 16-bit (test)", "DSP race", "DSP ultra", "E3T"],
       "live": true,
-      "help": "DSP: low latency. 16-bit: finer samples. Race/ultra: lower, G3 test. E3T: +10 ms, 540p60. Next channel open.",
+      "help": "DSP: low latency. 16-bit: finer samples. Race/ultra: lower, test. E3T: +10 ms, 540p60. Next channel open.",
       "when": { "ui_mode": "Full list" }
     },
     "rx": {

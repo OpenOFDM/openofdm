@@ -66,10 +66,10 @@ static const side_t SIDE[] = {
     { "Raceband", 1, NULL },
     { "Lowband",  2, NULL },
     { "Settings", 0, settings_open },
-    { "Recordings", 0, recordings_open },       /* the last one: on the N3 only with convert= in dev.conf (docs/CONVERT.md) */
+    { "Recordings", 0, recordings_open },       /* the last one: shown where caps.recordings is 1 */
 };
 #define NSIDE ((int)(sizeof SIDE / sizeof SIDE[0]))
-static int g_side = TG_CAPS_WIDE ? NSIDE : NSIDE - 1;      /* how many of them are shown */
+static int g_side = TG_CAPS_RECORDINGS ? NSIDE : NSIDE - 1;      /* how many of them are shown */
 static int side_of_band(int page) {
     for (int k = 0; k < g_side; k++) if (SIDE[k].band == page + 1) return k;
     return 0;

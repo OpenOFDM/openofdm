@@ -5,6 +5,21 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+### Goggles N3: closer to the Goggles 3 (not tried on the goggles yet)
+
+- **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
+- **Panel at camera rate, Panel follows the camera, sync offset and manual resync** work, by the panel's pixel clock only.
+- **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
+- **Recordings** page: watch, delete, export a MOV.
+- **DJI's camera view** (double tap): off, `camview=1` in `dev.conf`.
+- **Narrow band (540p60) with DSP**: the RF band setting is no longer ignored. No 540p60 transmitter to test it with.
+  With *Auto*, a channel without a picture is also tried narrow, as on the Goggles 3.
+- **`dev.conf` `lo_offset` and `agc_max`** apply to DSP.
+- **Raw IQ recorder**: 6+6 bits at 27 MS/s (8+8 bits stays on the Goggles 3). OK starts and stops it.
+- **`pll_lock`** (DSP ultra) holds the panel's clock on the N3 too.
+
+### All goggles
+
 - **Glitch cleanup: Sparkles only** (new option, not the default). Single white, black or coloured specks in a good picture are
   painted over from beside them; nothing old is shown. From about 15 % of the picture broken on it does nothing at all, so a
   weak signal is shown as it came. DSP and E3T, both goggles. Simulated only, not tried on the goggles yet

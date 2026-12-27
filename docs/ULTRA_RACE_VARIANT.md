@@ -9,7 +9,7 @@ This variant builds directly on the calibrated 4-antenna Race Mode build (`feat/
 | # | Lever | Default | Escape Hatch (`dev.conf` / env) | Analytical Delta vs Race Mode |
 |---|---|---|---|---|
 | **1** | **Front-Buffer Beam Racing (`direct=1`)** | ON (60/90 fps; auto-off at 1080p30) | `direct=0` in `dev.conf` | **-1.2 to -1.75 ms** (removes `BEAM_LATCH` page-flip wait) |
-| **2** | **Closed-Loop `media0_pll` Fractional Pixel-Clock Genlock (`pll_lock=1`)** | ON (Goggles 3 only; off on N3 fixed LCD) | `pll_lock=0` in `dev.conf` | **-0.43 to -1.2 ms** (`GL_AHEAD` `680 -> 250 us`, zero thermal drift / zero mid-flight re-blanking) |
+| **2** | **Closed-Loop `media0_pll` Fractional Pixel-Clock Genlock (`pll_lock=1`)** | ON (Goggles N3: in the code, not tried on the goggles) | `pll_lock=0` in `dev.conf` | **-0.43 to -1.2 ms** (`GL_AHEAD` `680 -> 250 us`, zero thermal drift / zero mid-flight re-blanking) |
 | **3** | **Zero-Hop Inline DSP Row Decode + Short-Spin `ps_wait` (`inline_row=1`)** | ON (DSP 4-ant front-buffer path; auto-falls back when USB ring depth >= 16 or `c2d` / `shot` / signal-loss recovery active) | `inline_row=0` in `dev.conf` | **-0.25 to -0.35 ms** (eliminates `ps_row` memcpy + `SYS_futex` wake + cross-core cache bounce) |
 | **4** | **4-Symbol Single-Bank Sparrow2 USB Micro-Chunks (`S2_DEMOD_ULTRA_CHUNK`)** | ON (`4` syms = `156.4 us` @ 27M / `248.5 us` @ 17M; `1,920 B` normal / `2,368 B` with doubts, zero ZLP) | `OFDM_NO_ULTRA_CHUNK=1` (falls back to `8`-sym `312.9 us`), `OFDM_NO_FAST_CHUNK=1` (`32`-sym) | **-0.16 to -0.31 ms** (cuts AP->Host chunking latency in half again) |
 

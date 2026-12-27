@@ -6,7 +6,7 @@
 #define OFDM_PANEL_CLOCK_H
 
 /* The viewer starts. mark: a file that is there while the clock may be moved. One left by a viewer that was killed: the clock gets its
- * own rate again, whatever `on` says. Without that file and with `on` 0 the registers are never looked at. Never on the N3 */
+ * own rate again, whatever `on` says. Without that file and with `on` 0 the registers are never looked at */
 void panel_clock_start(const char *mark, int on);
 /* 1: just opened, the clock can be moved from now on (once); 0: it was before, or it cannot be. Tried once a viewer */
 int  panel_clock_open(void);

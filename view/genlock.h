@@ -18,7 +18,21 @@
 #include <string.h>
 #include "beam.h"
 
+/* A panel whose timing stays DJI's (the N3): one mode, and the clock alone brings it to the camera, from GL_BASE (its mode is
+ * 60.000 Hz, a camera of 59.94 needs that much slower) */
+#if defined(TG_PANEL_FIXED) && TG_PANEL_FIXED
+#define GL_FIXED    1
+#define GL_BLANK    TG_PANEL_BLANK
+#define GL_BASE     ((double)TG_CLOCK_BASE_PPM)
+#define GL_ONE_H    TG_PANEL_H
+#define GL_ONE_V    TG_PANEL_V
+#else
+#define GL_FIXED    0
 #define GL_BLANK    16          /* rows from the sync to the first one shown */
+#define GL_BASE     0.0
+#define GL_ONE_H    0
+#define GL_ONE_V    0
+#endif
 #define GL_V_MIN    1112
 #define GL_V_MAX    1320
 #define GL_SECONDS  32          /* the line through the pictures' beginnings goes over so many */
@@ -30,7 +44,7 @@
 static double gl_ahead_pll = 250.0;
 static int gl_pll_pct = 90;         /* percentile of the needs with the PLL, dev.conf pll_pct */
 #define GL_HAND     1750.0      /* from the first row written to the sync: BEAM_LATCH and thermal drift margin */
-#define GL_PLL_MAX_PPM  200.0   /* max pixel-clock trim (+-200 ppm, safely inside TRIM_MOST=250 ppm) */
+#define GL_PLL_MAX_PPM  200.0   /* max pixel-clock trim (+-200 ppm around GL_BASE..0, safely inside TRIM_MOST=250 ppm) */
 #define GL_PLL_STEP_PPM 4.0     /* max ppm change per control tick (smooth MIPI DSI tracking) */
 #define GL_SLOWER   2e-6        /* rather a little slow: the sync then comes later, not too early */
 #define GL_STRAY    1000.0      /* a beginning this much before the line is not one of this camera's; after it: twice that */
@@ -137,9 +151,11 @@ static inline void gl_lock(genlock_t *g, int on) { g->lock = on; }
 static inline void gl_unclock(genlock_t *g) { g->clock = 0.0; }
 /* How much faster the clock must run for a refresh of `own` us to last as long as one of `per` */
 static inline double gl_fit(double own, double per) { return per > 0.0 ? (own / per - 1.0) * 1e6 : 0.0; }
+/* The clock's range, or a part of it: `most` faster, and `most` beyond GL_BASE slower */
+static inline int gl_within(double ppm, double most) { return ppm <= most && ppm >= GL_BASE - most; }
 /* The clock can bring the panel, as it was set, to this camera */
 static inline int gl_reach(const genlock_t *g) {
-    return g->lock && g->given > 0.0 && g->T0 > 0.0 && fabs(gl_fit(g->given, gl_period(g))) <= GL_REACH;
+    return g->lock && g->given > 0.0 && g->T0 > 0.0 && gl_within(gl_fit(g->given, gl_period(g)), GL_REACH);
 }
 
 static inline void gl_sort(double *x, int n) {
@@ -153,6 +169,7 @@ static inline void gl_sort(double *x, int n) {
 /* The panel's timing for that rate: a refresh at most a few ppm longer than a picture, rows about as fast as they come
  * in (`in` us a row). One ppm too many adds up to as much as 150 us of mean wait in five minutes. */
 static inline void gl_timing(double T, double in, int *h, int *v) {
+    if (GL_FIXED) { *h = GL_ONE_H; *v = GL_ONE_V; return; }
     const double want = T * BEAM_PIXELS * (1.0 + GL_SLOWER);
     double best = 1e18;
     *h = 0; *v = 0;
@@ -170,6 +187,7 @@ static inline void gl_timing(double T, double in, int *h, int *v) {
 #define GL_V_TOP    1241        /* taken by the panel in flight logs: 1113 to 1241 lines */
 #define GL_UNEVEN   500.0       /* us that the last row may be late against the first */
 static inline void gl_timing_rows(double T, double in, int *h, int *v) {
+    if (GL_FIXED) { *h = GL_ONE_H; *v = GL_ONE_V; return; }
     const double want = T * BEAM_PIXELS * (1.0 + GL_SLOWER);
     double best = 1e18;
     *h = 0; *v = 0;
@@ -325,7 +343,7 @@ static inline void gl_refused(genlock_t *g) {
 }
 
 static inline double gl_pll_bound(double ppm) {
-    return ppm > GL_PLL_MAX_PPM ? GL_PLL_MAX_PPM : ppm < -GL_PLL_MAX_PPM ? -GL_PLL_MAX_PPM : ppm;
+    return ppm > GL_PLL_MAX_PPM ? GL_PLL_MAX_PPM : ppm < GL_BASE - GL_PLL_MAX_PPM ? GL_BASE - GL_PLL_MAX_PPM : ppm;
 }
 
 /* Closed-loop PI step for media0_pll pixel clock (+ppm = faster clock = shorter period = earlier sync).
@@ -350,10 +368,12 @@ static inline double gl_pll_step(genlock_t *g, const beam_t *b, double dt_s) {
     const double near = x > 400.0 ? 400.0 : x < -400.0 ? -400.0 : x;
     const double next_l = g->pll_learnt + 0.015 * near * dt_s;
     const double cand   = fit + next_l + pull;
-    if (fabs(cand) < GL_PLL_MAX_PPM || (cand > 0.0 ? near < 0.0 : near > 0.0)) {
+    if ((cand < GL_PLL_MAX_PPM && cand > GL_BASE - GL_PLL_MAX_PPM) || (cand >= GL_PLL_MAX_PPM ? near < 0.0 : near > 0.0)) {
         g->pll_learnt = next_l > 140.0 ? 140.0 : next_l < -140.0 ? -140.0 : next_l;
     }
     g->pll_trim = gl_pll_bound(fit + g->pll_learnt + pull);
+    /* A fixed panel needs most of 1000 ppm for NTSC: from its own rate that goes at once, not in small steps over seconds */
+    if (GL_FIXED && g->pll_clock == 0.0) g->pll_clock = gl_pll_bound(fit);
     const double d = g->pll_trim - g->pll_clock;
     g->pll_clock += d > GL_PLL_STEP_PPM ? GL_PLL_STEP_PPM : d < -GL_PLL_STEP_PPM ? -GL_PLL_STEP_PPM : d;
     return g->pll_clock;
@@ -434,7 +454,7 @@ static inline int gl_watch(genlock_t *g, const beam_t *b) {
         g->looked = 1;
         if (!g->pll_lock && fabs(gl_worse(g, b)) > GL_WORSE) g->better = g->due = 1;
     }
-    if (g->pll_lock && fabs(g->pll_trim) < GL_PLL_MAX_PPM - 10.0 && x >= -1500.0 && x <= GL_FAR) {
+    if (g->pll_lock && g->pll_trim < GL_PLL_MAX_PPM - 10.0 && g->pll_trim > GL_BASE - GL_PLL_MAX_PPM + 10.0 && x >= -1500.0 && x <= GL_FAR) {
         g->bad = 0; if (++g->good > GL_LONG) { g->sets = 1; g->moved = 0; } return 0;
     }
     if (x >= GL_EARLY && x <= GL_FAR) { g->bad = 0; if (++g->good > GL_LONG) { g->sets = 1; g->moved = 0; } return 0; }
@@ -480,7 +500,7 @@ static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double 
         if (sure) g->per = gl_period(g);
         const double fit = gl_fit(b->own, g->per);
         g->told += g->clock * gone; g->drift += (fit + g->learnt) * gone;
-        if (fabs(fit) <= GL_REACH) {
+        if (gl_within(fit, GL_REACH)) {
             if (sure && shows && b->steady >= BEAM_STEADY && now - b->at < GL_OLD && now - g->last < GL_OLD) {
                 const double x = gl_slack(g, b);
                 /* (a rate from before is off by more than the clock: nothing is learnt until this camera's was measured) */
@@ -494,7 +514,7 @@ static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double 
         }
     }
     if (!g->lock) want = 0.0;
-    want = want > GL_CLOCK ? GL_CLOCK : want < -GL_CLOCK ? -GL_CLOCK : want;
+    want = want > GL_CLOCK ? GL_CLOCK : want < GL_BASE - GL_CLOCK ? GL_BASE - GL_CLOCK : want;
     const double d = want - g->clock;
     return g->clock += d > GL_STEP ? GL_STEP : d < -GL_STEP ? -GL_STEP : d;
 }

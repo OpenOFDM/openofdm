@@ -25,6 +25,7 @@
 #include "aircraft.h"
 #include "record.h"
 #include "see_through.h"
+#include "../view/dev_conf.h"
 #include "batlog.h"
 #include "aoa_bridge.h"
 
@@ -207,6 +208,22 @@ static void *worker(void *arg) {
     return NULL;
 }
 
+#if TG_CAPS_CAMVIEW
+/* On the N3 DJI's camera view is not tried yet: there only with camview=1 in data/open_ofdm/dev.conf */
+static int camview_wanted(const tg_host *h) {
+    if (TG_TUNE_LAYOUT != 2) return 1;
+    char data[200] = "", path[256], text[4096], v[8] = "";
+    if (h->path(TG_PATH_KIND_DATA, NULL, data, sizeof data) <= 0) return 0;
+    snprintf(path, sizeof path, "%s/" OFDM_DEV_FILE, data);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    return ofdm_conf_value(text, "camview", v, sizeof v) && !strcmp(v, "1");
+}
+#endif
+
 __attribute__((visibility("default")))
 int tg_mod_init(const tg_host *h) {
     g_host = h;
@@ -219,8 +236,8 @@ int tg_mod_init(const tg_host *h) {
         snprintf(g_restart, sizeof g_restart, "%s/engine-restart", run);
         unlink(g_restart);                  /* left by a view before the UI started again */
         ofdm_record_files(run);
-#if TG_CAPS_CAMVIEW                     /* the Goggles 3's only so far (contract.json caps.camview): elsewhere taps go on to DJI */
-        ofdm_see_through_start(h, run);
+#if TG_CAPS_CAMVIEW                     /* contract.json caps.camview; not started, taps go on to DJI */
+        if (camview_wanted(h)) ofdm_see_through_start(h, run);
 #endif
     }
     char data[200] = "";

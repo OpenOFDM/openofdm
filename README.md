@@ -73,7 +73,7 @@ Press **Record** while you watch (**OK** on the N3). It takes about 620 MB a min
 
 ## Goggles N3
 
-**Extremely experimental, for testers who send logs.** The picture glitches, range is shorter than on the Goggles 3, and it can freeze or need a reboot. No Recordings page and no DJI camera view yet. The website installs it too. [Details](docs/N3.md) · [Build it](docs/BUILD-N3.md)
+**Extremely experimental, for testers who send logs.** The picture glitches, range is shorter than on the Goggles 3, and it can freeze or need a reboot. v0.2.4 has no Recordings page and no DJI camera view on the N3; the code since has the Recordings page (not tried on the goggles), and the camera view stays off unless you [turn it on](docs/SETTINGS.md#development-devconf). The website installs it too. [Details](docs/N3.md) · [Build it](docs/BUILD-N3.md)
 
 ## What's new in v0.2.4
 

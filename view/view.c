@@ -227,7 +227,7 @@ static void *key_thread(void *arg) {
                 }
                 if (ev[i].code == TG_KEY_BACK_CODE) { g_stop = 1; break; }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
-                if (ev[i].code == TG_KEY_OK_CODE) {
+                if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE) {      /* in the IQ recorder OK is its own */
                     const int now_on = __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) != 1;
                     __atomic_store_n(&g_rec_key, now_on, __ATOMIC_RELAXED);
                     __atomic_store_n(&g_rec_dirty, 1, __ATOMIC_RELAXED);
@@ -816,7 +816,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_aspect, set->aspect, __ATOMIC_RELAXED);
     __atomic_store_n(&g_early, set->early, __ATOMIC_RELAXED);
     __atomic_store_n(&g_match, set->match, __ATOMIC_RELAXED);
-    const int sync = !TG_PANEL_FIXED && set->match && set->early;
+    const int sync = set->match && set->early;
     __atomic_store_n(&g_manual_sync, sync && set->manual_sync, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sync_offset, sync && set->sync_offset, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rows, set->panel_rows, __ATOMIC_RELAXED);
@@ -825,7 +825,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set->panel_90, __ATOMIC_RELAXED);
     __atomic_store_n(&g_video_mode, set->video_mode, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set->direct, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set->pll_lock, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_lock, set->pll_lock, __ATOMIC_RELAXED);
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lost, set->lost, __ATOMIC_RELAXED);
@@ -1369,13 +1369,13 @@ static void *panel_fn(void *arg) {
         if (opened) fprintf(stderr, "open_ofdm: panel clock: %s\n", __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) ? "PLL genlock (pll_lock, race-ultra)" : "follows the camera (panel_follow)");
         const int clock = panel_clock_is_open();
         pthread_mutex_lock(&G.mu);
-        const int pll_want = !TG_PANEL_FIXED && __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) && clock;
+        const int pll_want = __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) && clock;
         if (G.g.pll_lock != pll_want) {
             G.g.pll_lock = pll_want;
             if (!pll_want) G.g.pll_trim = G.g.pll_learnt = G.g.pll_clock = 0.0;
         }
         const int pll = G.g.pll_lock;                          /* race-ultra: the PLL genlock has the clock, gl_follow stays out */
-        if (opened && !pll) gl_lock(&G.g, 1);
+        if (opened && (!pll || TG_PANEL_FIXED)) gl_lock(&G.g, 1);      /* a fixed panel is set only with its clock */
         /* G.seen can be newer than `now` (screen_tick waits a refresh): no unsigned wrap */
         const int quit = G.quit, keep = G.keep, shows = G.seen && (G.seen > now || now - G.seen < 1000000u);
         if (now - watched >= 1000000u && shows) { watched = now; gl_watch(&G.g, &bm); }
@@ -1400,7 +1400,8 @@ static void *panel_fn(void *arg) {
         }
         const int manual = request && !blocked;
         const int act = manual ? GL_SET :
-                        want && !other && !G.plain ? gl_panel(&G.g, &bm, runs_so, ground, (double)now) : GL_LEAVE;
+                        want && !other && !G.plain && (!TG_PANEL_FIXED || G.g.lock) ?     /* a fixed panel only with its clock */
+                                    gl_panel(&G.g, &bm, runs_so, ground, (double)now) : GL_LEAVE;
         G.held += act == GL_HELD;
         if (G.plain) G.g.set = 0;
         const double ppm = clock && !pll ? gl_follow(&G.g, &bm, shows, (double)now) : 0.0;
@@ -1446,7 +1447,7 @@ static void *panel_fn(void *arg) {
                 for (int i = 0; i < 30 && word_read(rec_file) == REC_RUNS; i++) usleep(50000);
             }
             if (screen_panel_begin() == 0) {
-                if (screen_own_rate() == 0) fprintf(stderr, "open_ofdm: panel back to 100 Hz\n");
+                if (screen_own_rate() == 0) fprintf(stderr, TG_PANEL_FIXED ? "open_ofdm: panel back to its own rhythm\n" : "open_ofdm: panel back to 100 Hz\n");
                 screen_panel_end();
             }
         } else if (do_pll > 0) {
@@ -1685,7 +1686,7 @@ static void *pic_worker_fn(void *arg) {
             beam_t runs;
             screen_beam(&runs);
             pthread_mutex_lock(&G.mu);
-            early.row = G.g.h ? gl_next(&G.g) : 14.6;
+            early.row = TG_PANEL_FIXED ? BEAM_ROW : G.g.h ? gl_next(&G.g) : 14.6;
             early.panel = gl_runs(&G.g, &runs);
             early.own = runs.own > 0.0 && G.g.req > 0.0;       /* (a new camera: where its pictures begin is not known yet) */
             early.from = gl_not_before(&G.g, (double)s->t_begin);
@@ -1717,7 +1718,7 @@ static void *pic_worker_fn(void *arg) {
             hw_ctx.b = cur;
             job.hw = hw.strips && c2d_ok() && cur && cur != &hid && !early.direct && bands && fill ? &hw : NULL;
             /* the panel reads the last strip from its top, and the unit needs its time: more than a strip's is not allowed for */
-            early.strip_us = job.hw ? (int)((double)(mode->rows / hw.strips + 1) * early.lh * (early.panel > 0.0 ? early.panel : 8.986)) + 1000 : 0;
+            early.strip_us = job.hw ? (int)((double)(mode->rows / hw.strips + 1) * early.lh * (early.panel > 0.0 ? early.panel : BEAM_ROW)) + 1000 : 0;
             if (cur && (bands || !fill)) {
                 ok = pic_job_run(&job, s, cur->y, cur->uv, cur->stride, fill);
                 cpu = __atomic_load_n(&job.cpu_us, __ATOMIC_RELAXED);
@@ -1912,7 +1913,7 @@ static int inline_try_begin(pic_worker_t *w, const ofdm_mode_t *mode, uint64_t t
     double ppm;
     pthread_mutex_lock(&G.mu);
     if (!G.first) { G.first = now; G.has_rate = rate_get(&G.rates, panel_cycle_us(mode), &ppm); }
-    inl->row_panel = G.g.h ? gl_next(&G.g) : 14.6;
+    inl->row_panel = TG_PANEL_FIXED ? BEAM_ROW : G.g.h ? gl_next(&G.g) : 14.6;
     pthread_mutex_unlock(&G.mu);
     nv12_upscale_prepare(mode->w, sw);
     inl->use_hide = inl->can_hide && __atomic_load_n(&g_hide, __ATOMIC_RELAXED);
@@ -2858,7 +2859,7 @@ static void s2_load_test(live_ctx_t *ctx, const char *hook_path, int freq_mhz) {
 /* ---- The IQ recorder (iq_rec.h): the radio's samples to the SD card, no picture, nothing decoded ----
  * A page of its own (channels --iq, the viewer's --iq). READY: the radio streams and its level shows, nothing is written.
  * OK or Record begins a recording, the same again ends it, as often as wanted; BACK saves and leaves. One antenna
- * (dev.conf iq_ant, or the strongest at the start), the ring's 30.72 MS/s, 8+8 bits (iq_bits=6: 27, 6+6). The gain: fixed
+ * (dev.conf iq_ant, or the strongest at the start), the ring's 30.72 MS/s, 8+8 bits (iq_bits=6, and always on the N3: 27, 6+6). The gain: fixed
  * (iq_gain) or the E3T AGC, whose every change the sidecar lists with its sample. Drawn every 0.5 s; the writer logs the
  * card's speed every 2 s */
 typedef struct {
@@ -2896,12 +2897,14 @@ static int iq_pressed(const char *key_file) {
 static void iq_rec_live(live_ctx_t *lctx, int freq_mhz, int gain_db, int use_nco, const ofdm_settings_t *set, int at_once) {
     char key_file[300], line[160];
     run_path(key_file, sizeof key_file, IQ_KEY_FILE);
-    const int fixed = set->iq_gain != OFDM_IQ_GAIN_AUTO, six = set->iq_bits == 6;
+    const int fixed = set->iq_gain != OFDM_IQ_GAIN_AUTO;
+    const int six = !TG_CAPS_WIDE || set->iq_bits == 6;       /* the N3's USB and hook do not take 8+8 bits */
+    const int bits = six ? 6 : 8;
     int gain = fixed ? set->iq_gain : gain_db;
     lctx->band = OFDM_BAND_WIDE;
     lctx->freq_mhz = freq_mhz;
-    fprintf(stderr, "open_ofdm: iq recorder: %d MHz, %d+%d bits, gain %s %d dB, antenna %s\n", freq_mhz, set->iq_bits,
-            set->iq_bits, fixed ? "fixed" : "auto from", gain, set->iq_ant >= 0 ? "set" : "the strongest");
+    fprintf(stderr, "open_ofdm: iq recorder: %d MHz, %d+%d bits, gain %s %d dB, antenna %s\n", freq_mhz, bits,
+            bits, fixed ? "fixed" : "auto from", gain, set->iq_ant >= 0 ? "set" : "the strongest");
     write_home_status("amber", "IQ recorder", "Starting", "IQ", 0);
     iq_page_t page = { .head = "Tuning", .tone = HUD_WHITE, .keys = "BACK|Exit" };
     draw_iq_page(lctx, &page);
@@ -2956,7 +2959,7 @@ static void iq_rec_live(live_ctx_t *lctx, int freq_mhz, int gain_db, int use_nco
             if ((int)fmt != fmt_seen) {
                 fprintf(stderr, "open_ofdm: iq recorder: the radio sends fmt %u (%s), %u samples a frame%s\n", fmt,
                         fmt == IQP_FMT_IQ88_30M ? "8+8 bits, 30.72 MS/s" : fmt == IQP_FMT_IQ66_27M ? "6+6 bits, 27 MS/s" : "not what was asked for",
-                        f->u.h.n, set->iq_bits == 8 && fmt != IQP_FMT_IQ88_30M ? ": not the 8+8 bits asked for (a hook of before?)" : "");
+                        f->u.h.n, bits == 8 && fmt != IQP_FMT_IQ88_30M ? ": not the 8+8 bits asked for (a hook of before?)" : "");
                 fmt_seen = (int)fmt;
             }
             (void)iq_rec_put(f->u.bytes, sizeof f->u.h + iqp_payload_bytes(f->u.h.fmt, f->u.h.n), f->gain);
@@ -3130,7 +3133,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     ofdm_settings_read(cfg_path, &set);
     const int iq_dev = set.iq_rec && !g_iq_mode;               /* dev.conf's switch: the same page, but it records at once */
     if (g_iq_mode) set.iq_rec = 1;
-    if (set.iq_rec && TG_CAPS_WIDE) g_iq_mode = screen_claims_ok = 1;
+    if (set.iq_rec) g_iq_mode = screen_claims_ok = 1;
     char iq_key[300];
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));      /* left by a recorder that was killed */
     panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
@@ -3144,7 +3147,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     __atomic_store_n(&g_rows, set.panel_rows, __ATOMIC_RELAXED);
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set.panel_90, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set.direct, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_pll_lock, !TG_PANEL_FIXED && set.pll_lock, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_lock, set.pll_lock, __ATOMIC_RELAXED);
     gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct;
     fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d\n", set.pll_ahead, set.pll_pct);
     __atomic_store_n(&g_inline_row, set.inline_row, __ATOMIC_RELAXED);
@@ -3279,11 +3282,10 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     }
 #endif
 
-    if (set.iq_rec && TG_CAPS_WIDE) {
+    if (set.iq_rec) {
         iq_rec_live(&lctx, freq_mhz, gain_db, use_nco, &set, iq_dev);
         goto live_done;
     }
-    if (set.iq_rec) fprintf(stderr, "open_ofdm: the IQ recorder needs the Goggles 3: the picture instead\n");
     int ch_idx = ofdm_ch_index(freq_mhz);
     if (ch_idx < 0) ch_idx = 0;
     int again = 0, retried_ring = 0;
@@ -5376,7 +5378,7 @@ static int n3_s2_test_keys(void) {
     return on;
 }
 
-static int n3_s2_live(int freq_mhz, int gain_db, int show_osd, const char *hook_path, const ofdm_settings_t *set) {
+static int n3_s2_live(int freq_mhz, int band_sel, int gain_db, int show_osd, const char *hook_path, const ofdm_settings_t *set) {
     /* the AP and CP images as the settings ask (weights that follow, the slicer's doubts), as on the Goggles 3; the L1C is
      * the N3's own */
     const char *ap_name = NULL, *cp_name = NULL;
@@ -5401,13 +5403,23 @@ static int n3_s2_live(int freq_mhz, int gain_db, int show_osd, const char *hook_
     if (g_n3_s2_dcdiag) setenv("OFDM_DC_DIAG", "1", 1);
     else unsetenv("OFDM_DC_DIAG");
     s2_radio_set_upstream_cal(1);                    /* for the RC calibration */
+    if (!g_lo_given) (void)radio_set_s2_lo_khz(set->lo_offset);      /* dev.conf lo_offset, as on the Goggles 3 */
+    if (set->agc_max > 0) {                                          /* dev.conf agc_max (--agc-max wins) */
+        s2_stream_opts_t o;
+        s2_radio_get_opts(&o);
+        if (o.agc_max_db == 0) o.agc_max_db = set->agc_max;
+        s2_radio_set_opts(&o);
+    }
     fprintf(stderr, "open_ofdm: N3 DSP engine: analog DC calibration %s, factory trims %s\n",
             g_n3_s2_dcoc ? "on" : "off", g_n3_s2_trim ? "on" : "off");
     fprintf(stderr, "open_ofdm: N3 DSP engine: weights %s%s (%s, %s, %s)\n", !fol ? "as upstream" :
             set->steady == 2 ? "follow, symbols wait 0.31 ms for them" : set->steady ? "follow, symbols wait 0.47 ms for them" : "follow",
             doubts ? ", with the slicer's doubts" : "", g_n3_s2_level ? ap_level : name[0], name[1], name[4]);
+    s2_radio_set_chunk(set->race);                   /* DSP race, ultra: the AP sends 8 or 4 symbols at a time */
+    if (set->race) fprintf(stderr, "open_ofdm: N3 DSP engine: %s, %d symbols at a time\n",
+                           set->race >= 2 ? "DSP ultra" : "DSP race", set->race >= 2 ? 4 : 8);
     cells_rec_meta(-2, OFDM_ENGINE_DSP4, g_n3_s2_level ? ap_level : name[0]);    /* the lossless recording tells what it was received with */
-    return run_live_dsp(freq_mhz, OFDM_BAND_WIDE, 1, gain_db, show_osd, &files);
+    return run_live_dsp(freq_mhz, band_sel, 1, gain_db, show_osd, &files);
 }
 #endif
 
@@ -5584,7 +5596,6 @@ int main(int argc, char **argv) {
     }
 
     if (g_iq_mode) {                            /* the hook's engine, whatever the settings say */
-        if (!TG_CAPS_WIDE) { fprintf(stderr, "open_ofdm: the IQ recorder needs the Goggles 3\n"); return 1; }
         engine = OFDM_ENGINE_E3T;
     }
     ofdm_settings_t set;
@@ -5602,8 +5613,9 @@ int main(int argc, char **argv) {
         set.follow_fix = 0;
         set.steady = g_n3_steadier;
     }
-    if (s2_key >= 0 ? s2_key : ofdm_engine_pick(engine, rf_bw != 0, &set) != OFDM_ENGINE_E3T)
-        return n3_s2_live(freq_mhz, gain_db, show_osd, hook_path, &set);
+    if (!g_iq_mode && !set.iq_rec &&          /* the IQ recorder is the E3T hook's */
+        (s2_key >= 0 ? s2_key : ofdm_engine_pick(engine, rf_bw != 0, &set) != OFDM_ENGINE_E3T))
+        return n3_s2_live(freq_mhz, band_sel, gain_db, show_osd, hook_path, &set);
 #endif
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
     if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;      /* (--agc-max wins) */

@@ -14,8 +14,8 @@ static int crashed(void) { return __atomic_load_n(&P.crashed, __ATOMIC_SEQ_CST);
 void panel_clock_start(const char *mark, int on) {
     pthread_mutex_lock(&P.mu);
     snprintf(P.mark, sizeof P.mark, "%s", mark);
-    P.on = on && !TG_PANEL_FIXED;
-    if (!TG_PANEL_FIXED && access(P.mark, F_OK) == 0) {
+    P.on = on;
+    if (access(P.mark, F_OK) == 0) {
         if (trim_open() == 0) {
             trim_close();
             unlink(P.mark);
