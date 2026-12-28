@@ -2081,7 +2081,7 @@ static void inline_decode_row(pic_worker_t *w, int row, const uint8_t *cells, si
     uint8_t by[BAND_STRIDE * 8] __attribute__((aligned(64)));
     uint8_t buv[BAND_STRIDE * 4] __attribute__((aligned(64)));
     const uint64_t t_r0 = now_us();
-    const uint64_t c0 = ps_clock_us(CLOCK_THREAD_CPUTIME_ID);
+    const uint64_t c0 = g_quiet ? 0u : ps_clock_us(CLOCK_THREAD_CPUTIME_ID);   /* cpu= is only in the stats lines: no syscalls in quiet race */
     ofdm_decode_row_nv12_hide(mode, cells, n, row, 0, by, buv, BAND_STRIDE, inl->use_hide ? &inl->hide : NULL);
     if (inl->use_conceal) ofdm_conceal_row(&inl->conceal, cells, n, row, by, buv, BAND_STRIDE);
     if (inl->use_sparkle) sparkle_row(&inl->sparkle, cells, n, row, by, buv, BAND_STRIDE);
@@ -2100,7 +2100,7 @@ static void inline_decode_row(pic_worker_t *w, int row, const uint8_t *cells, si
     }
     if (!screen_is_away()) screen_rows(inl->cur, row * inl->lh, (row + 1) * inl->lh);
     const uint64_t t_now = now_us();
-    inl->cpu_us += (uint32_t)(ps_clock_us(CLOCK_THREAD_CPUTIME_ID) - c0);
+    if (!g_quiet) inl->cpu_us += (uint32_t)(ps_clock_us(CLOCK_THREAD_CPUTIME_ID) - c0);
     const uint32_t rus = t_now > t_r0 ? (uint32_t)(t_now - t_r0) : 0u;
     inl->n_row++; inl->us_row += rus;
     if (rus > inl->us_row_max) inl->us_row_max = rus;
