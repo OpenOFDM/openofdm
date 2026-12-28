@@ -41,9 +41,16 @@ goggles 3.823 ms on the same bench.
 | **USB interrupt beside the reader** | `lat_irq=1` | Every interrupt on the G3 starts on core 0. The USB host controller's (`xhci-hcd`) goes to core 2, where the reader waits for it, through `/proc/irq/N/smp_affinity`. Not put back on exit; a restart of the goggles does | Torn pictures halved |
 | **Panel scan matched to the rows** | `lat_match=1` | With `pll_lock` the PLL takes up a rate a little off, so `gl_timing` picks the line count that makes the panel scan as fast as rows come in over the air (within 150 ppm) instead of the one nearest the camera's rate. A faster panel only waits on its last rows | **−0.35 ms**, refresh start spread 0.47 → 0.11 ms |
 | **Genlock percentile** | `pll_pct=95` (was 90) | The sync goes after 95 % of what pictures needed instead of 90 % | Fewer torn pictures for little latency |
+| **Receiving threads above DJI's** | `lat_prio=1` | The receiving thread at real-time priority 40, the USB reader at 41 (were 6 and 10). DJI's own real-time threads (camera, MIPI, sockets, DSP messages, 23 to 49) may run on every core and preempted both: a row then waited up to 1.3 ms for the core. Threads the receiving thread starts afterwards go back to 6 | Torn 0.30 → 0.04 % (30 min), −0.04 ms |
+| **Margin 150 µs** | `pll_ahead=150` with `lat_prio` (250 without) | With rows no longer waiting for the core, less margin is needed; 100 µs tears 0.42 % | 0.045 % torn (30 min), **−0.09 ms** |
+| **The two seconds' line between pictures** | none | The stats line and the home status took 0.35–0.45 ms of the receiving thread every 2 s (the home status also with the logs off). Now right after a picture ends, in the 17 symbols (0.66 ms) before the next one's rows | Most of the remaining torn pictures |
 
 `lat_match` acts only with `pll_lock` (on in ultra). `lat_pin` and `lat_irq` change only open_ofdm_view's own threads and
 the one interrupt; nothing is written to `/system`, `/vendor` or flash. `DSP (recommended)` and `DSP race` are unchanged.
+
+Measured 2026-12-28 on the photodiode bench (A-B-A, 150 flashes an arm, level 13 / 50 / 300 ms) and in 30-minute soaks counted
+with `race_log=1 rx_log=1`. The radio itself, timed in the extra reception log (stall words 26 to 30), never fell more than about
+210 µs behind in those soaks: the torn pictures came from the goggles' side.
 
 Tradeoffs: core 3 is reserved for the receiving thread, so work added to it (lossless recording, for instance) takes the gain
 back; recording was off in the soaks. The remaining torn pictures (about 0.25 %; 0.36 % in the 26 Dec soaks) come mostly from the radio sometimes holding a

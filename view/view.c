@@ -31,7 +31,7 @@
 #include <signal.h>
 #include <sched.h>
 #include <dirent.h>
-static int g_lat_pin, g_lat_irq;  /* Ultra: dev.conf lat_pin, lat_irq (lat_pin_threads, lat_irq_move) */
+static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_irq, lat_prio (lat_pin_threads, lat_irq_move) */
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -868,6 +868,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_pll_lock, set->pll_lock, __ATOMIC_RELAXED);
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_lat_prio, set->lat_prio, __ATOMIC_RELAXED);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lost, set->lost, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hold_us, hold_us_of(set->hold), __ATOMIC_RELAXED);
@@ -1004,6 +1005,8 @@ typedef struct {
     inline_pic_t  inl;                                         /* DSP-only zero-hop inline front-buffer row decoder */
     pthread_mutex_t mu;                                        /* the counters below, since the last log line */
     uint32_t      n_pic, n_inline, us_tail, us_tail_max, us_push, us_cpu, n_early, n_late, n_sync;
+    int           gap;                                         /* a picture just ended, the next one's rows are 17 symbols
+                                                                * (0.66 ms) away: the time for the two seconds' line */
     int64_t       us_sync;                                     /* whole picture received -> the sync that shows it */
     uint32_t      n_row, us_row, us_row_max;                   /* a row of cells here -> drawn */
     uint32_t      n_came, us_came, us_shown, us_shown_max;     /* the USB block that a picture begins with came in -> the picture's
@@ -1432,7 +1435,16 @@ static void lat_irq_move(void) {
     fputs("4", f); fclose(f);
     fprintf(stderr, "open_ofdm: lat_irq: irq %d (xhci) to core 2, was %s", irq, cur[0] ? cur : "?\n");
 }
-static void lat_pin_threads(void) {
+/* lat_prio: DJI's own real-time threads (camera, MIPI, sockets, DSP messages: FIFO 23..49) may run on every core and were
+ * above both: a row of cells waited up to 1.3 ms for the core, the beam passed it (0.30 % of pictures torn, 0.014 % above
+ * them). Below the kernel's interrupt threads (50) and DJI's driver threads (49). */
+#define LAT_PRIO_MAIN   40
+#define LAT_PRIO_READER 41
+#define S2_READER_PRIO  10                                     /* s2_radio.c's reader, as it starts */
+#define MAIN_PRIO        6                                     /* the receiving thread without lat_prio: what threads it
+                                                                * starts take with them; started after it went to 40,
+                                                                * they would take 40 and crowd it (1.2 % torn) */
+static void lat_pin_threads(int pin, int prio) {
     DIR *d = opendir("/proc/self/task");
     if (!d) return;
     const pid_t me = getpid();
@@ -1449,9 +1461,20 @@ static void lat_pin_threads(void) {
         comm[strcspn(comm, "\n")] = 0;
         struct sched_param sp;
         const int rt = sched_getscheduler(t) == SCHED_FIFO && sched_getparam(t, &sp) == 0 ? sp.sched_priority : 0;
+        const int reader = t != me && !strcmp(comm, "open_ofdm_view") && (rt == S2_READER_PRIO || rt == LAT_PRIO_READER);
+        if (prio && (t == me || reader) && rt != (reader ? LAT_PRIO_READER : LAT_PRIO_MAIN)) {
+            const struct sched_param up = { .sched_priority = reader ? LAT_PRIO_READER : LAT_PRIO_MAIN };
+            if (sched_setscheduler(t, SCHED_FIFO, &up) == 0)
+                fprintf(stderr, "open_ofdm: lat_prio: %s thread %d FIFO %d, was %d\n", reader ? "reader" : "receiving", (int)t, up.sched_priority, rt);
+        }
+        else if (prio && t != me && !reader && rt == LAT_PRIO_MAIN) {
+            const struct sched_param back = { .sched_priority = MAIN_PRIO };
+            (void)sched_setscheduler(t, SCHED_FIFO, &back);
+        }
+        if (!pin) continue;
         int core = -1;
         if (t == me) core = 3;
-        else if (!strcmp(comm, "open_ofdm_view") && rt == 10) core = 2;
+        else if (reader) core = 2;
         else if (!strcmp(comm, "oo_pic") || !strcmp(comm, "disp_frame_recy")) core = 1;
         else if (!strcmp(comm, "oo_hud") || !strcmp(comm, "oo_osd")) core = 0;
         if (core < 0) continue;
@@ -1485,7 +1508,12 @@ static void *panel_fn(void *arg) {
         {   /* Ultra: lat_pin, lat_irq (above) */
             static uint64_t pinned;
             const int pin = __atomic_load_n(&g_lat_pin, __ATOMIC_RELAXED), irq = __atomic_load_n(&g_lat_irq, __ATOMIC_RELAXED);
-            if ((pin || irq) && now - pinned > 3000000u) { pinned = now; if (pin) lat_pin_threads(); if (irq) lat_irq_move(); }
+            const int prio = __atomic_load_n(&g_lat_prio, __ATOMIC_RELAXED);
+            if ((pin || irq || prio) && now - pinned > 3000000u) {
+                pinned = now;
+                if (pin || prio) lat_pin_threads(pin, prio);
+                if (irq) lat_irq_move();
+            }
         }
         screen_beam(&bm);
         int say;
@@ -2116,6 +2144,7 @@ static void on_live_row(void *vctx, int row, const uint8_t *cells, size_t n, con
     pic_worker_t *w = (pic_worker_t *)vctx;
     if (row < 0) {
         w->turn++;
+        w->gap = 0;
         const uint64_t came = g_rx->row_came(w->lctx->fe);
         if (!inline_try_begin(w, mode, came)) ps_begin(&w->ps, mode, came);
         return;
@@ -2146,7 +2175,12 @@ static void link_line(pic_worker_t *w, const link_evm_t *now, link_evm_t *was, c
     if (rows) snprintf(out + strlen(out), size - strlen(out), " sparkles off=%.0f%%", 100.0 * off / rows);     /* of the rows: too much was broken */
 }
 
+static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode);
 static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
+    on_live_frame_do(vctx, cells, n_cells, mode);
+    ((pic_worker_t *)vctx)->gap = 1;
+}
+static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
     pic_worker_t *w = (pic_worker_t *)vctx;
     if (!mode) return;
     const ofdm_osd_t *osd = g_rx->osd(w->lctx->fe);
@@ -3285,6 +3319,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     __atomic_store_n(&g_pll_lock, set.pll_lock, __ATOMIC_RELAXED);
     gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct; gl_match_in = set.lat_match && set.pll_lock;
     __atomic_store_n(&g_lat_pin, set.lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set.lat_irq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_lat_prio, set.lat_prio, __ATOMIC_RELAXED);
     fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d; lat_pin %d lat_irq %d lat_match %d\n", set.pll_ahead, set.pll_pct,
             set.lat_pin, set.lat_irq, set.lat_match);
     __atomic_store_n(&g_inline_row, set.inline_row, __ATOMIC_RELAXED);
@@ -5126,7 +5161,10 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                                        shown_f ? HUD_RED : st.locked ? HUD_GREEN : HUD_AMBER, hint, &in);
                 }
 
-                if (now - last_log >= 2000000u) {
+                /* the line and the home status take 0.35-0.45 ms of this thread: between pictures, where no row is due
+                 * (a row late by that tore 0.05-0.08 % of the pictures); without pictures after 2.5 s anyway */
+                if ((now - last_log >= 2000000u && pic.gap) || now - last_log >= 2500000u) {
+                    pic.gap = 0;
 #if TG_TUNE_LAYOUT == 2
                     if (g_n3_s2_level)
                         fprintf(stderr, "open_ofdm (s2): level rms/gain A0 %u/%+d A1 %u/%+d A2 %u/%+d A3 %u/%+d, snr %u %u %u %u, shown %d dBm, avg %d %d %d %d\n",
