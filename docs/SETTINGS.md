@@ -153,7 +153,8 @@ Moving a value makes a `Custom` of the look that was shown, in place of the old 
 **Characters → Font from SD card** on [the OSD page](#the-osd-page) draws the flight controller's OSD with a font file: its letters and all its
 symbols and icons, for Betaflight, INAV (both of its pages), ArduPilot and QUICKSILVER. **Characters → Colour icons** needs no file: a colour font that comes with the mod (painted icons,
 raised white letters). It is drawn for Betaflight; with another flight controller only its letters, numbers and punctuation
-are used. For another font copy your own to the folder `OpenOFDM/fonts` on the SD card.
+are used. For another font copy your own to the folder `OpenOFDM/fonts` on the SD card. Colour fonts to copy are in
+[fonts](../fonts/README.md).
 
 - **Format:** that of the HDZero goggles, a BMP of 24 bits a dot with 512 characters, 16 a row: 384x1152 (24x36 a
   character) or 576x1728 (36x54, sharper), also with HDZero's 6-dot lines (486x1350, 678x1926). RGB 127,127,127 is clear.

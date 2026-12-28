@@ -134,7 +134,7 @@
       "default": "Switch or button",
       "options": ["Switch or button", "Automatic"],
       "live": true,
-      "help": "Switch: OSD &0..&9 (Betaflight AUX). Button: Record, or OK held 2 s. Automatic: at the first picture.",
+      "help": "Switch: OSD &0..&9 (Betaflight AUX). Button: Record, or OK held 2 s. Automatic: first picture.",
       "when": { "ui_mode": "Full list" }
     },
     "at_start": {
@@ -168,7 +168,7 @@
       "default": "Last picture 8 s",
       "options": ["Search page at once", "Last picture 5 s", "Last picture 8 s", "Last picture 15 s", "Last picture 30 s", "Last picture always"],
       "live": true,
-      "help": "Keeps the last picture with SIGNAL LOST while searching, then the search page.",
+      "help": "Last picture with SIGNAL LOST while searching, then the search page.",
       "when": { "ui_mode": "Full list" }
     },
     "band": {

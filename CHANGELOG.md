@@ -10,6 +10,8 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   with another flight controller only its letters, numbers and punctuation are used.
 - **A font from the SD card may have colours** and is drawn in them; a BMP of 32 bits a dot, or of 8 with a table of colours (plain or run-length), gives smooth edges. Grey fonts
   and the built-in ones look as before.
+- **Three colour fonts for the SD card** in [fonts](fonts/README.md) (fighter, gothic, rock, by DoTheDIY). They are not
+  in the mod, so the installer stays as large as it is.
 - **Goggles 3: hold OK to record** (not tried on the goggles yet). With *Start recording* at *Switch or button* (the
   default), the joystick held in for 2 seconds starts or stops a recording, as the Record button would, whoever began
   it. **This changes the default:** the viewer now claims OK in the picture, so a short press opens the picture bar,
