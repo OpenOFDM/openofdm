@@ -154,11 +154,11 @@ Moving a value makes a `Custom` of the look that was shown, in place of the old 
 symbols and icons, for Betaflight, INAV (both of its pages), ArduPilot and QUICKSILVER. **Characters → Colour icons** needs no file: a colour font that comes with the mod (painted icons,
 raised white letters). It is drawn for Betaflight; with another flight controller only its letters, numbers and punctuation
 are used. For another font copy your own to the folder `OpenOFDM/fonts` on the SD card, or upload it on
-[openofdm.org](https://openofdm.org) (Settings → OSD layout) over the USB cable. Colour fonts to copy are in
+[openofdm.org/settings](https://openofdm.org/settings) (OSD layout) over the USB cable. Colour fonts to copy are in
 [fonts](../fonts/README.md).
 
 - **Where:** first `/data/tinkerglass/data/open_ofdm/fonts/` (the mod's data folder: where the website puts it; no SD
-  card needed), then `OpenOFDM/fonts` on the SD card, for each name below. The website does not write to the card: while
+  card needed; the mod makes the folder when it starts), then `OpenOFDM/fonts` on the SD card, for each name below. The website does not write to the card: while
   the cable is in, the goggles lend the card to the computer.
 
 - **Format:** that of the HDZero goggles, a BMP of 24 bits a dot with 512 characters, 16 a row: 384x1152 (24x36 a
