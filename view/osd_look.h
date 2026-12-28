@@ -2,7 +2,7 @@
 /*
  * osd_look — the OSD's fine settings: data/open_ofdm/osd.conf, key=value. The mod's menu has room for a few settings only,
  * so they are set on the channel list's OSD page (osd_page.c) or by hand:
- *     font=auto | <name>.bmp      a file of the card's OpenOFDM/fonts (osd_font_file.h)
+ *     font=auto | <name>.bmp      a file of fonts/ beside it or the card's OpenOFDM/fonts (osd_card.h)
  *     size=full | hdzero | 70..99 the grid over the whole picture, as large as on the HDZero goggles, or percent of full
  *     x=-300..300, y=-170..170    moved right and down, in dots of a 1920x1080 picture; never over its edge
  *     bright=40..100              percent; the edge round the characters stays black

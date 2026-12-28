@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* osd_card — the fonts' folder on the SD card, for the viewer (osd_skin.c) and the settings page (../osd_page.c) */
+/* osd_card — the fonts' folders, for the viewer (osd_skin.c), the converter (osd_burn.h) and the settings page
+ * (../osd_page.c): fonts/ in the mod's data folder, beside osd.conf, where openofdm.org puts them over the cable; then
+ * OpenOFDM/fonts on the SD card. The data folder's first: while the cable is in, the card is the computer's */
 #ifndef OFDM_OSD_CARD_H
 #define OFDM_OSD_CARD_H
 #include <errno.h>
@@ -12,6 +14,21 @@
 
 #define OSD_CARD  "/mnt/media_rw/sdcard0"
 #define OSD_FONTS "OpenOFDM/fonts"
+#define OSD_DATA_FONTS "fonts"                          /* in the mod's data folder */
+#define OSD_FONT_PLACES 2                               /* the data folder's, the card's */
+
+/* Where the font `name` may be: place 0 the data folder's fonts/ (data: that folder; NULL or "": none), 1 the card's
+ * (card: NULL when it is not there). 0 and the path in out, or -1: not at this place */
+static inline int osd_font_path(char *out, size_t n, const char *data, const char *card, const char *name, int place) {
+    const int k = place == 0 && data && *data ? snprintf(out, n, "%s/%s/%s", data, OSD_DATA_FONTS, name)
+                : place == 1 && card       ? snprintf(out, n, "%s/%s/%s", card, OSD_FONTS, name) : -1;
+    return k > 0 && (size_t)k < n ? 0 : -1;
+}
+/* The data folder of a file in it (osd.conf's path): all before the last '/', "" if none */
+static inline void osd_dir_of(char *out, size_t n, const char *file) {
+    const char *slash = file ? strrchr(file, '/') : NULL;
+    snprintf(out, n, "%.*s", slash ? (int)(slash - file) : 0, slash ? file : "");
+}
 
 #define OSD_COLOUR_ASSET "assets/osd.bmp"               /* made by tools/make_osd_colour_font.py */
 #define OSD_COLOUR_ENV   "OPEN_OFDM_OSD_COLOUR"       /* its full path, set by the viewer (view.c) */

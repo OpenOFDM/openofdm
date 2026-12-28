@@ -153,8 +153,13 @@ Moving a value makes a `Custom` of the look that was shown, in place of the old 
 **Characters → Font from SD card** on [the OSD page](#the-osd-page) draws the flight controller's OSD with a font file: its letters and all its
 symbols and icons, for Betaflight, INAV (both of its pages), ArduPilot and QUICKSILVER. **Characters → Colour icons** needs no file: a colour font that comes with the mod (painted icons,
 raised white letters). It is drawn for Betaflight; with another flight controller only its letters, numbers and punctuation
-are used. For another font copy your own to the folder `OpenOFDM/fonts` on the SD card. Colour fonts to copy are in
+are used. For another font copy your own to the folder `OpenOFDM/fonts` on the SD card, or upload it on
+[openofdm.org](https://openofdm.org) (Settings → OSD layout) over the USB cable. Colour fonts to copy are in
 [fonts](../fonts/README.md).
+
+- **Where:** first `/data/tinkerglass/data/open_ofdm/fonts/` (the mod's data folder: where the website puts it; no SD
+  card needed), then `OpenOFDM/fonts` on the SD card, for each name below. The website does not write to the card: while
+  the cable is in, the goggles lend the card to the computer.
 
 - **Format:** that of the HDZero goggles, a BMP of 24 bits a dot with 512 characters, 16 a row: 384x1152 (24x36 a
   character) or 576x1728 (36x54, sharper), also with HDZero's 6-dot lines (486x1350, 678x1926). RGB 127,127,127 is clear.
@@ -165,10 +170,11 @@ are used. For another font copy your own to the folder `OpenOFDM/fonts` on the S
   controller's font is never taken, as its symbols are others.
 - **Walksnail and msp-osd (wtfos) fonts** are PNGs. `python3 tools/osd_png2bmp.py FONT.png --fc INAV` makes a BMP of one
   ([tools](../tools/README.md#osd_png2bmppy-a-walksnail-or-msp-osd-font-for-openofdm)).
-- A font from the SD card may have coloured symbols: they are drawn in their colours, and its white letters stay white. Grey fonts and the built-in fonts are drawn as before: the letters take a little of the colour behind them. A 32-bit BMP (the fourth byte: how solid a dot is) or an 8-bit one (plain or run-length) whose table of colours says so too gives smooth edges and soft shadows; HDZero's goggles read only the 24-bit kind.
+- A font file may have coloured symbols: they are drawn in their colours, and its white letters stay white. Grey fonts and the built-in fonts are drawn as before: the letters take a little of the colour behind them. A 32-bit BMP (the fourth byte: how solid a dot is) or an 8-bit one (plain or run-length) whose table of colours says so too gives smooth edges and soft shadows; HDZero's goggles read only the 24-bit kind.
 - The file is read once a channel is open and the first OSD has come, beside the picture, and kept in memory: the card
-  can go then. Without a card, without a file or with one that is not right, the built-in Betaflight font is used; the
-  log says why (`open_ofdm: OSD font …`). A missing one is looked for again every 2 seconds.
+  can go then. Without a file or with one that is not right, the built-in Betaflight font is used; the log says why
+  (`open_ofdm: OSD font …`). Every 2 seconds the folders are looked at again: a font that is added or replaced there
+  is read again.
 
 ## The OSD page
 
@@ -184,7 +190,7 @@ it within about a second:
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `font` | `auto`, a file name | This file of `OpenOFDM/fonts` before the ones above |
+| `font` | `auto`, a file name | This file of `fonts/` (data folder) or `OpenOFDM/fonts` before the ones above |
 | `size` | `full`, `hdzero`, `70`..`99` | `full`: the characters' grid over the whole picture. `hdzero`: as large as on the HDZero goggles, whose OSD of 50x18 characters keeps a margin round it (53x20 fills the picture there too). A number: percent of `full`, in the middle |
 | `x`, `y` | `-300`..`300`, `-170`..`170` (`0`) | Moves the OSD right and down, in dots of the 1920x1080 panel. It never leaves the picture, so there is room only with a smaller size |
 | `bright` | `40`..`100` (`100`) | How bright the characters are, in percent |

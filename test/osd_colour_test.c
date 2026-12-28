@@ -187,6 +187,36 @@ int main(void) {
         free(g8);
     }
     free(f);
+
+    /* where a font may be: the data folder's fonts/ (put there over the cable), then the card's */
+    char p[400], dir[300], conf[340];
+    CHECK(!osd_font_path(p, sizeof p, "/data/x", "/card", "a.bmp", 0) && !strcmp(p, "/data/x/fonts/a.bmp"));
+    CHECK(!osd_font_path(p, sizeof p, "/data/x", "/card", "a.bmp", 1) && !strcmp(p, "/card/OpenOFDM/fonts/a.bmp"));
+    CHECK(osd_font_path(p, sizeof p, "", "/card", "a.bmp", 0) && osd_font_path(p, sizeof p, NULL, NULL, "a.bmp", 0));
+    CHECK(osd_font_path(p, sizeof p, "/data/x", NULL, "a.bmp", 1) && osd_font_path(p, sizeof p, "/d", "/c", "a.bmp", 2));
+    CHECK(osd_font_path(p, 12, "/data/x", NULL, "a.bmp", 0));          /* too long: not cut */
+    osd_dir_of(p, sizeof p, "/data/x/osd.conf"); CHECK(!strcmp(p, "/data/x"));
+    osd_dir_of(p, sizeof p, "osd.conf"); CHECK(!p[0]);
+    osd_dir_of(p, sizeof p, NULL); CHECK(!p[0]);
+
+    /* the converter: a font of the data folder, named in osd.conf, without a card */
+    const char *tmp = getenv("TMPDIR");
+    snprintf(dir, sizeof dir, "%s/osd_colour_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(conf, sizeof conf, "%s/%s", dir, OSD_CONF_FILE);
+    FILE *w = fopen(conf, "w"); fputs("font=mine.bmp\n", w); fclose(w);
+    osd_burn_t *b = calloc(1, sizeof *b);
+    osd_burn_make(b, W, H, 53, 20, OSD_FONT_FILE, conf);                  /* not there yet: the built-in one, grey */
+    CHECK(b->skin.sheet.px && !b->skin.sheet.uv && !strcmp(b->skin.look.font, "mine.bmp"));
+    snprintf(p, sizeof p, "%s/%s", dir, OSD_DATA_FONTS); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/%s/mine.bmp", dir, OSD_DATA_FONTS);
+    n = font(&f, 1);
+    w = fopen(p, "wb"); fwrite(f, 1, n, w); fclose(w); free(f);
+    osd_burn_make(b, W, H, 53, 20, OSD_FONT_FILE, conf);                  /* there: its colours */
+    CHECK(b->skin.sheet.px && b->skin.sheet.uv);
+    osd_burn_free(b);
+    remove(p); remove(conf);
+    snprintf(p, sizeof p, "%s/%s", dir, OSD_DATA_FONTS); rmdir(p); rmdir(dir);
     printf("osd_colour: %s\n", fails ? "FAILED" : "ok");
     return !!fails;
 }

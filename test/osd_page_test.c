@@ -79,18 +79,19 @@ static osd_look_t now(void) {           /* what the viewer reads */
 }
 
 static void le(uint8_t *p, int n, uint32_t v) { while (n--) { *p++ = (uint8_t)v; v >>= 8; } }
-static void font(const char *name, int good) {      /* white blocks, or only the beginning of it */
+static void font_in(const char *folder, const char *name, int good) {      /* white blocks, or only the beginning of it */
     char p[200];
     const size_t n = 54 + 384u * 1152u * 3u;
     uint8_t *b = malloc(n);
     memset(b, 0, 54); memset(b + 54, 255, n - 54);
     b[0] = 'B'; b[1] = 'M'; le(b + 10, 4, 54); le(b + 14, 4, 40); le(b + 18, 4, 384); le(b + 22, 4, 1152); le(b + 26, 2, 1); le(b + 28, 2, 24);
-    snprintf(p, sizeof p, "%s/OpenOFDM/fonts/%s", g_dir, name);
+    snprintf(p, sizeof p, "%s/%s/%s", g_dir, folder, name);
     FILE *f = fopen(p, "w");
     fwrite(b, 1, good ? n : 1000, f);
     fclose(f);
     free(b);
 }
+static void font(const char *name, int good) { font_in(OSD_FONTS, name, good); }
 
 int main(void) {
     char p[200];
@@ -138,12 +139,30 @@ int main(void) {
     page("ddddddddddrlb"); CHECK(now().areas);
     page("ddddddddddob"); l = now(); CHECK(!memcmp(&l, &normal, sizeof l) && !strcmp(g_font, "Betaflight font"));
 
+    /* fonts of the data folder (put there over the cable): also without a card; a name in both places once */
+    snprintf(p, sizeof p, "%s/%s", g_dir, OSD_DATA_FONTS); mkdir(p, 0755);
+    font_in(OSD_DATA_FONTS, "up.bmp", 1); font_in(OSD_DATA_FONTS, "a.bmp", 1);
+    g_card_in = 0;
+    page("ddrb"); l = now(); CHECK(!strcmp(l.font, "a.bmp") && !strcmp(g_font, "Font from SD card"));
+    page("ddrb"); l = now(); CHECK(!strcmp(l.font, "up.bmp"));
+    page("ddrb"); l = now(); CHECK(!l.font[0]);
+    g_card_in = 1;
+    page("ddrrrb"); l = now(); CHECK(!strcmp(l.font, "up.bmp"));               /* a.bmp, B.bmp, up.bmp */
+    page("ddrb"); l = now(); CHECK(!l.font[0]);
+    static op_t q;
+    const page_env_t qe = { .data_dir = g_dir };
+    op_load(&q, &qe); CHECK(q.nfonts == 3);
+    g_card_in = 0; snprintf(q.look.font, sizeof q.look.font, "up.bmp"); q.chars = OSD_FONT_FILE; q.src_is[0] = 0;
+    sample_font(&q); CHECK(!strncmp(q.bad, "Refused", 7));                     /* read off the data folder (this test's fonts are white) */
+    op_done(&q);
+
     /* a setting that is refused is said */
     static op_t o;
     const page_env_t e = { .data_dir = g_dir };
     g_refuse = 1; op_load(&o, &e); op_step(&o, R_ON, 1); CHECK(o.failed);
     CHECK(!g_beside && g_shown > 100);
-    static const char *const LEFT[] = { "OpenOFDM/fonts/a.bmp", "OpenOFDM/fonts/B.bmp", "OpenOFDM/fonts/._a.bmp", "OpenOFDM/fonts/c.txt", "OpenOFDM/fonts", "OpenOFDM", OSD_CONF_FILE, "" };
+    static const char *const LEFT[] = { "OpenOFDM/fonts/a.bmp", "OpenOFDM/fonts/B.bmp", "OpenOFDM/fonts/._a.bmp", "OpenOFDM/fonts/c.txt", "OpenOFDM/fonts", "OpenOFDM",
+                                          "fonts/up.bmp", "fonts/a.bmp", "fonts", OSD_CONF_FILE, "" };
     for (size_t i = 0; i < sizeof LEFT / sizeof LEFT[0]; i++) { snprintf(p, sizeof p, "%s/%s", g_dir, LEFT[i]); remove(p); }
     printf("osd_page: %s\n", fails ? "FAIL" : "ok");
     return fails != 0;

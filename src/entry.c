@@ -260,6 +260,9 @@ int tg_mod_init(const tg_host *h) {
     char data[200] = "";
     if (h->path(TG_PATH_KIND_DATA, NULL, data, sizeof data) > 0) {
         snprintf(g_opened, sizeof g_opened, "%s/opened-at-boot", data);
+        char fonts[220];                    /* OSD fonts put there over the cable (view/osd_card.h); that it is there tells the website this version reads it */
+        snprintf(fonts, sizeof fonts, "%s/fonts", data);
+        (void)mkdir(fonts, 0755);
         ofdm_batlog_start(h, data, run);
         ofdm_aoa_start(h, data);
     }

@@ -23,6 +23,7 @@ static const osd_skin_t k_plain = { .look = { .size = OSD_SIZE_FULL, .bright = 1
 static struct {
     int               started;
     char              conf[300];
+    char              data[300];        /* the mod's data folder, its fonts/ before the card's */
     const char       *card;             /* host tests put theirs */
     int               chars;            /* atomic, as all below */
     uint64_t          size;             /* w, h, cols, rows; 16 bits each; 0: no OSD yet */
@@ -50,8 +51,10 @@ typedef struct {
     char        conf[OSD_CONF_MAX];
     osd_look_t  look;
     uint32_t    fc, fc_seen;            /* one look's name could be a broken packet's: taken when seen twice */
-    osd_src_t   file;                   /* the font of the card; stays when the card goes */
+    osd_src_t   file;                   /* the font of a file; stays when the card goes */
     char        file_is[OSD_NAME_MAX];  /* its name */
+    int         file_card;              /* it came from the card */
+    uint64_t    stamp;                  /* of the files it could have been when it was looked for (font_stamp) */
     char        want[OSD_NAME_MAX + 8]; /* font= and flight controller that was looked for */
     int         told;                   /* that there is none */
     unsigned    unnamed;                /* looks with an OSD and no flight controller's name */
@@ -66,15 +69,31 @@ typedef struct {
 
 static int (*g_card_there)(const char *) = osd_card_there;     /* host tests put theirs */
 
-/* The font for this flight controller off the card, if there is one, into k->file. Another flight controller's goes */
+/* What the files that could be the font are now, places as osd_font_path(): another file, one more or one fewer, one
+ * replaced (a new one is put in place: another inode) gives another number */
+static uint64_t font_stamp(const char *card, char names[OSD_FONT_TRIES][OSD_NAME_MAX], int tries) {
+    uint64_t h = 14695981039346656037ull;
+    for (int i = 0; i < tries; i++) for (int at = 0; at < OSD_FONT_PLACES; at++) {
+        char path[400];
+        struct stat st;
+        if (osd_font_path(path, sizeof path, S.data, card, names[i], at) || stat(path, &st)) continue;
+        const uint64_t v[4] = { (uint64_t)(i * OSD_FONT_PLACES + at + 1), (uint64_t)st.st_size, (uint64_t)st.st_mtime, (uint64_t)st.st_ino };
+        for (int j = 0; j < 4; j++) h = (h ^ v[j]) * 1099511628211ull;
+    }
+    return h;
+}
+
+/* The font for this flight controller, from the data folder's fonts/ or the card's, into k->file. Another flight
+ * controller's goes; one that is replaced or put before it is read again */
 static void font_look(osd_worker_t *k, int colour) {
     char want[sizeof k->want], names[OSD_FONT_TRIES][OSD_NAME_MAX];
     snprintf(want, sizeof want, "%s/%08x", colour ? "*" : k->look.font, k->fc);
     if (strcmp(want, k->want)) {
         snprintf(k->want, sizeof k->want, "%s", want);
         k->told = 0;
+        k->stamp = 0;
         if (k->file.lum) { osd_src_free(&k->file); k->file_is[0] = 0; k->file_gen++; }
-    } else if (k->file.lum || k->n % CARD_EVERY) {
+    } else if (k->n % CARD_EVERY || (colour && k->file.lum)) {
         return;
     }
     if (colour) {                                     /* comes with the mod, no card */
@@ -82,30 +101,36 @@ static void font_look(osd_worker_t *k, int colour) {
         else if (!k->told) { fprintf(stderr, "open_ofdm: the colour OSD font cannot be read: the built-in one\n"); k->told = 1; }
         return;
     }
-    if (!g_card_there(S.card)) return;
+    const char *const card = g_card_there(S.card) ? S.card : NULL;
+    if (k->file.lum && k->file_card && !card) return;                   /* the card went: its font stays */
     const int tries = osd_font_names(k->fc, k->look.font, names);
-    for (int i = 0; i < tries; i++) {
-        char path[300];
+    const uint64_t stamp = font_stamp(card, names, tries);
+    if (stamp == k->stamp) return;
+    k->stamp = stamp;
+    if (k->file.lum) { osd_src_free(&k->file); k->file_is[0] = 0; k->file_gen++; k->told = 0; }
+    for (int i = 0; i < tries; i++) for (int at = 0; at < OSD_FONT_PLACES; at++) {
+        char path[400];
         const char *why = NULL;
         size_t n = 0;
-        snprintf(path, sizeof path, "%s/%s/%s", S.card, OSD_FONTS, names[i]);
+        if (osd_font_path(path, sizeof path, S.data, card, names[i], at)) continue;
         uint8_t *b = osd_read_whole(path, &n);
         if (!b) {
-            if (errno != ENOENT && !k->told) fprintf(stderr, "open_ofdm: OSD font %s: %s\n", names[i], strerror(errno));
+            if (errno != ENOENT && !k->told) fprintf(stderr, "open_ofdm: OSD font %s: %s\n", path, strerror(errno));
             continue;
         }
         const int bad = osd_bmp_parse(b, n, &k->file, &why);
         free(b);
         if (bad) {
-            if (!k->told) fprintf(stderr, "open_ofdm: OSD font %s not used: %s\n", names[i], why);
+            if (!k->told) fprintf(stderr, "open_ofdm: OSD font %s not used: %s\n", path, why);
             continue;
         }
         snprintf(k->file_is, sizeof k->file_is, "%s", names[i]);
+        k->file_card = at == 1;
         k->file_gen++;
-        fprintf(stderr, "open_ofdm: OSD font %s: %d characters of %dx%d\n", names[i], k->file.n, k->file.gw, k->file.gh);
+        fprintf(stderr, "open_ofdm: OSD font %s: %d characters of %dx%d\n", path, k->file.n, k->file.gw, k->file.gh);
         return;
     }
-    if (!k->told) fprintf(stderr, "open_ofdm: no OSD font for this flight controller in %s/: the built-in one\n", OSD_FONTS);
+    if (!k->told) fprintf(stderr, "open_ofdm: no OSD font for this flight controller in %s/ or %s/: the built-in one\n", OSD_DATA_FONTS, OSD_FONTS);
     k->told = 1;
 }
 
@@ -180,7 +205,10 @@ static void *skin_fn(void *arg) {
 void osd_skin_start(const char *data_dir) {
     if (S.started) return;
     S.started = 1;
-    if (data_dir && *data_dir) snprintf(S.conf, sizeof S.conf, "%s/%s", data_dir, OSD_CONF_FILE);
+    if (data_dir && *data_dir) {
+        snprintf(S.conf, sizeof S.conf, "%s/%s", data_dir, OSD_CONF_FILE);
+        snprintf(S.data, sizeof S.data, "%s", data_dir);
+    }
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);

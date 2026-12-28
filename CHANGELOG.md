@@ -5,6 +5,9 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **OSD fonts without the SD card** (not tried on the goggles): a font may also be in the mod's data folder,
+  `/data/tinkerglass/data/open_ofdm/fonts/`, where openofdm.org uploads it over the cable. That folder is looked at first,
+  then `OpenOFDM/fonts` on the card; a font that is replaced there is read again within 2 seconds.
 - **OSD: colour icons** (Goggles 3 and N3, not tried on either): *Characters → Colour icons* draws the OSD with a colour
   font that comes with the mod, no SD card needed: painted icons and raised white letters. It is drawn for Betaflight;
   with another flight controller only its letters, numbers and punctuation are used.

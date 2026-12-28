@@ -84,6 +84,9 @@ int main(void) {
     snprintf(fonts, sizeof fonts, "%s/OpenOFDM/fonts", dir); mkdir(fonts, 0755);
     S.card = dir;
     snprintf(S.conf, sizeof S.conf, "%s/osd.conf", dir);
+    char data_fonts[300];                                                       /* the data folder is dir too */
+    snprintf(S.data, sizeof S.data, "%s", dir);
+    snprintf(data_fonts, sizeof data_fonts, "%s/%s", dir, OSD_DATA_FONTS); mkdir(data_fonts, 0755);
     g_card_there = fake_card;
 
     static osd_worker_t w;
@@ -138,6 +141,35 @@ int main(void) {
     FILE *f = fopen(S.conf, "w"); fputs("font=small.bmp\r\n", f); fclose(f);
     k = after(&w, &bf, 2 * (int)CONF_EVERY);
     CHECK(!strcmp(w.file_is, "small.bmp") && abs(lit(&bf, k) - 3 * 36 * 27) <= 3 * 36);
+    CHECK(w.file_card);
+
+    /* the data folder's fonts/ (put there over the cable) before the card's, read again when one is put or replaced */
+    write_font(data_fonts, "small.bmp", 9, 0);
+    k = after(&w, &bf, 2 * (int)CARD_EVERY);
+    CHECK(!strcmp(w.file_is, "small.bmp") && !w.file_card && abs(lit(&bf, k) - 3 * 36 * 13) <= 3 * 36);
+    const int gen = w.file_gen;
+    k = after(&w, &bf, 3 * (int)CARD_EVERY);
+    CHECK(w.file_gen == gen);                                                   /* nothing changed: not read again */
+    char was[400], put[400];
+    snprintf(was, sizeof was, "%s/small.bmp", data_fonts);
+    snprintf(put, sizeof put, "%s/small.bmp.part", data_fonts);
+    write_font(data_fonts, "small.bmp.part", 27, 0); rename(put, was);          /* replaced as the cable does it */
+    k = after(&w, &bf, 2 * (int)CARD_EVERY);
+    CHECK(!w.file_card && abs(lit(&bf, k) - 3 * 36 * 40) <= 3 * 36);
+    remove(was);                                                                /* gone: the card's again */
+    k = after(&w, &bf, 2 * (int)CARD_EVERY);
+    CHECK(w.file_card && abs(lit(&bf, k) - 3 * 36 * 27) <= 3 * 36);
+    /* without a card: one of the data folder only */
+    g_card = 0;
+    write_font(data_fonts, "mine.bmp", 36, 0);
+    f = fopen(S.conf, "w"); fputs("font=mine.bmp\n", f); fclose(f);
+    k = after(&w, &bf, 2 * (int)CONF_EVERY);
+    CHECK(!strcmp(w.file_is, "mine.bmp") && !w.file_card && lit(&bf, k) == 3 * 36 * 54);
+    snprintf(was, sizeof was, "%s/mine.bmp", data_fonts); remove(was);
+    g_card = 1;
+    f = fopen(S.conf, "w"); fputs("font=small.bmp\r\n", f); fclose(f);
+    k = after(&w, &bf, 2 * (int)CONF_EVERY);
+    CHECK(!strcmp(w.file_is, "small.bmp") && w.file_card);
 
     /* the record switch is never drawn, in any font, and the grid as it came keeps it */
     grid(&o, 53, 20, "BTFL");

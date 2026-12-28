@@ -31,8 +31,8 @@ typedef struct {
     int         on, chars;
     osd_look_t  look, kept;             /* shown; as the file has it */
     int         unsafe, failed;         /* written without waiting for the flash; the last change could not be stored */
-    char        path[TGC_PATH_MAX];
-    int         nfonts;                 /* on the card */
+    char        path[TGC_PATH_MAX], data[TGC_PATH_MAX];
+    int         nfonts;                 /* in the data folder and on the card */
     char        fonts[FONTS_MAX][OSD_NAME_MAX];
     /* the sample */
     osd_skin_t  skin;
@@ -66,15 +66,21 @@ static const char *mod_id(void) {
 }
 
 static int by_name(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
+/* The fonts of both places, each name once */
 static void fonts_list(op_t *p) {
-    char dir[300];
-    snprintf(dir, sizeof dir, "%s/%s", g_card, OSD_FONTS);
+    const char *const card = g_card_there(g_card) ? g_card : NULL;
     p->nfonts = 0;
-    DIR *d = g_card_there(g_card) ? opendir(dir) : NULL;
-    if (!d) return;
-    for (struct dirent *e; p->nfonts < FONTS_MAX && (e = readdir(d));)
-        if (osd_font_name_ok(e->d_name)) snprintf(p->fonts[p->nfonts++], OSD_NAME_MAX, "%s", e->d_name);
-    closedir(d);
+    for (int at = 0; at < OSD_FONT_PLACES; at++) {
+        char dir[TGC_PATH_MAX + 16];
+        if (osd_font_path(dir, sizeof dir, p->data, card, ".", at)) continue;
+        DIR *d = opendir(dir);
+        for (struct dirent *e; d && p->nfonts < FONTS_MAX && (e = readdir(d));) {
+            int seen = !osd_font_name_ok(e->d_name);
+            for (int i = 0; i < p->nfonts && !seen; i++) seen = !strcmp(p->fonts[i], e->d_name);
+            if (!seen) snprintf(p->fonts[p->nfonts++], OSD_NAME_MAX, "%s", e->d_name);
+        }
+        if (d) closedir(d);
+    }
     qsort(p->fonts, (size_t)p->nfonts, OSD_NAME_MAX, by_name);
 }
 
@@ -83,6 +89,7 @@ static void op_load(op_t *p, const page_env_t *env) {
     memset(p, 0, sizeof *p);
     p->on = 1;
     snprintf(p->path, sizeof p->path, "%s/%s", env->data_dir, OSD_CONF_FILE);
+    snprintf(p->data, sizeof p->data, "%s", env->data_dir ? env->data_dir : "");
     if (tgc_read(p->path, t, sizeof t) < 0) t[0] = 0;
     osd_look_read(&p->look, t);
     p->kept = p->look;
@@ -203,19 +210,20 @@ static void sample_font(op_t *p) {
     osd_sheet_free(&p->skin.sheet);
     p->note[0] = p->bad[0] = 0;
     if (p->chars == OSD_FONT_FILE) {
-        const int there = g_card_there(g_card), tries = there ? osd_font_names(OSD_FC('B', 'T', 'F', 'L'), p->look.font, names) : 0;
-        for (int i = 0; i < tries; i++) {
-            char path[300];
+        const char *const card = g_card_there(g_card) ? g_card : NULL;
+        const int tries = osd_font_names(OSD_FC('B', 'T', 'F', 'L'), p->look.font, names);
+        for (int i = 0; i < tries * OSD_FONT_PLACES; i++) {
+            char path[TGC_PATH_MAX + OSD_NAME_MAX + 16];
             const char *why = NULL;
             size_t n = 0;
-            snprintf(path, sizeof path, "%s/%s/%s", g_card, OSD_FONTS, names[i]);
+            if (osd_font_path(path, sizeof path, p->data, card, names[i / OSD_FONT_PLACES], i % OSD_FONT_PLACES)) continue;
             uint8_t *b = osd_read_whole(path, &n);
             const int ok = b && osd_bmp_parse(b, n, &p->src, &why) == 0;
             free(b);
-            if (ok) { snprintf(p->note, sizeof p->note, "%s", names[i]); return; }
+            if (ok) { snprintf(p->note, sizeof p->note, "%s", names[i / OSD_FONT_PLACES]); return; }
             if (why && !p->bad[0]) snprintf(p->bad, sizeof p->bad, "Refused: %s", why);
         }
-        snprintf(p->note, sizeof p->note, there ? "No font for it on the card: built-in" : "No SD card: built-in font");
+        snprintf(p->note, sizeof p->note, card ? "No font for it: built-in" : "No SD card: built-in font");
     }
     if (p->chars == OSD_FONT_COLOUR) {
         char path[300];

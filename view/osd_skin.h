@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * osd_skin — how the OSD is drawn, made ready beside the picture: a thread of low priority reads osd.conf and the font on
- * the SD card, smooths the characters to the size they are drawn in, and hands the whole over as one pointer. The picture's
+ * osd_skin — how the OSD is drawn, made ready beside the picture: a thread of low priority reads osd.conf and the font of
+ * the data folder or the SD card, smooths the characters to the size they are drawn in, and hands the whole over as one pointer. The picture's
  * thread never reads a file, never waits and never makes a character: until something new is ready it draws what it has.
  */
 #ifndef OFDM_OSD_SKIN_H

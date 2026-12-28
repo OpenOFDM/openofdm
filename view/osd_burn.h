@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* osd_burn.h: the flight controller's OSD into a whole picture, for the converter, drawn as the viewer does (osd_draw.h):
  * with osd.conf's size, place, font and hidden elements. One a thread. A recording does not say which flight controller it
- * was, so of the card's fonts only the one named in osd.conf (or font.bmp) can be meant. */
+ * was, so of the fonts (the data folder's beside osd.conf, then the card's) only the one named in osd.conf (or font.bmp)
+ * can be meant. */
 #ifndef OFDM_OSD_BURN_H
 #define OFDM_OSD_BURN_H
 #include "osd_card.h"
@@ -27,15 +28,17 @@ static inline void osd_burn_make(osd_burn_t *b, int w, int h, int cols, int rows
     b->w = w; b->h = h; b->cols = cols; b->rows = rows; b->made = 1;
     if (!chars) return;
     osd_src_t src = { 0 };
-    if (chars == OSD_FONT_FILE && osd_card_there(OSD_CARD)) {
-        char names[OSD_FONT_TRIES][OSD_NAME_MAX];
+    if (chars == OSD_FONT_FILE) {
+        char names[OSD_FONT_TRIES][OSD_NAME_MAX], data[300];
+        const char *const card = osd_card_there(OSD_CARD) ? OSD_CARD : NULL;
         const int tries = osd_font_names(0, b->skin.look.font, names);
-        for (int i = 0; i < tries && !src.lum; i++) {
-            char path[300];
+        osd_dir_of(data, sizeof data, conf);
+        for (int i = 0; i < tries * OSD_FONT_PLACES && !src.lum; i++) {
+            char path[400];
             const char *why = NULL;
-            snprintf(path, sizeof path, "%s/%s/%s", OSD_CARD, OSD_FONTS, names[i]);
+            if (osd_font_path(path, sizeof path, data, card, names[i / OSD_FONT_PLACES], i % OSD_FONT_PLACES)) continue;
             if (!(t = osd_read_whole(path, &n))) continue;
-            if (osd_bmp_parse(t, n, &src, &why)) { fprintf(stderr, "convert: OSD font %s not used: %s\n", names[i], why); osd_src_free(&src); }
+            if (osd_bmp_parse(t, n, &src, &why)) { fprintf(stderr, "convert: OSD font %s not used: %s\n", path, why); osd_src_free(&src); }
             free(t);
         }
     }
