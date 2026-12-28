@@ -6,6 +6,8 @@
 #include <string.h>
 #define S2_RXLOG 1
 #define cm7_dsb() ((void)0)
+static uint32_t g_cyc = 1u;                                            /* the CM7's cycle counter, 416 per us */
+#define cm7_cycles() (g_cyc)
 #include "../fw/ant4/hook/s2/s2_ofdm_demod.h"
 struct s2_agc_ch { int32_t gain_db; uint32_t lna_switches; };           /* of s2_auto_fe.h, which needs the chip */
 struct s2_auto_fe {
@@ -158,6 +160,28 @@ int main(void) {
     }
     S2_RXLOG_SET_OFF(0u);
     CHECK(t.n == 5u && rl_line(&t, line, sizeof line) && strstr(line, "n=5 gain=+14..+14dB"));
+    CHECK(strstr(line, "stall=0/0us late=0 cause=- ap=0 dsp=0 usb=0 post=0 ctl=0 gather=0us"));
+
+    /* Stalls: a bank is started 1.3 ms behind after the USB part took 1.2 ms; the next one on time */
+    fresh();
+    const uint32_t batch = 4u * 1056u;
+    S2_RXLOG_MARK(S2_RXLOG_ST_POST);                                    /* the first mark only starts the clock */
+    g_cyc += 50u * 416u;  S2_RXLOG_CTL(0); g_cyc += 7u * 416u; S2_RXLOG_CTL(1);
+    S2_RXLOG_MARK(S2_RXLOG_ST_WAIT);
+    S2_RXLOG_LAG(batch, batch);                                         /* on time */
+    g_cyc += 60u * 416u;   S2_RXLOG_MARK(S2_RXLOG_ST_AP);
+    S2_RXLOG_GATHER(0); g_cyc += 900u * 416u; S2_RXLOG_GATHER(1);    /* a gather after a relock, within the DSP part */
+    g_cyc += 40u * 416u;   S2_RXLOG_MARK(S2_RXLOG_ST_DSP);
+    g_cyc += 1200u * 416u; S2_RXLOG_MARK(S2_RXLOG_ST_USB);
+    g_cyc += 30u * 416u;   S2_RXLOG_MARK(S2_RXLOG_ST_POST);
+    S2_RXLOG_MARK(S2_RXLOG_ST_WAIT);
+    S2_RXLOG_LAG(batch + 1300u * 27u, batch);                           /* 1.3 ms behind */
+    S2_RXLOG_LAG(batch + 100u * 27u, batch);                            /* 0.1 ms: not late */
+    chunk(1, 99, 99);
+    CHECK(g_rxlog.b.late == 1u);
+    CHECK(rl_line(&t, line, sizeof line) && strstr(line, "stall=1300/2230us late=1 cause=usb ap=60 dsp=940 usb=1200 post=30 ctl=7 gather=900us"));
+    chunk(1, 99, 99);                                                   /* the maxima start again after a block */
+    CHECK(rl_line(&t, line, sizeof line) && strstr(line, "stall=0/0us late=0 cause=- ap=0 dsp=0 usb=0 post=0 ctl=0 gather=0us"));
 
     /* Ultra-Race 4-symbol single-bank micro-chunks: 8 micro-chunks reassemble the full 32-word record */
     fresh();
