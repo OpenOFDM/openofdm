@@ -5,14 +5,20 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
-- **OSD fonts without the SD card** (not tried on the goggles): a font may also be in the mod's data folder,
+- **Goggles 3 and N3, DSP: no noise on the screen before the picture.** Without a VTX on the channel, noise that looked
+  like a picture's start was shown: a band at the top of the *Searching* page, after some seconds the whole panel,
+  under SIGNAL LOST. Rows and pictures now reach the panel only after the radio has locked. After a lock all is as
+  before, until the Goggles 3 has had no lock for some 2 seconds (the last picture is held by then); the N3's snow
+  stays as it is. Seen on R1 without a VTX on the Goggles 3, 2026-12-28.
+- **OSD fonts without the SD card** (tried on the Goggles 3: uploaded from openofdm.org, read from there): a font may also be in the mod's data folder,
   `/data/tinkerglass/data/open_ofdm/fonts/`, where openofdm.org uploads it over the cable. That folder is looked at first,
   then `OpenOFDM/fonts` on the card; a font that is replaced there is read again within 2 seconds.
-- **Goggles 3: dev.conf `lna=1`** (not tried on the goggles, [#28](https://github.com/OpenOFDM/openofdm/issues/28)): DSP,
+- **Goggles 3: dev.conf `lna=1`** (tried on the Goggles 3 without a VTX, not flown, [#28](https://github.com/OpenOFDM/openofdm/issues/28)): DSP,
   DSP race and DSP ultra can drive the external 5.8 GHz receive amplifiers, which the 4-antenna firmware leaves bypassed
   (`0x5200c814` = `d8`). With it they are on (`4b`), each bypassed for a strong signal (-1 dB, on again from +9 dB) with
   18 dB more in the RF chip, the RF GPIO pads routed, and the AGC stops at 39 dB, as on the N3. earlynerd's logic of
   16-bit's L1C (PR #14). Without the key nothing changes. The log tells the pins per antenna (`receive amplifiers`).
+  On the bench the noise rose by some 10 dB with 6 dB less gain: the amplifiers do amplify.
 
 - **OSD: colour icons** (Goggles 3 and N3, not tried on either): *Characters → Colour icons* draws the OSD with a colour
   font that comes with the mod, no SD card needed: painted icons and raised white letters. It is drawn for Betaflight;

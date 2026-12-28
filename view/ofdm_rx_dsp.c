@@ -56,6 +56,12 @@
 #define S2_GAP_MOST    4096u
 #define S2_TWICE_MOST  96u     /* 3 chunks, all there are buffers for; more than that in a row is a new count */
 #define S2_LOCK_WINDOW 256u
+/* Rows and pictures reach the panel only after a lock: without a VTX, noise makes headers that look like a picture's
+ * start, and its "pictures" were shown over the page that says Searching (a band at the top, then the whole panel, seen
+ * on R1 without a VTX, 2026-12-28). After a lock all is as before (snow at the edge of the range goes on), until there
+ * has been no lock for so many symbols, some 2 s: by then the last picture is held with SIGNAL LOST (hold.h). Not on the
+ * N3, whose snow (N3_SNOW, ofdm_dsp_set_lost) shows what there is for as long as it lasts. */
+#define S2_LOCK_FORGET 51200u
 
 #define BIN(k)         ((k) + 513)
 #define CARRIER(j)     ((j) - 513)
@@ -458,6 +464,9 @@ static int late_header(const ofdm_mode_t *m, uint64_t gap) {
 struct ofdm_frontend {
     ofdm_band_t        band;
     int                locked;
+    int                seen_lock;                       /* S2_LOCK_FORGET */
+    int                rows_live;                       /* this picture began with seen_lock: its rows go out */
+    uint32_t           unlocked_syms;
     int                bad;
     float              acq_cp, acq_hole, acq_pil;
 
@@ -733,7 +742,8 @@ static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
     bc_begin(&fe->bc);
     fe->n_cells = 0;
     fe->rows_emitted = 0;
-    if (fe->on_row) fe->on_row(fe->row_ctx, -1, NULL, 0, vm_mode(&fe->vtx_mode)); /* begins; the one before is over */
+    fe->rows_live = fe->seen_lock;                      /* S2_LOCK_FORGET */
+    if (fe->on_row && fe->rows_live) fe->on_row(fe->row_ctx, -1, NULL, 0, vm_mode(&fe->vtx_mode)); /* begins; the one before is over */
 }
 
 ofdm_frontend_t *ofdm_dsp_create(ofdm_band_t band) {
@@ -976,6 +986,8 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
     fe->s2_good[at] = (uint8_t)good;
     if (!fe->locked && fe->s2_good_n >= S2_LOCK_WINDOW / 2u) fe->locked = 1;
     else if (fe->locked && fe->s2_good_n < S2_LOCK_WINDOW / 4u) fe->locked = 0;
+    if (fe->locked) { fe->seen_lock = 1; fe->unlocked_syms = 0u; }
+    else if (!N3_SNOW && fe->seen_lock && (fe->unlocked_syms += 1u + gap) >= S2_LOCK_FORGET) fe->seen_lock = 0;
     fe->acq_cp   = fe->locked ? 0.95f : 0.0f;
     fe->acq_pil  = fe->locked ? 0.95f : 0.0f;
     fe->acq_hole = fe->locked ? 0.02f : 0.0f;
@@ -1098,7 +1110,7 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
             fe->skipped++;
         }
 
-        if (fe->on_row && !is_undecoded_mode(&fe->dl.osd)) {
+        if (fe->on_row && fe->rows_live && fe->seen_lock && !is_undecoded_mode(&fe->dl.osd)) {
             const size_t rc = ofdm_mode_row_cells(m);
             while (fe->rows_emitted < m->rows && fe->n_cells >= (size_t)(fe->rows_emitted + 1) * rc) {
                 fe->on_row(fe->row_ctx, fe->rows_emitted, fe->cells + (size_t)fe->rows_emitted * rc, rc, m);
@@ -1139,6 +1151,7 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
                 else if (drop) fe->lc.damaged++;
                 drop = empty;
             }
+            if (!fe->seen_lock) drop = 1;              /* S2_LOCK_FORGET */
             if (drop) {
                 fe->dropped++;
             } else {

@@ -47,7 +47,12 @@ typedef struct {
     int keep;                                   /* ofdm_dsp_set_fly_keep */
     int lost;                                   /* ofdm_dsp_set_lost before picture AT */
     int snow;                                   /* picture AT is all but noise */
+    int nolock;                                 /* no symbol GOOD: the radio never locks (no VTX), from symbol nolock_at on */
+    int nolock_at;
 } what_t;
+
+static int rows;                                /* rows that reached the panel (ofdm_dsp_set_row_cb) */
+static void on_row(void *ctx, int row, const uint8_t *c, size_t n, const ofdm_mode_t *m) { (void)ctx; (void)row; (void)c; (void)n; (void)m; rows++; }
 
 static int still;                               /* ofdm_dsp_lost at the end */
 static ofdm_dsp_lost_t lc;
@@ -60,6 +65,8 @@ static ofdm_dsp_count_t run(what_t w) {
     ofdm_frontend_t *fe = ofdm_dsp_create(OFDM_BAND_WIDE);
     ofdm_dsp_set_doubt(fe, w.doubt);
     ofdm_dsp_set_fly_keep(fe, w.keep);
+    ofdm_dsp_set_row_cb(fe, on_row, NULL);
+    rows = 0;
     doubted = marked = 0;
     uint32_t idx = 0;
     int ph = 0, at = 0, tail = -1;              /* at: cells sent of this picture; tail: of the one before, sent as symbol 2 */
@@ -94,7 +101,7 @@ static ofdm_dsp_count_t run(what_t w) {
             if (in && n < w.hidden) { idx--; continue; }
             int told = ph;
             if (in && n < w.ph_bad) told = (ph + 1) & 3;
-            const uint8_t flags = loud || (in && n < w.ph_bad) ? 0x12 : 0x13;
+            const uint8_t flags = loud || (in && n < w.ph_bad) || (w.nolock && (int)idx >= w.nolock_at) ? 0x12 : 0x13;
             for (int twice = 0; twice <= (in && n < w.twice); twice++)
                 ofdm_dsp_push(fe, idx, (uint8_t)told, flags, 8192, loud ? 60000 : (w.mid && p == AT && pic) ? 3277 : 300, 1.0f, dl, nib, on_frame, NULL);
         }
@@ -121,6 +128,7 @@ int main(void) {
     for (int old = 0; old < 2; old++) {         /* nothing wrong: nothing changes */
         c = run((what_t){ .old = old });
         CHECK(!others() && came[AT] && !wrong[AT]);
+        CHECK(rows > 80 * (LAST - 3));          /* rows go out as before */
         CHECK(!c.kept && !c.filled && !c.twice && !c.ph_odd && !c.lost_pics);
     }
     /* 24 symbols too loud: as it was, a mosaic from there on and at least 5 rows short (the flight's 48 grey lines) */
@@ -182,6 +190,18 @@ int main(void) {
     CHECK(!others() && came[AT] && !wrong[AT] && !still && !lc.damaged);     /* good ones: as without */
     run((what_t){ .nohdr = 1, .loud = 300, .lost = 1 });
     CHECK(!came[AT] && !still);                 /* without fly_keep: not at all */
+#endif
+    /* without a lock nothing reaches the panel: no VTX, and noise that looks like a picture's start (R1, 2026-12-28) */
+    run((what_t){ .nolock = 1 });
+    CHECK(!rows && !extra);
+    for (int p = 0; p < PICS; p++) CHECK(!came[p]);
+#if !N3_SNOW
+    /* a lock lost for longer than S2_LOCK_FORGET: from then on nothing either; before it as it was */
+    run((what_t){ .nolock = 1, .nolock_at = 6 * 426 });
+    CHECK(came[3] && came[5]);
+    int after = 0;
+    for (int p = 6 + (int)(S2_LOCK_FORGET / 426u) + 2; p < PICS; p++) after += came[p];
+    CHECK(!after);
 #endif
     printf(fails ? "%d FAILED\n" : "dsp_symbols: ok\n", fails);
     return fails != 0;
