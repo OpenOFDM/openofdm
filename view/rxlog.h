@@ -36,6 +36,7 @@ typedef struct {
     uint32_t   coh_lo, age, build_max, proc_max, clip;
     uint64_t   rms[4], share[4], coh, ages;
     uint32_t   no_follow;
+    uint32_t   st_lag, st_iter, st_ap, st_dsp, st_usb, st_post, st_ctl, st_cause, st_late, st_gather;   /* the firmware's stall words: maxima, late banks */
 
     /* the burst that runs */
     int        row, good;       /* bad ones in a row now, good ones since the last bad one */
@@ -117,6 +118,21 @@ static inline void rl_count(rl_t *t, const struct s2_rxlog *b) {
         t->proc_max = b->proc_us - t->hist[0].b.proc_us;
     t->clip |= b->clip_mask;
     t->no_follow += (b->flags & S2_RXLOG_FOLLOW_ASKED) && !(b->flags & S2_RXLOG_FOLLOW);
+    if (b->lag_max_us > t->st_lag) { t->st_lag = b->lag_max_us; t->st_cause = b->cause; }
+    if (b->iter_max_us > t->st_iter) t->st_iter = b->iter_max_us;
+    if (b->ap_max_us > t->st_ap) t->st_ap = b->ap_max_us;
+    if (b->dsp_max_us > t->st_dsp) t->st_dsp = b->dsp_max_us;
+    if (b->usb_max_us > t->st_usb) t->st_usb = b->usb_max_us;
+    if (b->post_max_us > t->st_post) t->st_post = b->post_max_us;
+    if (b->ctl_max_us > t->st_ctl) t->st_ctl = b->ctl_max_us;
+    t->st_late += b->late_n;
+    if (b->gather_max_us > t->st_gather) t->st_gather = b->gather_max_us;
+}
+
+/* S2_RXLOG_ST_*, as the stall words name them */
+static inline const char *rl_part(uint32_t i) {
+    static const char *const k[S2_RXLOG_ST_N] = { "wait", "ap", "dsp", "usb", "post" };
+    return i < S2_RXLOG_ST_N ? k[i] : "?";
 }
 
 /* A chunk as it came, before its symbols go to rl_symbol(). 1: it carries a block, 0: it does not (an image without),
@@ -215,7 +231,8 @@ static inline int rl_line(rl_t *t, char *out, size_t size) {
     snprintf(out, size,
              "open_ofdm (s2): rxlog n=%u gain=%+d..%+ddB steps=%u lna=%u rms=%.0f/%.0f/%.0f/%.0f share=%.0f/%.0f/%.0f/%.0f%% "
              "coh=%.0f/%u time=%u(%+d) cfo=%+d..%+dHz nco=%+dHz age=%.0f/%u cp=%.0f/%uus builds=%u ovr=%u clip=%x "
-             "follow=%d/%d nofollow=%.0f%% guard=%d track=%u restarts=%u skips=%u proc=%.0f/%uus ap=%.0fus dsp=%.0fus bursts=%u untold=%u longest=%u\n",
+             "follow=%d/%d nofollow=%.0f%% guard=%d track=%u restarts=%u skips=%u proc=%.0f/%uus ap=%.0fus dsp=%.0fus bursts=%u untold=%u longest=%u "
+             "stall=%u/%uus late=%u cause=%s ap=%u dsp=%u usb=%u post=%u ctl=%u gather=%uus\n",
              t->n, t->g_lo, t->g_hi, b->gain_steps - w->gain_steps, b->lna_steps - w->lna_steps,
              t->rms[0] / n, t->rms[1] / n, t->rms[2] / n, t->rms[3] / n,
              100.0 * t->share[0] / all, 100.0 * t->share[1] / all, 100.0 * t->share[2] / all, 100.0 * t->share[3] / all,
@@ -226,8 +243,11 @@ static inline int rl_line(rl_t *t, char *out, size_t size) {
              (unsigned)(uint16_t)(b->restarts - w->restarts), (unsigned)(uint16_t)(b->skips - w->skips),
              chunks ? (double)(b->proc_us - w->proc_us) / chunks : 0.0, t->proc_max,
              chunks ? (double)(b->ap_us - w->ap_us) / chunks : 0.0, chunks ? (double)(b->dsp_us - w->dsp_us) / chunks : 0.0,
-             t->bursts, t->untold, t->longest);
+             t->bursts, t->untold, t->longest,
+             t->st_lag, t->st_iter, t->st_late, t->st_lag ? rl_part(t->st_cause) : "-",
+             t->st_ap, t->st_dsp, t->st_usb, t->st_post, t->st_ctl, t->st_gather);
     t->was = *b;
+    t->st_lag = t->st_iter = t->st_ap = t->st_dsp = t->st_usb = t->st_post = t->st_ctl = t->st_cause = t->st_late = t->st_gather = 0;
     t->n = t->bursts = t->untold = t->longest = t->no_follow = 0;
     t->age = t->build_max = t->proc_max = t->clip = 0;
     t->coh = t->ages = 0;
