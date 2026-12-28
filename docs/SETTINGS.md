@@ -164,7 +164,7 @@ are used. For another font copy your own to the folder `OpenOFDM/fonts` on the S
   controller's font is never taken, as its symbols are others.
 - **Walksnail and msp-osd (wtfos) fonts** are PNGs. `python3 tools/osd_png2bmp.py FONT.png --fc INAV` makes a BMP of one
   ([tools](../tools/README.md#osd_png2bmppy-a-walksnail-or-msp-osd-font-for-openofdm)).
-- A font from the SD card may have coloured symbols: they are drawn in their colours, and its white letters stay white. Grey fonts and the built-in fonts are drawn as before: the letters take a little of the colour behind them. A 32-bit BMP (the fourth byte: how solid a dot is) gives smooth edges and soft shadows; HDZero's goggles read only the 24-bit kind.
+- A font from the SD card may have coloured symbols: they are drawn in their colours, and its white letters stay white. Grey fonts and the built-in fonts are drawn as before: the letters take a little of the colour behind them. A 32-bit BMP (the fourth byte: how solid a dot is) or an 8-bit one (plain or run-length) whose table of colours says so too gives smooth edges and soft shadows; HDZero's goggles read only the 24-bit kind.
 - The file is read once a channel is open and the first OSD has come, beside the picture, and kept in memory: the card
   can go then. Without a card, without a file or with one that is not right, the built-in Betaflight font is used; the
   log says why (`open_ofdm: OSD font …`). A missing one is looked for again every 2 seconds.

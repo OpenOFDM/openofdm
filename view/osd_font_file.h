@@ -8,6 +8,9 @@
  * Also read: the same sheet with 32 bits a dot, the fourth byte how solid the dot is (0 clear, 255 solid), for smooth edges
  * and soft shadows. HDZero's goggles do not take that one.
  *
+ * And with 8 bits a dot and a table of up to 256 colours, a quarter of that size, or less run-length coded (RLE8). The fourth byte of a colour is how solid it
+ * is; a table where that is 0 everywhere (as image programs write it) is a font with RGB 127,127,127 clear.
+ *
  * The file is checked before anything of it is used, and refused as a whole. Pure C: the caller reads the file.
  */
 #ifndef OFDM_OSD_FONT_FILE_H
@@ -27,15 +30,45 @@ static inline uint32_t osd_le(const uint8_t *b, int n) {
     return v;
 }
 
+/* BMP's run-length coding of 8 bits a dot (RLE8), p[0..n), into out: h lines of stride bytes, the lowest first, all 0
+ * before; a line holds w dots. 0, or -1: cut short, without its end, or dots outside the picture */
+static inline int osd_rle8(const uint8_t *p, size_t n, uint8_t *out, size_t stride, uint32_t w, uint32_t h) {
+    const uint8_t *const end = p + n;
+    uint32_t x = 0, y = 0;                                  /* never past w and h */
+    while (end - p >= 2) {
+        const uint32_t k = p[0], v = p[1];
+        p += 2;
+        if (k) {                                            /* k dots of v */
+            if (y >= h || k > w - x) return -1;
+            memset(out + y * stride + x, (int)v, k);
+            x += k;
+        } else if (v == 0) {                                /* the next line */
+            if (y >= h) return -1;
+            x = 0; y++;
+        } else if (v == 1) {                                /* the end */
+            return 0;
+        } else if (v == 2) {                                /* a jump right and up */
+            if (end - p < 2 || p[0] > w - x || p[1] > h - y) return -1;
+            x += p[0]; y += p[1]; p += 2;
+        } else {                                            /* v dots as they are, then to an even count */
+            if (y >= h || v > w - x || (size_t)(end - p) < v + (v & 1u)) return -1;
+            memcpy(out + y * stride + x, p, v);
+            x += v; p += v + (v & 1u);
+        }
+    }
+    return -1;
+}
+
 /* The file b[0..n) as a source. 0, or -1 with why in words */
 static inline int osd_bmp_parse(const uint8_t *b, size_t n, osd_src_t *s, const char **why) {
     static const char *const no_memory = "no memory";
     memset(s, 0, sizeof *s);
     *why = "not a BMP";
     if (n < 54 || n > OSD_FILE_MAX || b[0] != 'B' || b[1] != 'M' || osd_le(b + 14, 4) < 40) return -1;
-    *why = "not a BMP of 24 or 32 bits a dot without compression";
-    const uint32_t bits = osd_le(b + 28, 2);
-    if (osd_le(b + 26, 2) != 1 || (bits != 24 && bits != 32) || osd_le(b + 30, 4) != 0) return -1;
+    *why = "not a BMP of 8, 24 or 32 bits a dot without compression (8 may be run-length)";
+    const uint32_t bits = osd_le(b + 28, 2), how = osd_le(b + 30, 4);
+    const int rle = bits == 8 && how == 1;
+    if (osd_le(b + 26, 2) != 1 || (bits != 8 && bits != 24 && bits != 32) || (how && !rle)) return -1;
     const size_t dot = bits / 8u;
     const uint32_t w = osd_le(b + 18, 4), h = osd_le(b + 22, 4), from = osd_le(b + 10, 4);  /* (top-down files: h is huge) */
     int rim = -1;
@@ -47,10 +80,27 @@ static inline int osd_bmp_parse(const uint8_t *b, size_t n, osd_src_t *s, const 
     if (rim < 0) return -1;
     const size_t stride = (w * dot + 3u) & ~3u;
     *why = "cut short";
-    if (from < 54 || from > n || n - from < stride * h) return -1;
+    if (from < 54 || from > n || (!rle && n - from < stride * h)) return -1;
+    uint8_t table[256 * 4] = { 0 };         /* 8 bits a dot: blue, green, red, how solid; a number past its end is all 0 */
+    int table_solid = 0;                    /* it says how solid its colours are */
+    if (dot == 1) {
+        const uint32_t head = osd_le(b + 14, 4), said = osd_le(b + 46, 4), colours = said ? said : 256u;
+        *why = "its table of colours is cut short";
+        if (colours > 256 || head > from - 14u || from - 14u - head < colours * 4u) return -1;
+        memcpy(table, b + 14 + head, colours * 4u);
+        for (int i = 0; i < 256; i++) table_solid |= table[4 * i + 3];
+    }
+    uint8_t *plain = NULL;                  /* run-length: the dots unpacked */
+    if (rle) {
+        plain = (uint8_t *)calloc(h, stride);
+        if (!plain) { *why = no_memory; return -1; }
+        *why = "cut short or not run-length as BMP has it";
+        if (osd_rle8(b + from, n - from, plain, stride, w, h)) { free(plain); return -1; }
+    }
+    const uint8_t *const dots = plain ? plain : b + from;
     const size_t one = (size_t)(s->gw * s->gh);
     uint8_t *lum = (uint8_t *)malloc(OSD_CHARS * one), *ink = (uint8_t *)malloc(OSD_CHARS * one);
-    if (!lum || !ink) { free(lum); free(ink); *why = no_memory; return -1; }
+    if (!lum || !ink) { free(lum); free(ink); free(plain); *why = no_memory; return -1; }
     s->lum = lum; s->ink = ink;
     s->rgb = (uint8_t *)malloc(OSD_CHARS * one * 3u);                                  /* without it: grey */
     int coloured = 0;
@@ -61,19 +111,20 @@ static inline int osd_bmp_parse(const uint8_t *b, size_t n, osd_src_t *s, const 
         uint8_t strong[36 * 54];                /* three quarters of each dot's strongest colour */
         int any = 0, tinted = 0;
         for (int y = 0; y < s->gh; y++) {
-            const uint8_t *p = b + from + (h - 1u - y0 - (size_t)y) * stride + dot * x0;    /* the lowest line comes first */
+            const uint8_t *p = dots + (h - 1u - y0 - (size_t)y) * stride + dot * x0;    /* the lowest line comes first */
             for (int x = 0; x < s->gw; x++, p += dot, l++, k++) {
-                const int solid = dot == 4 ? p[3]
-                                  : abs(p[0] - 127) <= OSD_FILE_CLEAR && abs(p[1] - 127) <= OSD_FILE_CLEAR && abs(p[2] - 127) <= OSD_FILE_CLEAR ? 0 : 255;
+                const uint8_t *q = dot == 1 ? table + 4 * *p : p;                       /* blue, green, red, how solid */
+                const int solid = dot == 4 || table_solid ? q[3]
+                                  : abs(q[0] - 127) <= OSD_FILE_CLEAR && abs(q[1] - 127) <= OSD_FILE_CLEAR && abs(q[2] - 127) <= OSD_FILE_CLEAR ? 0 : 255;
                 const int clear = !solid;
-                const int grey = (29 * p[0] + 150 * p[1] + 77 * p[2] + 128) >> 8;
-                const int hi = p[0] > p[1] ? p[0] > p[2] ? p[0] : p[2] : p[1] > p[2] ? p[1] : p[2];
-                const int lo = p[0] < p[1] ? p[0] < p[2] ? p[0] : p[2] : p[1] < p[2] ? p[1] : p[2];
+                const int grey = (29 * q[0] + 150 * q[1] + 77 * q[2] + 128) >> 8;
+                const int hi = q[0] > q[1] ? q[0] > q[2] ? q[0] : q[2] : q[1] > q[2] ? q[1] : q[2];
+                const int lo = q[0] < q[1] ? q[0] < q[2] ? q[0] : q[2] : q[1] < q[2] ? q[1] : q[2];
                 tinted += solid >= 128 && hi - lo >= OSD_FILE_TINT;
                 strong[y * s->gw + x] = (uint8_t)(3 * hi / 4 * solid / 255);
                 *l = (uint8_t)((grey * solid + 127) / 255);                             /* white in it, times how solid */
                 *k = (uint8_t)solid;
-                if (c) { *c++ = p[2]; *c++ = p[1]; *c++ = p[0]; }                      /* a BMP has blue first */
+                if (c) { *c++ = q[2]; *c++ = q[1]; *c++ = q[0]; }                      /* a BMP has blue first */
                 any |= !clear;
             }
         }
@@ -84,6 +135,7 @@ static inline int osd_bmp_parse(const uint8_t *b, size_t n, osd_src_t *s, const 
                 if (strong[i] > lum[(size_t)s->n * one + i]) lum[(size_t)s->n * one + i] = strong[i];
         s->at[v] = any ? (int16_t)s->n++ : (int16_t)-1;
     }
+    free(plain);
     /* a background that is not the clear one would put a box round every character; a sheet of nothing shows nothing */
     *why = s->at[' '] >= 0 ? "the background is not RGB 127,127,127 (the space is not empty)" : s->at['0'] < 0 ? "there is no character 0" : NULL;
     if (*why) { osd_src_free(s); return -1; }

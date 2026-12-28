@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Draws the colour OSD font, assets/osd.bmp: HDZero's layout (16 x 32 characters of 36x54, Betaflight's positions), 32 bits
-a dot with the fourth byte how solid it is. Icons are drawn here; the letters are Atkinson Hyperlegible Regular (OFL,
+"""Draws the colour OSD font, assets/osd.bmp: HDZero's layout (16 x 32 characters of 36x54, Betaflight's positions), 8 bits a
+dot with a table of 256 colours, each with how solid it is, run-length coded (RLE8). Icons are drawn here; the letters are Atkinson Hyperlegible Regular (OFL,
 licenses/OFL-1.1-AtkinsonHyperlegible.txt), given as the only argument:
     python3 tools/make_osd_colour_font.py <tinkerglass>/device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf
-Needs Pillow."""
+Needs Pillow and NumPy."""
 import os
 import sys
 import math
+import struct
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops
 W,H,S=36,54,8
 
@@ -168,8 +170,8 @@ cells[0x71]=paint([(mk(Ln([(8,44),(27,36),(10,26),(24,19)],3.4)),SKY),(mk(D(8,44
 cells[0x10]=paint([(mk(R(4,7,32,47,4.5)),ORG),(mk(R(8,12,28,28,2)),(40,48,64)),(mk(D(13,37,4)),SILV),(mk(D(23,37,4)),RED)],1.4)
 prop=[]
 for a in (-90,30,150):
-    r=math.radians(a); prop.append((mk(Ln([(18,27),(18+11.5*math.cos(r),27+11.5*math.sin(r))],7.4)),ORG))
-cells[0x12]=paint(prop+[(mk(D(18,27,6)),SILV),(mk(D(18,27,2.2)),(40,48,64))],1.4)
+    r=math.radians(a); prop.append((mk(Ln([(18,30),(18+14*math.cos(r),30+14*math.sin(r))],8.2)),ORG))
+cells[0x12]=paint(prop+[(mk(D(18,30,6.6)),SILV),(mk(D(18,30,2.4)),(40,48,64))],1.4)
 for i in range(16):
     a=math.radians(i*22.5); dx,dy=math.sin(a),math.cos(a); px,py=-dy,dx
     P_=lambda f,s:(18+dx*f+px*s,27+dy*f+py*s)
@@ -230,9 +232,47 @@ for c,drawn in white.items():
     m=drawn.resize((W,H),Image.LANCZOS).point(lambda v:255 if v>215 or 150<=v else 0)
     big=m.resize(T,Image.BICUBIC).filter(ImageFilter.GaussianBlur(.45*S)).point(lambda v:255 if v>=128 else 0)
     cells[c]=paint([(big,FACE)],1.0)
-# ---- the sheet: 32 bits a dot
-import struct
+# ---- the sheet: 8 bits a dot
+def palette(bgra):
+    """256 colours for the whole sheet (k-means, on each colour as it is seen: times how solid it is). Colour 0 is clear.
+    Returns the table and the number of each dot's colour"""
+    p=bgra.astype(np.float32); seen=np.concatenate([p[:,:3]*p[:,3:]/255,p[:,3:]],1)
+    u,inv,n=np.unique(np.round(seen).astype(np.int16),axis=0,return_inverse=True,return_counts=True)
+    u=u.astype(np.float32); w=np.sqrt(n)
+    c=u[np.random.default_rng(1).choice(len(u),256,replace=False,p=w/w.sum())]
+    def nearest(): return ((u**2).sum(1)[:,None]-2*u@c.T+(c**2).sum(1)[None]).argmin(1)
+    for _ in range(60):
+        c[0]=0; near=nearest(); total=np.bincount(near,w,256)
+        for k in range(4): c[:,k]=np.where(total>0,np.bincount(near,w*u[:,k],256)/np.maximum(total,1e-9),c[:,k])
+    c[0]=0; c=np.round(c); near=nearest(); solid=c[:,3:]
+    table=np.concatenate([np.where(solid>0,c[:,:3]*255/np.maximum(solid,1),0).clip(0,255),solid],1)
+    return np.round(table).astype(np.uint8),near[inv.ravel()].astype(np.uint8)
 full=Image.new('RGBA',(16*W,32*H),(0,0,0,0))
 for c,g in cells.items(): full.paste(g,((c%16)*W,(c//16)*H))
 raw=full.transpose(Image.FLIP_TOP_BOTTOM).tobytes('raw','BGRA')
-open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','assets','osd.bmp'),'wb').write(b'BM'+struct.pack('<IHHI',54+len(raw),0,0,54)+struct.pack('<IiiHHIIiiII',40,576,1728,1,32,0,len(raw),2835,2835,0,0)+raw)
+table,dots=palette(np.frombuffer(raw,np.uint8).reshape(-1,4))
+def rle8(rows):
+    """BMP's run-length coding: (count, colour) for a run, (0, count, colours) for dots as they are"""
+    out=bytearray()
+    for row in rows:
+        lit=[]
+        def flush():
+            while lit:
+                m=lit[:255]; del lit[:255]
+                if len(m)<3:                                   # 0, 1 and 2 after a 0 mean other things
+                    for v in m: out.extend((1,v))
+                else: out.extend([0,len(m)]+m+[0]*(len(m)&1))
+        x=0
+        while x<len(row):
+            r=1
+            while x+r<len(row) and r<255 and row[x+r]==row[x]: r+=1
+            if r>=3: flush(); out.extend((r,row[x]))
+            else: lit+=row[x:x+r]
+            x+=r
+        flush(); out.extend((0,0))                             # end of the line
+    out.extend((0,1))                                          # end of the picture
+    return bytes(out)
+data=rle8(dots.reshape(32*H,16*W).tolist())
+start=54+table.size
+head=struct.pack('<IHHI',start+len(data),0,0,start)+struct.pack('<IiiHHIIiiII',40,16*W,32*H,1,8,1,len(data),2835,2835,256,0)
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','assets','osd.bmp'),'wb').write(b'BM'+head+table.tobytes()+data)

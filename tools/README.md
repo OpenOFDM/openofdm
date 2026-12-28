@@ -115,7 +115,7 @@ Fonts with a filled background ("no transparency") are converted, but the goggle
 ## `make_osd_colour_font.py`: the colour OSD font
 
 ```sh
-python3 tools/make_osd_colour_font.py <tinkerglass>/device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf   # writes assets/osd.bmp
+python3 tools/make_osd_colour_font.py <tinkerglass>/device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf   # writes assets/osd.bmp (needs Pillow and NumPy)
 ```
 
 Needs Pillow. The icons are drawn in the script.

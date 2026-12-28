@@ -118,6 +118,74 @@ int main(void) {
         CHECK(src.ink[at] == 128 && src.lum[at] > 110 && src.lum[at] < 130 && src.colour[src.at[0x90]]);
         osd_src_free(&src); free(g4);
     }
+    {                                                           /* 8 bits a dot, a table of colours */
+        const int w = 16 * 24, h = 32 * 36;
+        const size_t from = 54 + 4u * 4u, m = from + (size_t)w * (size_t)h;
+        uint8_t *g8 = calloc(1, m);
+        memcpy(g8, f, 54);
+        g8[10] = (uint8_t)from; g8[28] = 8; g8[46] = 4;
+        const uint8_t table[4][4] = { {127, 127, 127, 0}, {255, 255, 255, 0}, {40, 45, 225, 0}, {168, 168, 168, 0} };
+        memcpy(g8 + 54, table, sizeof table);
+        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
+            const uint8_t *p = f + 54 + 3 * i;
+            g8[from + i] = p[0] == 127 && p[1] == 127 && p[2] == 127 ? 0 : p[0] == 40 ? 2 : p[0] == 168 ? 3 : 1;
+        }
+        CHECK(!osd_bmp_parse(g8, m, &src, &why));               /* the table says nothing of how solid: 127 is clear */
+        const size_t at = (size_t)src.at[0x90] * 24 * 36 + 18 * 24 + 12;
+        CHECK(src.gw == 24 && src.at[' '] < 0 && src.ink[at] == 255 && src.rgb[3 * at] == 225 && src.colour[src.at[0x90]]);
+        osd_src_free(&src);
+        g8[54 + 4 * 1 + 3] = 255; g8[54 + 4 * 2 + 3] = 128; g8[54 + 4 * 3 + 3] = 255;   /* it does: taken as said */
+        CHECK(!osd_bmp_parse(g8, m, &src, &why));
+        CHECK(src.ink[at] == 128 && src.rgb[3 * at] == 225);
+        osd_src_free(&src);
+        {                                                       /* the same, run-length coded */
+            uint8_t *r = calloc(1, 2 * m);
+            memcpy(r, g8, from);
+            r[30] = 1;
+            size_t o8 = from;
+            for (int y = 0; y < h; y++) {
+                const uint8_t *row = g8 + from + (size_t)y * (size_t)w;
+                for (int i = 0; i < w;) {
+                    if (i == 0) { r[o8++] = 0; r[o8++] = 4; memcpy(r + o8, row, 4); o8 += 4; i = 4; continue; }  /* as they are */
+                    int run = 1;
+                    while (i + run < w && run < 255 && row[i + run] == row[i]) run++;
+                    r[o8++] = (uint8_t)run; r[o8++] = row[i];
+                    i += run;
+                }
+                r[o8++] = 0; r[o8++] = 0;
+            }
+            r[o8++] = 0; r[o8++] = 1;
+            osd_src_t plain_src;
+            CHECK(!osd_bmp_parse(g8, m, &plain_src, &why));
+            CHECK(!osd_bmp_parse(r, o8, &src, &why));
+            const size_t all = (size_t)src.n * 24 * 36;
+            CHECK(src.n == plain_src.n && !memcmp(src.lum, plain_src.lum, all) && !memcmp(src.ink, plain_src.ink, all) &&
+                  !memcmp(src.rgb, plain_src.rgb, 3 * all) && !memcmp(src.at, plain_src.at, sizeof src.at));
+            osd_src_free(&src); osd_src_free(&plain_src);
+            for (size_t cut = from; cut < o8; cut += 37) {      /* cut short anywhere: refused */
+                uint8_t *t = malloc(cut);
+                memcpy(t, r, cut);
+                CHECK(osd_bmp_parse(t, cut, &src, &why) < 0 && !src.lum);
+                free(t);
+            }
+            uint8_t *t = malloc(o8);                            /* any bytes: nothing outside the file or the picture */
+            srand(1);
+            for (int i = 0; i < 4000; i++) {
+                memcpy(t, r, o8);
+                for (int j = 0; j < 8; j++) t[from + (size_t)rand() % (i & 1 ? 64 : o8 - from)] = (uint8_t)rand();
+                if (!osd_bmp_parse(t, o8, &src, &why)) osd_src_free(&src);
+            }
+            r[30] = 2;                                          /* another coding */
+            CHECK(osd_bmp_parse(r, o8, &src, &why) < 0);
+            free(t); free(r);
+        }
+        CHECK(osd_bmp_parse(g8, m - 1, &src, &why) < 0 && !src.lum);
+        g8[46] = 0;                                             /* 256 colours said, room for 4 */
+        CHECK(osd_bmp_parse(g8, m, &src, &why) < 0 && !src.lum);
+        g8[46] = 4; g8[15] = 255;                               /* a header longer than the file */
+        CHECK(osd_bmp_parse(g8, m, &src, &why) < 0 && !src.lum);
+        free(g8);
+    }
     free(f);
     printf("osd_colour: %s\n", fails ? "FAILED" : "ok");
     return !!fails;
