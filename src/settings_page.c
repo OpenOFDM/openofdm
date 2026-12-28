@@ -67,7 +67,11 @@ static const srow_t RECORD[] = {
       " AVI: plays on a computer as it is, up to 450 MB a minute."
 #endif
       , 0, 0 },
-    { "rec_start", "Start", "With the Record button or a switch on your radio (Betaflight AUX value in the OSD), or by itself at the first picture.", 0, 0 },
+    { "rec_start", "Start", "With the Record button or a switch on your radio (Betaflight AUX value in the OSD), or by itself at the first picture."
+#if !TG_CAPS_REC_KEY                          /* the N3's OK records already */
+      " Switch or button: the joystick held in for 2 seconds starts or stops it too, and a short press opens the picture bar, not DJI's menu."
+#endif
+      , 0, 0 },
     { NULL,        "Watch recordings", "Watch lossless recordings, export a video, delete.", REC, GO_RECORDINGS },
     { "rec_all",   "DJI: all 60 pictures", "With Panel at camera rate, DJI's recordings get all 60 pictures a second. Not tested.", ADV | MATCH, 0 },
     { "rec_times", "DJI: true speed", "Corrects the times in finished files, so that they play at true speed. Hardly tested.", ADV, 0 },

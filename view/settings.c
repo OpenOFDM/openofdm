@@ -123,6 +123,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->rec_switch = 1;
     s->recording = OFDM_REC_LOSSLESS;
     s->rec_start = OFDM_REC_START_SWITCH;
+    s->rec_hold_ok = 1;
     s->cells = 0;
     s->rx = 0;          /* Flown (as mod.json: a setting never changed is not in the file) */
     s->dc_frame = 1;
@@ -304,6 +305,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
         s->avi = c.cfg && ofdm_conf_value(c.cfg, "recording", r, sizeof r) && !strcmp(r, OFDM_REC_AVI_NAME);
     }
     s->rec_start = ofdm_rec_start(c.cfg);
+    s->rec_hold_ok = s->rec_start == OFDM_REC_START_SWITCH;         /* the G3 only: view.c */
     s->cells = ofdm_rec_cells(s->recording);
 #undef FLAG
 #undef PICK

@@ -10,6 +10,7 @@ typedef struct { uint32_t pushed, shown, dropped, errors, flips, flip_sum, flip_
 
 /* Centred on the panel; also makes the UI see-through. While the screen is taken it waits as long as wait() is not 0 */
 extern int screen_claims_ok;            /* set before screen_open: the OK key is ours too (the IQ recorder) */
+extern int screen_ok_held;              /* the lease now held claims OK (any thread) */
 int  screen_open(int w, int h, int (*wait)(void));
 int  screen_resize(int w, int h);
 screen_buf_t *screen_get(void);         /* a buffer to draw into, NULL while the display has all */

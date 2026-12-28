@@ -134,7 +134,7 @@
       "default": "Switch or button",
       "options": ["Switch or button", "Automatic"],
       "live": true,
-      "help": "Switch: &0..&9 in the OSD (Betaflight AUX). Automatic: once, at the first picture.",
+      "help": "Switch: OSD &0..&9 (Betaflight AUX). Button: Record, or OK held 2 s. Automatic: at the first picture.",
       "when": { "ui_mode": "Full list" }
     },
     "at_start": {

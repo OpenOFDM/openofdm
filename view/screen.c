@@ -167,6 +167,7 @@ static int load(void) {
 static char g_lease_path[256], g_ack_path[256];
 
 int screen_claims_ok;
+int screen_ok_held;              /* the lease that holds the screen now claims OK: DJI's UI does not see it */
 static int lease_take(void) {
     const char *root = getenv("TG_RUN_ROOT");
     if (!root || !*root) root = TG_PATH_RUN;
@@ -193,7 +194,12 @@ static int lease_take(void) {
         line[n] = ' '; line[sizeof line - 1] = '\n';
         if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { close(fd); return -1; }
         for (int i = 0; i < 50; i++) {
-            if (access(g_ack_path, F_OK) == 0) { S.lease = fd; quickkey_start(); return 0; }
+            if (access(g_ack_path, F_OK) == 0) {
+                S.lease = fd;
+                __atomic_store_n(&screen_ok_held, TG_CAPS_REC_KEY || screen_claims_ok, __ATOMIC_RELAXED);
+                quickkey_start();
+                return 0;
+            }
             usleep(20000);
         }
         unlink(g_lease_path); close(fd);
@@ -204,6 +210,7 @@ static int lease_take(void) {
 
 static void lease_give(void) {
     if (S.lease < 0) return;
+    __atomic_store_n(&screen_ok_held, 0, __ATOMIC_RELAXED);
     quickkey_stop();
     unlink(g_lease_path);
     close(S.lease);

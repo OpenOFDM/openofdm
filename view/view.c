@@ -152,6 +152,18 @@ static int buttons_taken(void) {
 
 static int g_rec_key = -1;                                /* N3: the OK key's record toggle (key thread; -1 not pressed yet), in the status file's record= */
 static int g_rec_dirty;                                   /* the key changed it: the status file now */
+static int g_rec_hold;                                    /* G3, Switch or button (Start recording): OK held REC_HOLD_US starts or stops it */
+#define REC_HOLD_US 2000000u
+static const char *run_path(char *out, size_t n, const char *name);
+/* The recorder is the UI's (src/record.c): it takes the file away and does what its Record button would */
+static void rec_hold_fire(void) {
+    char press[300], rec[300];
+    const int was = word_read(run_path(rec, sizeof rec, RECORDER_FILE));
+    const int on = was == REC_RUNS || was == REC_WAITS || was == REC_CELLS;
+    if (word_write(run_path(press, sizeof press, REC_PRESS_FILE), 1) != 0) return;
+    hud_toast(on ? "RECORDING STOPS" : "RECORDING STARTS");
+    fprintf(stderr, "open_ofdm: OK held: record %s\n", on ? "stop" : "start");
+}
 
 /* A bar over the running picture (channels --picture, ../picture.c): a popup of core.display, started through the menu's
  * launch request as the Analog mod starts its quick bar. The joystick pushed right opens it. While the bar is up it holds
@@ -197,6 +209,8 @@ static void *key_thread(void *arg) {
     int fd_u = (strcmp(dev_b, dev_u) == 0) ? fd_b : open(dev_u, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     struct pollfd pfds[2];
     sync_key_t right = { 0 };
+    uint64_t ok_down = 0;           /* OK pressed at (us), with Switch or button (Start recording); 0: not held */
+    int ok_fired = 0;               /* the hold has done its part: the release opens no bar */
     int nfds = 0;
     if (fd_b >= 0) { pfds[nfds].fd = fd_b; pfds[nfds].events = POLLIN; nfds++; }
     if (fd_u >= 0 && fd_u != fd_b) { pfds[nfds].fd = fd_u; pfds[nfds].events = POLLIN; nfds++; }
@@ -207,6 +221,10 @@ static void *key_thread(void *arg) {
                 __atomic_load_n(&g_cam_view, __ATOMIC_RELAXED)) right.down = 0;
             else sync_right(&right, -1);
         }
+        if (ok_down && !ok_fired && now_us() - ok_down >= REC_HOLD_US) {
+            ok_fired = 1;
+            if (__atomic_load_n(&g_rec_hold, __ATOMIC_RELAXED) && !buttons_taken()) rec_hold_fire();
+        }
         if (g_over[0] && pic_in_front() && !buttons_taken()) { bar_open(g_over); g_over[0] = 0; }
         if (poll(pfds, (nfds_t)nfds, 150) <= 0) continue;
         for (int k = 0; k < nfds; k++) {
@@ -216,6 +234,19 @@ static void *key_thread(void *arg) {
             for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
                 if (ev[i].type != EV_KEY || ev[i].value == 2) continue;
                 if (ev[i].code != TG_KEY_RIGHT_CODE && ev[i].value == 1) right.down = 0;
+#if !TG_CAPS_REC_KEY /* the G3 leaves OK to DJI's menu, unless Switch or button (Start recording) has the lease claim it (screen.c) */
+                if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE && __atomic_load_n(&screen_ok_held, __ATOMIC_RELAXED)) {
+                    if (ev[i].value == 1) {
+                        const int free_keys = !buttons_taken() && !__atomic_load_n(&g_cam_view, __ATOMIC_RELAXED);
+                        ok_down = free_keys ? now_us() : 0;
+                        ok_fired = 0;
+                    } else {
+                        if (ok_down && !ok_fired && !buttons_taken()) bar_open("--picture");    /* short: DJI's menu is not reachable now */
+                        ok_down = 0;
+                    }
+                    continue;
+                }
+#endif
                 if (ev[i].value != 1 && !(right.down && ev[i].code == TG_KEY_RIGHT_CODE)) continue;
                 if (buttons_taken()) { right.down = 0; continue; }
                 if (__atomic_load_n(&g_cam_view, __ATOMIC_RELAXED)) {
@@ -822,6 +853,11 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_match, set->match, __ATOMIC_RELAXED);
     const int sync = set->match && set->early;
     __atomic_store_n(&g_manual_sync, sync && set->manual_sync, __ATOMIC_RELAXED);
+#if !TG_CAPS_REC_KEY
+    /* live: the claim of OK follows at the next lease (a popup gives it back and takes it again, screen.c) */
+    __atomic_store_n(&g_rec_hold, set->rec_hold_ok, __ATOMIC_RELAXED);
+    __atomic_store_n(&screen_claims_ok, g_iq_mode || set->rec_hold_ok, __ATOMIC_RELAXED);
+#endif
     __atomic_store_n(&g_sync_offset, sync && set->sync_offset, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rows, set->panel_rows, __ATOMIC_RELAXED);
     __atomic_store_n(&g_match_first, set->match_first, __ATOMIC_RELAXED);
@@ -3228,6 +3264,11 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     const int iq_dev = set.iq_rec && !g_iq_mode;               /* dev.conf's switch: the same page, but it records at once */
     if (g_iq_mode) set.iq_rec = 1;
     if (set.iq_rec) g_iq_mode = screen_claims_ok = 1;
+#if !TG_CAPS_REC_KEY
+    __atomic_store_n(&g_rec_hold, set.rec_hold_ok, __ATOMIC_RELAXED);
+    if (set.rec_hold_ok) screen_claims_ok = 1;
+    { char press[300]; unlink(run_path(press, sizeof press, REC_PRESS_FILE)); }  /* left by a viewer that was killed */
+#endif
     char iq_key[300];
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));      /* left by a recorder that was killed */
     panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */

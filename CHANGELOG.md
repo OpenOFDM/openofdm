@@ -10,6 +10,10 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   with another flight controller only its letters, numbers and punctuation are used.
 - **A font from the SD card may have colours** and is drawn in them; a BMP of 32 bits a dot, or of 8 with a table of colours (plain or run-length), gives smooth edges. Grey fonts
   and the built-in ones look as before.
+- **Goggles 3: hold OK to record** (not tried on the goggles yet). With *Start recording* at *Switch or button* (the
+  default), the joystick held in for 2 seconds starts or stops a recording, as the Record button would, whoever began
+  it. **This changes the default:** the viewer now claims OK in the picture, so a short press opens the picture bar,
+  not DJI's menu. *Automatic* leaves OK to DJI as before.
 
 - **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
   It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:

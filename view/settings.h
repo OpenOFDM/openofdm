@@ -62,6 +62,7 @@ typedef struct {
     int recording;  /* OFDM_REC_* (rec_mode.h): what the Record button and the switch start */
     int avi;        /* Recording is "AVI" (the N3): recording is then OFDM_REC_LOSSLESS */
     int rec_start;  /* OFDM_REC_START_*: also once by itself as soon as the picture is there */
+    int rec_hold_ok; /* G3: with Switch or button, OK held 2 s starts or stops the recording; the viewer then claims OK from DJI's UI */
     int cells;      /* 0 = off, else a recording is also, or only, made as it was received (cells_rec.h); of recording */
     int c2d;        /* strips that the goggles' 2D unit stretches the picture in (c2d.h), 0 = the processor does it */
     int hide;       /* 1 = badly received blocks are drawn softer, from this picture alone */
