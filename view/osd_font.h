@@ -29,6 +29,8 @@ typedef struct {
     int n;                              /* characters with anything to see */
     int16_t at[OSD_CHARS];              /* which of the n, -1: nothing to see */
     uint8_t *lum, *ink;                 /* n * gw * gh each: white in it (0..255, times ink), and how much it covers */
+    uint8_t *rgb;                       /* n * gw * gh * 3, or NULL: a font without colour */
+    uint8_t colour[OSD_CHARS];          /* by number of the n: it has colour of its own */
 } osd_src_t;
 
 typedef struct {
@@ -37,10 +39,13 @@ typedef struct {
     int16_t at[OSD_CHARS];
     uint8_t from[OSD_CHARS], to[OSD_CHARS];     /* by number of the n: the lines from..to-1 have something in them */
     uint8_t *px;                        /* n * (cw * ch of "stays", then cw * ch of "added") */
+    uint16_t *uv;                       /* for the coloured characters, cw * ch each: Cb | Cr << 8 of the 2 x 2 dots from
+                                           here on, 0: the picture keeps its colour. NULL: none is coloured */
+    int16_t uv_at[OSD_CHARS];           /* by number of the n, -1: not coloured */
 } osd_sheet_t;
 
-static inline void osd_src_free(osd_src_t *s) { free(s->lum); free(s->ink); memset(s, 0, sizeof *s); }
-static inline void osd_sheet_free(osd_sheet_t *s) { free(s->px); memset(s, 0, sizeof *s); }
+static inline void osd_src_free(osd_src_t *s) { free(s->lum); free(s->ink); free(s->rgb); memset(s, 0, sizeof *s); }
+static inline void osd_sheet_free(osd_sheet_t *s) { free(s->px); free(s->uv); memset(s, 0, sizeof *s); }
 
 static inline int osd_font_dot(int f, int c, int x, int y) {       /* 0 black, 2 white, 1 and 3 clear */
     return OSD_FONT_BF[f][c][(y * 12 + x) >> 2] >> (6 - 2 * (x & 3)) & 3;
@@ -113,6 +118,52 @@ static inline void osd_glyph_make(const osd_src_t *s, int i, int cw, int ch, int
     }
 }
 
+/* The colour of one character in cw x ch dots, its saturation as bright as the letters are (luma); BT.601 limited, as
+ * ofdm_hud.h's colours. 0, or -1 without memory */
+static inline int osd_glyph_colour(const osd_src_t *s, int i, int cw, int ch, int luma, uint16_t *out) {
+    float *const t = (float *)malloc((size_t)cw * (size_t)ch * 4u * sizeof *t);    /* R, G, B times ink, and ink */
+    if (!t) return -1;
+    const float sx = (float)s->gw / (float)cw, sy = (float)s->gh / (float)ch;
+    const size_t first = (size_t)i * (size_t)(s->gw * s->gh);
+    const uint8_t *const rgb = s->rgb + 3u * first, *const ink = s->ink + first;
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++) {
+            float *const d = t + 4 * (y * cw + x);
+            const float u = ((float)x + 0.5f) * sx - 0.5f, v = ((float)y + 0.5f) * sy - 0.5f;
+            const int x0 = (int)(u + 1.0f) - 1, y0 = (int)(v + 1.0f) - 1;
+            const float fx = u - (float)x0, fy = v - (float)y0;
+            d[0] = d[1] = d[2] = d[3] = 0.0f;
+            for (int q = 0; q < 4; q++) {
+                int px = x0 + (q & 1), py = y0 + (q >> 1);
+                px = px < 0 ? 0 : px >= s->gw ? s->gw - 1 : px;
+                py = py < 0 ? 0 : py >= s->gh ? s->gh - 1 : py;
+                const int at = py * s->gw + px;
+                const float part = (q & 1 ? fx : 1.0f - fx) * (q >> 1 ? fy : 1.0f - fy) * (float)ink[at] / 255.0f;
+                d[0] += part * (float)rgb[3 * at]; d[1] += part * (float)rgb[3 * at + 1]; d[2] += part * (float)rgb[3 * at + 2];
+                d[3] += part;
+            }
+        }
+    const float full = (float)(luma - 16) / 219.0f / 255.0f;
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++) {
+            float c[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            for (int q = 0; q < 4; q++) {
+                const int px = x + (q & 1) < cw ? x + (q & 1) : x, py = y + (q >> 1) < ch ? y + (q >> 1) : y;
+                for (int k = 0; k < 4; k++) c[k] += t[4 * (py * cw + px) + k];
+            }
+            uint16_t v = 0;
+            if (c[3] >= 2.4f) {                                     /* solid enough: a soft shadow keeps the picture's colour */
+                const float r = c[0] / c[3] * full, g = c[1] / c[3] * full, b = c[2] / c[3] * full;
+                const int cb = (int)(128.5f - 37.797f * r - 74.203f * g + 112.0f * b);
+                const int cr = (int)(128.5f + 112.0f * r - 93.786f * g - 18.214f * b);
+                v = (uint16_t)(cb | cr << 8);
+            }
+            out[y * cw + x] = v;
+        }
+    free(t);
+    return 0;
+}
+
 /* All of a source for cells of cw x ch; 0, or -1 (no memory, a size there is not) */
 static inline int osd_sheet_make(osd_sheet_t *t, const osd_src_t *s, int cw, int ch, int luma, int outline) {
     memset(t, 0, sizeof *t);
@@ -128,6 +179,11 @@ static inline int osd_sheet_make(osd_sheet_t *t, const osd_src_t *s, int cw, int
         for (int k = 0; k < cw * ch; k++) if (stay[k] != 255) { if (k / cw < from) from = k / cw; to = k / cw + 1; }
         t->from[i] = (uint8_t)from; t->to[i] = (uint8_t)to;
     }
+    int coloured = 0;
+    for (int i = 0; i < OSD_CHARS; i++) t->uv_at[i] = (int16_t)(s->rgb && i < s->n && s->colour[i] ? coloured++ : -1);
+    if (coloured && !(t->uv = (uint16_t *)malloc((size_t)coloured * one * sizeof *t->uv))) coloured = 0;  /* grey then */
+    for (int i = 0; coloured && i < s->n; i++)
+        if (t->uv_at[i] >= 0 && osd_glyph_colour(s, i, cw, ch, luma, t->uv + (size_t)t->uv_at[i] * one) < 0) t->uv_at[i] = -1;
     return 0;
 }
 
@@ -161,6 +217,24 @@ static inline void osd_sheet_draw(const osd_sheet_t *t, uint8_t *y, int w, int n
         }
 #endif
         for (; x < cw; x++) d[x] = (uint8_t)(((uint16_t)(d[x] * s[x]) + 255u) >> 8) + a[x];
+    }
+}
+
+/* The colour of character v into NV12's chroma, where osd_sheet_draw() put it: uv[0] is the chroma of the picture's first
+ * two lines of y[0..n) there (which begin at an even line). Only written, never read: the screen's memory is slow to read */
+static inline void osd_sheet_colour(const osd_sheet_t *t, uint8_t *uv, int w, int n, int stride, int x0, int y0, uint16_t v) {
+    if (!t->uv || !osd_sheet_shows(t, v) || x0 < 0 || x0 + t->cw > w) return;
+    const int cw = t->cw, ch = t->ch, at = t->uv_at[t->at[v]];
+    if (at < 0) return;
+    const uint16_t *const g = t->uv + (size_t)at * (size_t)cw * (size_t)ch;
+    const int first = y0 > 0 ? y0 / 2 : 0;
+    for (int l = first; 2 * l < y0 + ch && 2 * l < n; l++) {
+        const uint16_t *const s = g + (size_t)(2 * l > y0 ? 2 * l - y0 : 0) * (size_t)cw;
+        uint8_t *const d = uv + (long)l * stride;
+        for (int c = x0 / 2; 2 * c < x0 + cw; c++) {
+            const uint16_t p = s[2 * c > x0 ? 2 * c - x0 : 0];
+            if (p) { d[2 * c] = (uint8_t)p; d[2 * c + 1] = (uint8_t)(p >> 8); }
+        }
     }
 }
 #endif /* OFDM_OSD_FONT_H */

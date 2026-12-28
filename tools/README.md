@@ -112,6 +112,14 @@ Makes an HDZero BMP of an OSD font made for Walksnail (Avatar) or msp-osd (DJI g
 with Walksnail fonts for Betaflight, ArduPilot and INAV: both pages land where HDZero's INAV font has the same symbols.
 Fonts with a filled background ("no transparency") are converted, but the goggles refuse them: every character would be a box.
 
+## `make_osd_colour_font.py`: the colour OSD font
+
+```sh
+python3 tools/make_osd_colour_font.py <tinkerglass>/device/lib/ui/font/AtkinsonHyperlegible-Regular.ttf   # writes assets/osd.bmp (needs Pillow and NumPy)
+```
+
+Needs Pillow. The icons are drawn in the script.
+
 ## `check_bins.py`: are the shipped binaries what the sources build?
 
 ```bash

@@ -83,6 +83,7 @@ static int g_lat_pin, g_lat_irq;  /* Ultra: dev.conf lat_pin, lat_irq (lat_pin_t
 #include "panel_first.h"
 #include "hud.h"
 #include "later.h"
+#include "osd_card.h"
 #include "osd_skin.h"
 #include "cpu_account.h"
 #include "load.h"
@@ -1165,6 +1166,11 @@ static int pic_osd_rows(void *ctx, uint8_t *y, int stride, int top, int n) {
     return o->on ? osd_draw_rows(y, stride, o->w, o->h, &o->osd, o->skin, top, n, o->cached) : 0;
 }
 
+static void pic_osd_tint(void *ctx, uint8_t *uv, int stride, int top, int n) {
+    const pic_osd_t *o = (const pic_osd_t *)ctx;
+    if (o->on) osd_colour_rows(uv, stride, o->w, o->h, &o->osd, o->skin, top, n);
+}
+
 static void pic_osd_take(pic_osd_t *o, const ofdm_osd_t *osd) {
     o->osd = *osd;
     osd_prepare(&o->osd, __atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED), &o->skin->look);
@@ -1175,6 +1181,7 @@ static void finish_picture_rows(live_ctx_t *ctx, screen_buf_t *b, const ofdm_mod
     if (osd) {                                                     /* NULL: it is in the picture already */
         osd->cached = 0;
         pic_osd_rows(osd, b->y, b->stride, 0, mode->h);
+        pic_osd_tint(osd, b->uv, b->stride, 0, mode->h);
     }
     if (mode && __atomic_exchange_n(&g_shot, 0, __ATOMIC_RELAXED)) shot_write(b, mode->w, mode->h);
     pthread_mutex_lock(&ctx->screen_mu);
@@ -1671,6 +1678,7 @@ static void *pic_worker_fn(void *arg) {
     memset(&w->po, 0, sizeof w->po);
     w->wide = 1;
     job.over = pic_osd_rows;
+    job.tint = pic_osd_tint;
     job.over_ctx = &w->po;
     pic_early_t early = { .ctx = w->lctx };
     job.row_done = pic_row_done;
@@ -2050,6 +2058,7 @@ static void inline_decode_row(pic_worker_t *w, int row, const uint8_t *cells, si
         for (int i = 0; i < inl->lh; i++)
             memcpy(dy + (size_t)i * (size_t)inl->cur->stride, oy + (size_t)i * 1920u, (size_t)inl->shown_w);
         nv12_upscale_planes(NULL, BAND_STRIDE, mode->w, 8, NULL, inl->cur->stride, inl->shown_w, inl->lh, buv, duv);
+        osd_colour_rows(duv, inl->cur->stride, inl->shown_w, inl->shown_h, &w->po.osd, w->po.skin, row * inl->lh, inl->lh);
     } else {
         nv12_upscale(by, buv, BAND_STRIDE, mode->w, 8, dy, duv, inl->cur->stride, inl->shown_w, inl->lh);
     }
@@ -5799,6 +5808,8 @@ static int viewer_main(int argc, char **argv) {
 int main(int argc, char **argv) {
     const int from_list = getenv(OFDM_LIST_ENV) != NULL;
     unsetenv(OFDM_LIST_ENV);
+    char osd[300];                                      /* the colour OSD font that comes with the mod (osd_card.h) */
+    setenv(OSD_COLOUR_ENV, ofdm_file(osd, sizeof osd, OSD_COLOUR_ASSET), 1);
     const int r = viewer_main(argc, argv);
     if (r != 0 || !from_list || !g_back) return r;
     for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */

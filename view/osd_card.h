@@ -13,6 +13,9 @@
 #define OSD_CARD  "/mnt/media_rw/sdcard0"
 #define OSD_FONTS "OpenOFDM/fonts"
 
+#define OSD_COLOUR_ASSET "assets/osd.bmp"               /* made by tools/make_osd_colour_font.py */
+#define OSD_COLOUR_ENV   "OPEN_OFDM_OSD_COLOUR"       /* its full path, set by the viewer (view.c) */
+
 /* The card's folder, not the empty directory that stays when it is not mounted: as cells_rec.c's */
 static inline int osd_card_there(const char *card) {
     struct stat a, b;
@@ -43,5 +46,16 @@ static inline uint8_t *osd_read_whole(const char *path, size_t *n) {
     errno = e;
     *n = at;
     return b;
+}
+/* The mod's colour font at path as a source. text_only as for osd_src_builtin: its symbols are Betaflight's. 0 or -1 */
+static inline int osd_colour_src(osd_src_t *s, const char *path, int text_only) {
+    size_t n = 0;
+    const char *why = NULL;
+    uint8_t *b = path ? osd_read_whole(path, &n) : NULL;
+    const int ok = b && osd_bmp_parse(b, n, s, &why) == 0;
+    free(b);
+    if (!ok) return -1;
+    if (text_only) for (int v = 0; v < OSD_CHARS; v++) if (v < ' ' || v > '_') s->at[v] = -1;
+    return 0;
 }
 #endif /* OFDM_OSD_CARD_H */

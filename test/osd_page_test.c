@@ -109,7 +109,7 @@ int main(void) {
     CHECK(page("x") == PAGE_EXIT);
     /* the two settings of the menu */
     page("rb"); CHECK(!strcmp(g_osd, "0")); page("ob"); CHECK(!strcmp(g_osd, "1"));
-    page("dlb"); CHECK(!strcmp(g_font, "Font from SD card")); page("drrb"); CHECK(!strcmp(g_font, "With symbols"));
+    page("dlb"); CHECK(!strcmp(g_font, "Colour icons")); page("drrb"); CHECK(!strcmp(g_font, "With symbols"));
     CHECK(access(g_file, F_OK) != 0);
     /* no card: there is only one choice of font */
     page("ddrrb"); CHECK(!strcmp(g_font, "With symbols") && access(g_file, F_OK) != 0);

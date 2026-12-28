@@ -64,4 +64,21 @@ static inline int osd_draw_rows(uint8_t *y, int stride, int w, int h, const ofdm
     }
     return 0;
 }
+
+/* The colours of a coloured font's characters, after the picture's chroma of these lines is there: uv = the chroma of line
+ * top, which is even. Nothing to do, and nothing done, with a font without colour */
+static inline void osd_colour_rows(uint8_t *uv, int stride, int w, int h, const ofdm_osd_t *o, const osd_skin_t *k, int top, int n) {
+    if (!k->chars || !k->sheet.uv || o->cols <= 0 || o->rows <= 0) return;
+    const osd_geom_t g = osd_geom(w, h, o->cols, o->rows, &k->look);
+    if (k->sheet.cw != g.cw || k->sheet.ch != g.ch) return;
+    for (int r = 0; r < o->rows && r < OFDM_OSD_ROWS; r++) {
+        const int cell = g.y0 + r * g.ch - top;
+        if (cell + g.ch <= 0 || cell >= n) continue;
+        for (int c = 0; c < o->cols && c < OFDM_OSD_COLS; c++) {
+            const uint16_t v = o->cell[r][c];
+            if (!v || (k->chars == OSD_FONT_SYMBOLS && osd_shows(v))) continue;
+            osd_sheet_colour(&k->sheet, uv, w, n, stride, g.x0 + c * g.cw, cell, v);
+        }
+    }
+}
 #endif /* OFDM_OSD_DRAW_H */

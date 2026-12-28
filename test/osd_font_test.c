@@ -173,7 +173,7 @@ int main(void) {
     }
     static const char *const labels[] = { OSD_FONT_LABELS };
     CHECK(sizeof OSD_FONT_BF / sizeof *OSD_FONT_BF == OSD_FONTS_BF);
-    CHECK(sizeof labels / sizeof *labels == OSD_FONT_FILE + 1 && !strcmp(labels[OSD_FONT_FILE], "Font from SD card"));
+    CHECK(sizeof labels / sizeof *labels == OSD_FONT_COLOUR + 1 && !strcmp(labels[OSD_FONT_FILE], "Font from SD card"));
     printf("osd_font: %s\n", fails ? "FAIL" : "ok");
     return fails != 0;
 }
