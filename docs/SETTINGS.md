@@ -269,6 +269,19 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 | `convert` | `0`, `1`, `h264`, `jpeg`, `ienc` | **Recordings** in the channel list: watch a lossless recording, export it as a video, delete it. Shown on both goggles (not tried on the N3). `0` hides it, the others name the encoder: [CONVERT.md](CONVERT.md) |
 | `testmode` | `0`, `1` | For the test plan `data/open_ofdm/testplan.txt` ([`testplan.h`](../src/testplan.h)) of the page *What do these do?*. The menu does not show that page at the moment |
 
+### Profiles
+
+`profile=normal`, `profile=racing` or `profile=long_range` in `dev.conf` sets several of the keys above at once, as if they
+were written before the rest of `dev.conf`: a key of its own still wins (`profile=racing` with `pll_ahead=250` keeps 250). The
+engine stays the menu's. A profile applies only with the engine it is made for; with another one it is left out and the log
+says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the menu.
+
+| Profile | Engine | Keys |
+|---|---|---|
+| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio` on, `pll_pct=95`, `race_log=0` (what `DSP ultra` turns on by itself; `pll_ahead` 150 follows from `lat_prio`) |
+| `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq` on |
+| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, the last picture kept (`hold` always) |
+
 ## Known problems
 
 - **Panel at camera rate**: when the first seconds of reception were uneven, the panel may be set once more, only while the OSD says `DISARMED`: the picture is black for another moment. If you arm before that, it can stay a few milliseconds later than it has to be until you land.

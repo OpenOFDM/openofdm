@@ -87,6 +87,45 @@ static int get(const conf_t *c, const char *key, char *out, size_t n) {
     return !ofdm_dev_key(key) && c->cfg && ofdm_conf_value(c->cfg, key, out, n);
 }
 
+/* Profiles (docs/SETTINGS.md#profiles). Racing: today's DSP ultra set (the engine turns it on; pll_ahead 150 follows from
+ * lat_prio below). Normal: DSP race's 8-symbol chunks into a second buffer (no torn pictures), the slow panel follow. Long range:
+ * the 32-symbol engines, the picture kept through a weak signal, never the search page. */
+static void profile_apply(ofdm_settings_t *s) {
+    switch (s->profile) {
+    case OFDM_PROFILE_RACING:
+        s->direct = s->pll_lock = s->inline_row = 1;
+        s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
+        s->pll_pct = 95;
+        s->race_log = 0;
+        break;
+    case OFDM_PROFILE_NORMAL:
+        s->direct = s->pll_lock = s->inline_row = 0;
+        s->early = s->match = 1;
+        s->lat_pin = s->lat_irq = 1;
+        s->lat_match = s->lat_prio = 0;
+        break;
+    case OFDM_PROFILE_LONG_RANGE:
+        s->direct = s->pll_lock = s->inline_row = 0;
+        s->early = 0;
+        s->match = 1;
+        s->lat_pin = s->lat_irq = 1;
+        s->fly_keep = s->soft_reacq = s->hide_odd = 1;
+        s->lost = 0;
+        s->hold = -1;
+        break;
+    default:
+        break;
+    }
+}
+
+const char *ofdm_profile_name(int p) {
+    return p == OFDM_PROFILE_NORMAL ? "normal" : p == OFDM_PROFILE_RACING ? "racing" : p == OFDM_PROFILE_LONG_RANGE ? "long_range" : "none";
+}
+const char *ofdm_profile_engine(int p) {
+    return p == OFDM_PROFILE_NORMAL ? ENGINE_MENU_RACE : p == OFDM_PROFILE_RACING ? ENGINE_MENU_ULTRA
+         : p == OFDM_PROFILE_LONG_RANGE ? ENGINE_MENU_DSP " or " ENGINE_MENU_16 : "";
+}
+
 void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->engine = OFDM_ENGINE_DSP4;
     s->bits16 = 0;
@@ -184,6 +223,25 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     if (s->race >= 1) s->panel_rows = s->panel_90 = 1;
     if (s->race >= 2) s->direct = s->pll_lock = s->inline_row = 1;
     if (s->race >= 2) { s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1; s->pll_pct = 95; }   /* ultra: docs/RESULTS.md, 3.314 ms */
+    /* dev.conf profile=: a set of the keys below, as if written before them, so a key of its own in dev.conf still wins. The
+     * engine stays the menu's: with another engine than the profile's the profile is not applied (profile_engine 0, logged) */
+    s->profile = OFDM_PROFILE_NONE;
+    s->profile_engine = 0;
+    if (c.dev && ofdm_conf_value(c.dev, "profile", v, sizeof v)) {
+        s->profile = !strcmp(v, "normal") ? OFDM_PROFILE_NORMAL : !strcmp(v, "racing") ? OFDM_PROFILE_RACING
+                   : !strcmp(v, "long_range") ? OFDM_PROFILE_LONG_RANGE : OFDM_PROFILE_NONE;
+        char eng[96];
+        if (!get(&c, "engine", eng, sizeof eng)) snprintf(eng, sizeof eng, "%s", ENGINE_MENU_DSP);
+        s->profile_engine = s->profile == OFDM_PROFILE_RACING ? !strcmp(eng, ENGINE_MENU_ULTRA)
+                          : s->profile == OFDM_PROFILE_NORMAL ? !strcmp(eng, ENGINE_MENU_RACE)
+                          : s->profile == OFDM_PROFILE_LONG_RANGE ? (!strcmp(eng, ENGINE_MENU_DSP) || !strcmp(eng, ENGINE_MENU_16))
+                          : 0;
+        if (s->profile_engine) {        /* another engine: the profile is not applied (its keys were never tried there) */
+            profile_apply(s);
+            FLAG("early", early);       /* read above, before the profile: a key of their own wins */
+            FLAG("match", match);
+        }
+    }
     FLAG("direct", direct);
     FLAG("pll_lock", pll_lock);
     FLAG("inline_row", inline_row);

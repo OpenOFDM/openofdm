@@ -4776,6 +4776,9 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     g_rx = &OFDM_RX_DSP;
     fprintf(stderr, "open_ofdm: viewer built %s %s\n", __DATE__, __TIME__);
     fprintf(stderr, "open_ofdm (s2): engine DSP%s\n", files->ants == 4 ? ", 4 antennas" : "");
+    if (set.profile)
+        fprintf(stderr, "open_ofdm: profile %s %s%s\n", ofdm_profile_name(set.profile),
+                set.profile_engine ? "applied" : "NOT applied: it is made for ", set.profile_engine ? "" : ofdm_profile_engine(set.profile));
     s2_radio_set_stop(&g_stop);
 
     live_ctx_t lctx = { .freq_mhz = freq_mhz, .band = band };

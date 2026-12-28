@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* dev.conf profile=normal|racing|long_range: a set of keys as if written before them (a key of its own still wins), applied
+ * only with the engine it is made for (docs/SETTINGS.md#profiles).
+ * cc -Wall -Wextra -Iview -Igen -o t test/profile_test.c view/settings.c && ./t */
+#include <stdio.h>
+#include <string.h>
+#include "tg_open_ofdm_contract.h"
+#include "../view/settings.h"
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+/* the menu's file and dev.conf */
+static ofdm_settings_t both(const char *menu, const char *dev) {
+    const char *p = "profile_test.conf", *d = "profile_test.dev";
+    ofdm_settings_t s;
+    FILE *f = fopen(p, "w");
+    if (f) { fputs(menu, f); fclose(f); }
+    if ((f = fopen(d, "w"))) { fputs(dev, f); fclose(f); }
+    ofdm_settings_dev_path = d;
+    ofdm_settings_read(p, &s);
+    remove(p);
+    remove(d);
+    return s;
+}
+/* everything a profile may set, to compare two reads */
+static int same(const ofdm_settings_t *a, const ofdm_settings_t *b) {
+    return a->direct == b->direct && a->pll_lock == b->pll_lock && a->inline_row == b->inline_row && a->early == b->early &&
+           a->match == b->match && a->lat_pin == b->lat_pin && a->lat_irq == b->lat_irq && a->lat_match == b->lat_match &&
+           a->lat_prio == b->lat_prio && a->pll_pct == b->pll_pct && a->pll_ahead == b->pll_ahead && a->race_log == b->race_log &&
+           a->fly_keep == b->fly_keep && a->soft_reacq == b->soft_reacq && a->hide_odd == b->hide_odd && a->lost == b->lost &&
+           a->hold == b->hold && a->race == b->race;
+}
+
+int main(void) {
+    ofdm_settings_t s, plain;
+
+    /* no profile: nothing changes, profile 0 */
+    s = both("engine=DSP ultra\n", "lo_offset=0\n");
+    CHECK(s.profile == OFDM_PROFILE_NONE && !s.profile_engine);
+
+    /* racing = what DSP ultra already turns on: the same settings as without the profile */
+    plain = both("engine=DSP ultra\n", "");
+    s = both("engine=DSP ultra\n", "profile=racing\n");
+    CHECK(s.profile == OFDM_PROFILE_RACING && s.profile_engine);
+    CHECK(same(&s, &plain));
+    CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
+    /* a key of its own wins over the profile, wherever it is in the file */
+    s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\n");
+    CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log);
+    s = both("engine=DSP ultra\n", "profile=racing\nlat_prio=0\n");
+    CHECK(!s.lat_prio && s.pll_ahead == 250);           /* without lat_prio the margin is 250 again */
+
+    /* normal: DSP race into a second buffer */
+    s = both("engine=DSP race\n", "profile=normal\n");
+    CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine);
+    CHECK(s.race == 1 && !s.direct && !s.pll_lock && !s.inline_row && s.early && s.match && s.lat_pin && s.lat_irq && !s.lat_prio);
+    CHECK(s.panel_rows && s.pll_ahead == 250);
+    s = both("engine=DSP race\nearly=0\n", "profile=normal\n");
+    CHECK(!s.early);                                    /* the menu's early (read before the profile) still wins */
+    s = both("engine=DSP race\n", "profile=normal\ndirect=1\n");
+    CHECK(s.direct);
+
+    /* long range: the 32-symbol engines, never the search page */
+    s = both("engine=DSP (recommended)\n", "profile=long_range\n");
+    CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine);
+    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1);
+    s = both("engine=DSP 16-bit (test)\n", "profile=long_range\n");
+    CHECK(s.profile_engine && s.bits16 && s.fly_keep && s.hold == -1);
+    s = both("", "profile=long_range\n");                /* no engine in the menu's file: DSP (recommended) */
+    CHECK(s.profile_engine && s.fly_keep);
+    s = both("engine=DSP (recommended)\nhold=Last picture 5 s\n", "profile=long_range\n");
+    CHECK(s.hold == 5);                                 /* the menu's hold is read after the profile: it wins */
+
+    /* another engine than the profile's: not applied, everything as without it */
+    plain = both("engine=DSP ultra\n", "");
+    s = both("engine=DSP ultra\n", "profile=long_range\n");
+    CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && !s.profile_engine && same(&s, &plain));
+    plain = both("engine=DSP (recommended)\n", "");
+    s = both("engine=DSP (recommended)\n", "profile=racing\n");
+    CHECK(!s.profile_engine && same(&s, &plain) && !s.direct && !s.inline_row);
+    s = both("engine=DSP ultra\n", "profile=normal\n");
+    CHECK(!s.profile_engine && s.direct);
+
+    /* an unknown name: no profile */
+    s = both("engine=DSP ultra\n", "profile=fast\n");
+    CHECK(s.profile == OFDM_PROFILE_NONE && !s.profile_engine);
+
+    /* names for the log */
+    CHECK(!strcmp(ofdm_profile_name(OFDM_PROFILE_LONG_RANGE), "long_range") && !strcmp(ofdm_profile_name(0), "none"));
+    CHECK(strstr(ofdm_profile_engine(OFDM_PROFILE_RACING), "ultra") != NULL);
+
+    printf(fails ? "profile: %d failed\n" : "profile: ok\n", fails);
+    return fails != 0;
+}

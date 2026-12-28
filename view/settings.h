@@ -92,6 +92,8 @@ typedef struct {
                      * lna, 0..2). -1 (default): not set, as before on the Goggles 3, the N3's own default there */
     int carrier_marks; /* dev.conf carrier_marks=0 turns it off: ofdm_dsp_set_carrier_marks (bad_carriers.h) */
     int side_ant;   /* side_ant (menu, dev.conf over it): S2_ANT_SIDES_* (s2_radio_set_ant_sides), 0 = both fold-out antennas */
+    int profile;    /* dev.conf profile=normal|racing|long_range (OFDM_PROFILE_*): a set of the keys below, before them; 0 none */
+    int profile_engine;   /* 1: the engine chosen is the profile's and it applied; 0: not applied (another engine) */
     int hide_odd;   /* dev.conf hide_odd=1: Hide raises a row's doubt by its impossibly coded blocks (ofdm_conceal.h odd_rows) */
     int iq_format;  /* TGIQ_MODE_* (iq_capture.h): 0=27M MRC, 1=27M 1-Ant, 2=20.48M IQ44, 3=30.72M IQ44, 4=15.36M IQ8x4 */
     int iq_fast_gain; /* 1 = hardware fast AGC enabled in IQ Capture mode */
@@ -129,6 +131,9 @@ int ofdm_dsp4_images(const ofdm_settings_t *s, const char **ap, const char **cp)
 int ofdm_dsp4_bits16(const ofdm_settings_t *s);
 /* DSP race or ultra without "Logs in race modes": no stats lines, IQ stream server, SD log copy, log_rec or cpu lines */
 int ofdm_race_quiet(const ofdm_settings_t *s);
+enum { OFDM_PROFILE_NONE, OFDM_PROFILE_NORMAL, OFDM_PROFILE_RACING, OFDM_PROFILE_LONG_RANGE };
+const char *ofdm_profile_name(int profile);
+const char *ofdm_profile_engine(int profile);       /* the engine (menu) the profile is made for */
 /* 1: ofdm_dsp4_images gives the images with the slicer's doubts, which want dsp_rpc4d.bin */
 int ofdm_dsp4_doubts(const ofdm_settings_t *s);
 
