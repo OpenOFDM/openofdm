@@ -5,6 +5,12 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **Goggles 3: dev.conf `lna=1`** (not tried on the goggles, [#28](https://github.com/OpenOFDM/openofdm/issues/28)): DSP,
+  DSP race and DSP ultra can drive the external 5.8 GHz receive amplifiers, which the 4-antenna firmware leaves bypassed
+  (`0x5200c814` = `d8`). With it they are on (`4b`), each bypassed for a strong signal (-1 dB, on again from +9 dB) with
+  18 dB more in the RF chip, the RF GPIO pads routed, and the AGC stops at 39 dB, as on the N3. earlynerd's logic of
+  16-bit's L1C (PR #14). Without the key nothing changes. The log tells the pins per antenna (`receive amplifiers`).
+
 - **OSD: colour icons** (Goggles 3 and N3, not tried on either): *Characters → Colour icons* draws the OSD with a colour
   font that comes with the mod, no SD card needed: painted icons and raised white letters. It is drawn for Betaflight;
   with another flight controller only its letters, numbers and punctuation are used.

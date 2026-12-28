@@ -87,6 +87,8 @@ typedef struct {
     int agc_max;     /* dev.conf agc_max=43: the 4-antenna AGC goes no higher (0: its own top, 45 dB) */
     int lo_offset;   /* DSP 4 antennas (ours): the LO this many kHz from the channel, OFDM_LO_OFFSET_4ANT unless dev.conf
                      * lo_offset= replaces it (view/load.h) */
+    int lna;        /* dev.conf lna=1: the external receive amplifiers on (Goggles 3: DSP's L1C, s2_radio_set_lna; N3 as test.txt
+                     * lna, 0..2). -1 (default): not set, as before on the Goggles 3, the N3's own default there */
     int carrier_marks; /* dev.conf carrier_marks=0 turns it off: ofdm_dsp_set_carrier_marks (bad_carriers.h) */
     int side_ant;   /* side_ant (menu, dev.conf over it): S2_ANT_SIDES_* (s2_radio_set_ant_sides), 0 = both fold-out antennas */
     int hide_odd;   /* dev.conf hide_odd=1: Hide raises a row's doubt by its impossibly coded blocks (ofdm_conceal.h odd_rows) */

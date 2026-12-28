@@ -144,6 +144,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->side_ant = 0;
     s->hide_odd = 0;
     s->agc_max = 0;
+    s->lna = -1;
     s->lo_offset = OFDM_LO_OFFSET_4ANT;
     s->steady = 0;
     s->follow_fix = 0;
@@ -215,6 +216,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
         s->side_ant = choice(v, SIDE_ANT, 0);
     }
     if (get(&c, "agc_max", v, sizeof v)) s->agc_max = atoi(v);
+    if (get(&c, "lna", v, sizeof v)) { const int k = atoi(v); s->lna = k >= 0 && k <= 2 ? k : -1; }
     if (get(&c, "pll_ahead", v, sizeof v)) { const int k = atoi(v); if (k >= 0 && k <= 3000) s->pll_ahead = k; }
     FLAG("lat_pin", lat_pin);
     FLAG("lat_irq", lat_irq);

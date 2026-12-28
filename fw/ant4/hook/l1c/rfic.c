@@ -393,6 +393,99 @@ static uint8_t gain_db_to_rfic_idx(int32_t gain_db, int32_t trim_steps)
     return k_band4_gain[(uint32_t)idx];
 }
 
+/* The external receive amplifiers of the four antennas (FEM LNAs), dev.conf lna (S2_AMT_LITE_LNA).
+ * Off, as main() leaves it: as before, Bank 1 (0x5200c814) 0x10/0x80/0x08/0x40 per antenna, 0xd8 with all four, and only
+ * the first pad word routed. By DJI's patterns that is every amplifier bypassed with four antennas.
+ * On: earlynerd's of fw/ant4w (PR #14, from DJI's L1C): each antenna's amplifier on, bypassed when the wanted gain falls
+ * to -1 dB and on again from +9 dB. While it is bypassed the RF chip's gain table starts at 27 dB instead of 45 (18 dB more)
+ * with the factory trim for that state, so the AP's dB stay about the same. And the pads of RF GPIO 0..25 (amplifier
+ * enables, bypass and switch pins) routed to the RF GPIO, as fw/ant4w's rfic_init_iomux() does; their values as found are
+ * kept and put back when it is turned off again. The same as the N3's (fw/ant4u, S2_BOARD_N3), with this board's pins. */
+#define LNA_OFF_DB  (-1)
+#define LNA_ON_DB   9
+#define LNA_STEP_DB 18
+#define LNA_PADS    26u                 /* RF GPIO 0..25: 0x400050d0..0x40005134 */
+static uint32_t g_lna_on;               /* 0: as before */
+static uint32_t g_lna_mask;             /* the antennas of the last START */
+static uint32_t g_lna_byp;              /* antennas with the amplifier bypassed (only with g_lna_on) */
+static uint32_t g_lna_moves[4];
+static int8_t g_lna_byp_trim[4];
+static uint32_t g_lna_pads_old[LNA_PADS], g_lna_pads_kept;
+
+/* Bank 1's pins for the antennas of mask (DJI's G3 L1C, fw/ant4w/hook/l1c/rfic.c s2_amt_lite_rf_fem_b1):
+ *   on:       ANT0 0x01, ANT1 0x02, ANT2 0x08, ANT3 0x40 (all four 0x4b)
+ *   bypassed: ANT0 0x00, ANT1 0x00, ANT2 0x18, ANT3 0xc0 (all four 0xd8) */
+uint32_t s2_amt_lite_rf_fem_b1(uint32_t mask)
+{
+    static const uint8_t on[4] = { 0x01u, 0x02u, 0x08u, 0x40u }, byp[4] = { 0x00u, 0x00u, 0x18u, 0xc0u };
+    static const uint8_t old[4] = { 0x10u, 0x80u, 0x08u, 0x40u };
+    uint32_t w = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        if (!(mask & (1u << a))) continue;
+        w |= !g_lna_on ? old[a] : (g_lna_byp & (1u << a)) ? byp[a] : on[a];
+    }
+    return w;
+}
+
+static void lna_choose(uint32_t ant, int32_t gain_db)
+{
+    const uint32_t bit = 1u << ant;
+    if (!g_lna_on) return;
+    if ((g_lna_byp & bit) ? gain_db < LNA_ON_DB : gain_db > LNA_OFF_DB) return;
+    g_lna_byp ^= bit;
+    if (g_lna_moves[ant] < 63u) g_lna_moves[ant]++;
+}
+
+void s2_amt_lite_rf_set_lna(uint32_t on, uint32_t byp_trims)
+{
+    g_lna_on = on ? 1u : 0u;
+    g_lna_byp = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        int32_t t = (int8_t)(byp_trims >> (8u * a));
+        g_lna_byp_trim[a] = (int8_t)(t < -12 ? -12 : t > 12 ? 12 : t);
+        g_lna_moves[a] = 0u;
+    }
+}
+
+/* main(): .bss is not cleared */
+void s2_amt_lite_rf_lna_init(void)
+{
+    s2_amt_lite_rf_set_lna(0u, 0u);
+    g_lna_mask = 0u;
+    g_lna_pads_kept = 0u;
+}
+
+uint32_t s2_amt_lite_rf_lna_state(void)
+{
+    uint32_t w = g_lna_byp | (g_lna_on << 4);
+    for (uint32_t a = 0u; a < 4u; a++) w |= g_lna_moves[a] << (8u + 6u * a);
+    return w;
+}
+
+/* At START, before the first pad word and the side switches' pads are written as before */
+static void lna_pads(void)
+{
+#ifndef S2_FEM_NO_ROUTE
+    if (g_lna_on) {
+        for (uint32_t i = 0u; i < LNA_PADS; i++) {
+            if (!g_lna_pads_kept) g_lna_pads_old[i] = S2_REG32(0x400050d0u + 4u * i);
+            S2_REG32(0x400050d0u + 4u * i) = 0x00010060u;
+        }
+        g_lna_pads_kept = 1u;
+    } else if (g_lna_pads_kept) {
+        for (uint32_t i = 0u; i < LNA_PADS; i++) S2_REG32(0x400050d0u + 4u * i) = g_lna_pads_old[i];
+        g_lna_pads_kept = 0u;
+    }
+#endif
+}
+
+/* The RF chip's gain word for one antenna */
+static uint8_t ant_gain_word(uint32_t ant, int32_t gain_db)
+{
+    if (g_lna_byp & (1u << ant)) return gain_db_to_rfic_idx(gain_db + LNA_STEP_DB, (int32_t)g_lna_byp_trim[ant]);
+    return gain_db_to_rfic_idx(gain_db, (int32_t)g_rx_gain_trim[ant]);
+}
+
 static void rx_adc_enable_lane(uint32_t lane, int enable)
 {
     uint32_t base = AFE_BASE + 0x1000u + lane * 0x100u;
@@ -565,8 +658,8 @@ static enum s2_amt_lite_status rfic_start_port(uint32_t port, uint32_t pair_mask
     }
 
     /* 3. Apply initial RX gain (with per-antenna factory AMT trim) & RX-ON latch strobes */
-    uint8_t ge = gain_db_to_rfic_idx(tune->gain_db, (int32_t)g_rx_gain_trim[port * 2u + 0u]);
-    uint8_t go = gain_db_to_rfic_idx(tune->gain_db, (int32_t)g_rx_gain_trim[port * 2u + 1u]);
+    uint8_t ge = ant_gain_word(port * 2u + 0u, tune->gain_db);
+    uint8_t go = ant_gain_word(port * 2u + 1u, tune->gain_db);
     if (pair_mask & 0x01u) {
         if (!spi_write(&spi, 0x25u, ge) ||
             !spi_write(&spi, 0x20u, 0x01u) ||
@@ -654,19 +747,23 @@ enum s2_amt_lite_status s2_amt_lite_rf_start(const volatile struct s2_amt_lite_t
     uint32_t mask = tune->ant_mask & 0x0fu;
     if (mask == 0u) return S2_AMT_LITE_BAD_ARGUMENT;
 
-    /* Enable Band 4 external 5.8 GHz FEM RX LNAs in full high-gain mode:
-     *   - Bank 1 (0x5200c814): ANT0=0x10, ANT1=0x80, ANT2=0x08, ANT3=0x40
-     *     (live-verified from stock 5.8 GHz timed buffer: 2-ant=0x2948, 4-ant=0x29d8).
+    /* Band 4 external 5.8 GHz FEM pins:
+     *   - Bank 1 (0x5200c814): s2_amt_lite_rf_fem_b1(). As before (lna off): ANT0=0x10, ANT1=0x80, ANT2=0x08, ANT3=0x40
+     *     (seen in stock's 5.8 GHz timed buffer: 2-ant=0x2948, 4-ant=0x29d8; 0xd8 is all four bypassed, issue #28).
      *   - Bank 2 (0x5200c818): ANT0/1 switch=0x02, ANT2/3 switch=0x01 (4-ant=0x2103);
      *     pins 18 & 20 (0x14) stay 0 so 5.8 GHz FEMs remain in full RX LNA high-gain. */
-    uint32_t fem_rx_b1 = 0u;
+    /* With lna on, Bank 1 as s2_amt_lite_rf_fem_b1() says (above) */
+    g_lna_mask = mask;
+    g_lna_byp = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        g_lna_moves[a] = 0u;
+        if (mask & (1u << a)) lna_choose(a, tune->gain_db);
+    }
+    uint32_t fem_rx_b1 = s2_amt_lite_rf_fem_b1(mask);
     uint32_t fem_rx_b2 = 0u;
-    if (mask & 0x01u) fem_rx_b1 |= 0x10u;
-    if (mask & 0x02u) fem_rx_b1 |= 0x80u;
-    if (mask & 0x04u) fem_rx_b1 |= 0x08u;
-    if (mask & 0x08u) fem_rx_b1 |= 0x40u;
     if (mask & 0x03u) fem_rx_b2 |= 0x02u;
     if (mask & 0x0cu) fem_rx_b2 |= 0x01u;
+    lna_pads();
 #ifndef S2_FEM_NO_ROUTE /* local bench build: leave the FEM pads as found (external +15 dB LNAs not driven), like 0.4.0 */
     S2_REG32(0x400050d0u) = 0x00010060u; /* ensure RF GPIO IOMUX connects physical FEM pads */
 #endif
@@ -699,13 +796,13 @@ static enum s2_amt_lite_status rfic_port_set_gain(uint32_t port, uint32_t pair_m
     struct spi_port spi = init_port(port);
     if (!spi_write(&spi, 0x7cu, 0x00u)) return S2_AMT_LITE_TIMEOUT;
     if (pair_mask & 0x01u) {
-        uint8_t ge = gain_db_to_rfic_idx(gain_even_db, (int32_t)g_rx_gain_trim[port * 2u + 0u]);
+        uint8_t ge = ant_gain_word(port * 2u + 0u, gain_even_db);
         if (!spi_write(&spi, 0x25u, ge) ||
             !spi_write(&spi, 0x21u, 0x7du) ||
             !spi_write(&spi, 0x21u, 0x7cu)) return S2_AMT_LITE_TIMEOUT;
     }
     if (pair_mask & 0x02u) {
-        uint8_t go = gain_db_to_rfic_idx(gain_odd_db, (int32_t)g_rx_gain_trim[port * 2u + 1u]);
+        uint8_t go = ant_gain_word(port * 2u + 1u, gain_odd_db);
         if (!spi_write(&spi, 0x2du, go) ||
             !spi_write(&spi, 0x29u, 0x7du) ||
             !spi_write(&spi, 0x29u, 0x7cu)) return S2_AMT_LITE_TIMEOUT;
@@ -856,13 +953,29 @@ enum s2_amt_lite_status s2_amt_lite_rf_set_gain(uint32_t ant_mask, int32_t gain_
                                                 int32_t gain_odd_db)
 {
     if ((S2_REG32(AFE_LOCK_REGISTER) & 1u) == 0u) return S2_AMT_LITE_CLOCK_UNLOCKED;
-    if (ant_mask & 0x03u) {
-        enum s2_amt_lite_status st = rfic_port_set_gain(0u, ant_mask & 0x03u, gain_even_db, gain_odd_db);
-        if (st != S2_AMT_LITE_OK) return st;
+    /* lna on: an amplifier is bypassed before the RF chip's gain goes up, and on again after that gain went down */
+    const uint32_t was = g_lna_byp, ants = g_lna_on ? ant_mask & g_lna_mask : 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        if (ants & (1u << a)) lna_choose(a, (a & 1u) ? gain_odd_db : gain_even_db);
     }
-    if (ant_mask & 0x0cu) {
-        enum s2_amt_lite_status st = rfic_port_set_gain(1u, (ant_mask >> 2) & 0x03u, gain_even_db, gain_odd_db);
-        if (st != S2_AMT_LITE_OK) return st;
+    const uint32_t back_on = was & ~g_lna_byp;
+    if (g_lna_byp & ~was) {
+        g_lna_byp |= back_on;
+        S2_REG32(0x5200c814u) = s2_amt_lite_rf_fem_b1(g_lna_mask);
+        g_lna_byp &= ~back_on;
+        cm7_dsb();
+    }
+    enum s2_amt_lite_status st = S2_AMT_LITE_OK;
+    if (ant_mask & 0x03u) st = rfic_port_set_gain(0u, ant_mask & 0x03u, gain_even_db, gain_odd_db);
+    if (st == S2_AMT_LITE_OK && (ant_mask & 0x0cu))
+        st = rfic_port_set_gain(1u, (ant_mask >> 2) & 0x03u, gain_even_db, gain_odd_db);
+    if (st != S2_AMT_LITE_OK) {
+        g_lna_byp |= back_on;           /* those stay bypassed, as their pins */
+        return st;
+    }
+    if (back_on) {
+        S2_REG32(0x5200c814u) = s2_amt_lite_rf_fem_b1(g_lna_mask);
+        cm7_dsb();
     }
     return S2_AMT_LITE_OK;
 }

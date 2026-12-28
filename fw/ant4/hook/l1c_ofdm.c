@@ -241,6 +241,14 @@ static uint32_t dispatch(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         mailbox.tune.nco_step = a0;
         s2_amt_lite_rxdfe_set_nco(a0);
         return S2_AMT_LITE_OK;
+    case S2_AMT_LITE_LNA:
+        if (a0 != 0u && a0 != 1u && a0 != 3u) return S2_AMT_LITE_BAD_ARGUMENT;
+        if (a0 != 3u) {                 /* taken at the next START */
+            if (mailbox.state == S2_AMT_LITE_RUNNING) return S2_AMT_LITE_NOT_PREPARED;
+            s2_amt_lite_rf_set_lna(a0 == 0u, a1);
+        }
+        mailbox.reserved_ext = s2_amt_lite_rf_lna_state();
+        return S2_AMT_LITE_OK;
     case S2_AMT_LITE_ANT_SIDES:
         if (a0 > S2_ANT_SIDES_AS_WAS || a1 != 0u || a2 != 0u) return S2_AMT_LITE_BAD_ARGUMENT;
         s2_amt_lite_rf_set_sides(a0, mailbox.state == S2_AMT_LITE_RUNNING);
@@ -264,6 +272,7 @@ int main(void)
     clear_bytes((volatile uint8_t *)&mailbox, sizeof(mailbox));
     mailbox.version = S2_AMT_LITE_VERSION;
     s2_amt_lite_rf_set_sides(S2_ANT_SIDES_AS_WAS, 0);
+    s2_amt_lite_rf_lna_init();
     (void)s2_amt_lite_init_afe();
     cm7_dmb();
     mailbox.magic = S2_AMT_LITE_MAGIC;
