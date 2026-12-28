@@ -227,6 +227,7 @@ typedef struct {
 typedef struct {
     pic_over_t      over;                       /* set before the first picture; may be NULL */
     void           *over_ctx;
+    void          (*tint)(void *ctx, uint8_t *uv, int stride, int top, int n);    /* over's colours, after the chroma; over_ctx */
     void          (*row_done)(void *ctx, int row);      /* after each row, in order; only without a helper */
     void           *row_ctx;
     ofdm_hide_t    *hide;                       /* what is hidden with what was shown before; NULL: nothing */
@@ -307,6 +308,7 @@ static inline int pic_job_strips(pic_job_t *j) {
         if (hw->run(hw->ctx, m->w, 8 * from - o, 8 * to, j->fill, lh * from - o * lh / 8, lh * to)) break;
         for (int r = from; r < to; r++) {
             was_over = pic_row_over(j, r, lh, hw->y + (size_t)(8 * r) * (size_t)hw->stride, hw->stride);
+            if (was_over && j->tint) j->tint(j->over_ctx, j->uv + (size_t)(r * lh / 2) * (size_t)j->stride, j->stride, r * lh, lh);
             if (j->row_done) j->row_done(j->row_ctx, r);
         }
         from = to;
@@ -348,6 +350,7 @@ static inline void pic_job_rows(pic_job_t *j, int helper) {
                 for (int i = 0; i < 4; i++) memcpy(puv + (size_t)i * (size_t)j->stride, buv + i * BAND_STRIDE, (size_t)m->w);
             }
             if (j->over) j->over(j->over_ctx, py, j->stride, r * 8, 8);
+            if (j->tint) j->tint(j->over_ctx, puv, j->stride, r * 8, 8);
             if (j->row_done && !j->have_helper) j->row_done(j->row_ctx, r);
             continue;
         }
@@ -362,6 +365,7 @@ static inline void pic_job_rows(pic_job_t *j, int helper) {
         } else {
             nv12_upscale(by, buv, BAND_STRIDE, m->w, 8, dy, duv, j->stride, dw, lh);
         }
+        if (j->tint) j->tint(j->over_ctx, duv, j->stride, r * lh, lh);
         if (j->row_done && !j->have_helper) j->row_done(j->row_ctx, r);
     }
     __atomic_fetch_add(&j->cpu_us, (uint32_t)(ps_clock_us(CLOCK_THREAD_CPUTIME_ID) - c0), __ATOMIC_RELAXED);

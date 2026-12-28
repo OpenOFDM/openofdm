@@ -67,14 +67,19 @@ typedef struct {
 static int (*g_card_there)(const char *) = osd_card_there;     /* host tests put theirs */
 
 /* The font for this flight controller off the card, if there is one, into k->file. Another flight controller's goes */
-static void font_look(osd_worker_t *k) {
+static void font_look(osd_worker_t *k, int colour) {
     char want[sizeof k->want], names[OSD_FONT_TRIES][OSD_NAME_MAX];
-    snprintf(want, sizeof want, "%s/%08x", k->look.font, k->fc);
+    snprintf(want, sizeof want, "%s/%08x", colour ? "*" : k->look.font, k->fc);
     if (strcmp(want, k->want)) {
         snprintf(k->want, sizeof k->want, "%s", want);
         k->told = 0;
         if (k->file.lum) { osd_src_free(&k->file); k->file_is[0] = 0; k->file_gen++; }
     } else if (k->file.lum || k->n % CARD_EVERY) {
+        return;
+    }
+    if (colour) {                                     /* comes with the mod, no card */
+        if (osd_colour_src(&k->file, getenv(OSD_COLOUR_ENV), !osd_fc_bf(k->fc)) == 0) k->file_gen++;
+        else if (!k->told) { fprintf(stderr, "open_ofdm: the colour OSD font cannot be read: the built-in one\n"); k->told = 1; }
         return;
     }
     if (!g_card_there(S.card)) return;
@@ -127,8 +132,9 @@ static void look_once(osd_worker_t *k) {
     const uint32_t fc = __atomic_load_n(&S.fc, __ATOMIC_RELAXED);
     if (fc && fc == k->fc_seen) k->fc = fc;                     /* (one that is not named any more is still the same) */
     k->fc_seen = fc;
-    if (chars == OSD_FONT_FILE && size && (k->fc || ++k->unnamed > FC_WAIT)) font_look(k);
-    else if (chars != OSD_FONT_FILE && k->file.lum) { osd_src_free(&k->file); k->want[0] = 0; k->file_gen++; }
+    const int colour = chars == OSD_FONT_COLOUR, from_file = colour || chars == OSD_FONT_FILE;
+    if (from_file && size && (k->fc || ++k->unnamed > FC_WAIT)) font_look(k, colour);
+    else if (!from_file && k->file.lum) { osd_src_free(&k->file); k->want[0] = 0; k->file_gen++; }
     k->n++;
 
     if (k->old) {

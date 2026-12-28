@@ -16,11 +16,12 @@
 
 #include "tgc.h"
 #include "osd_page.h"
+#include "paths.h"
 #include "../view/osd_card.h"
 #include "../view/osd_draw.h"
 
 static const char *const CHARS[] = { OSD_FONT_LABELS };
-#define NCHARS (OSD_FONT_FILE + 1)
+#define NCHARS (OSD_FONT_COLOUR + 1)
 #define CHARS_NORMAL OSD_FONT_ALL       /* mod.json's default */
 static const char *const EL_LABEL[OSD_EL_COUNT] = { "Satellites", "GPS position", "Altitude", "Home distance", "Home arrow", "Speed",
     "Distance flown", "Battery voltage", "Current", "mAh used", "Timers", "Link quality", "RSSI" };
@@ -45,6 +46,18 @@ typedef struct {
 static const char *g_card = OSD_CARD;
 static int (*g_card_there)(const char *) = osd_card_there;      /* host tests put theirs */
 static uint8_t g_luma[TG_UI_W * TG_UI_H];
+static uint8_t g_chroma[TG_UI_W * TG_UI_H / 2];
+
+/* The sample's dot at x, y as the screen wants it (BT.601 limited, as osd_font.h's colours; grey as it always was) */
+static uint32_t sample_argb(int x, int y) {
+    const int l = g_luma[(size_t)y * TG_UI_W + (size_t)x];
+    const uint8_t *const c = g_chroma + (size_t)(y / 2) * TG_UI_W + (size_t)(x & ~1);
+    const int u = c[0] - 128, v = c[1] - 128;
+    if (!u && !v) return 0xff000000u | 0x010101u * (uint32_t)l;
+    int r = l + ((409 * v) >> 8), g = l - ((100 * u + 208 * v) >> 8), b = l + ((516 * u) >> 8);
+    r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
+    return 0xff000000u | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+}
 
 /* ---- the settings ---- */
 static const char *mod_id(void) {
@@ -204,6 +217,11 @@ static void sample_font(op_t *p) {
         }
         snprintf(p->note, sizeof p->note, there ? "No font for it on the card: built-in" : "No SD card: built-in font");
     }
+    if (p->chars == OSD_FONT_COLOUR) {
+        char path[300];
+        if (osd_colour_src(&p->src, ofdm_file(path, sizeof path, OSD_COLOUR_ASSET), 0) == 0) return;
+        snprintf(p->note, sizeof p->note, "Colour font not installed: built-in");
+    }
     if (osd_src_builtin(&p->src, p->chars, 0) < 0) p->src_is[0] = 0;
 }
 
@@ -213,6 +231,7 @@ static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
     static uint32_t small[TG_UI_W / 2 * (TG_UI_H / 2)];
     uint32_t *const px = tg_ui_pixels(ui);
     for (int y = 0; y < TG_UI_H; y++) memset(g_luma + (size_t)y * TG_UI_W, y < 480 ? 150 - y / 12 : 60 + (y - 480) / 12, TG_UI_W);
+    memset(g_chroma, 128, sizeof g_chroma);
     p->crop_x = 0; p->crop_y = TG_UI_H - h;
     if (p->on) {
         ofdm_osd_t o;
@@ -229,15 +248,20 @@ static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
         p->skin.look = p->look;
         osd_prepare(&o, 1, &p->look);
         osd_draw_rows(g_luma, TG_UI_W, TG_UI_W, TG_UI_H, &o, &p->skin, 0, TG_UI_H, 1);
+        osd_colour_rows(g_chroma, TG_UI_W, TG_UI_W, TG_UI_H, &o, &p->skin, 0, TG_UI_H);
     }
     if (large) {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
-            px[(size_t)(y0 + y) * TG_UI_W + (size_t)(x0 + x)] = 0xff000000u | 0x010101u * g_luma[(size_t)(p->crop_y + y) * TG_UI_W + (size_t)(p->crop_x + x)];
+            px[(size_t)(y0 + y) * TG_UI_W + (size_t)(x0 + x)] = sample_argb(p->crop_x + x, p->crop_y + y);
         return;
     }
     for (int y = 0; y < TG_UI_H / 2; y++) for (int x = 0; x < TG_UI_W / 2; x++) {
-        const uint8_t *const l = g_luma + (size_t)(2 * y) * TG_UI_W + 2 * x;
-        small[(size_t)y * (TG_UI_W / 2) + (size_t)x] = 0xff000000u | 0x010101u * (uint32_t)((l[0] + l[1] + l[TG_UI_W] + l[TG_UI_W + 1]) / 4);
+        uint32_t sum[3] = { 0, 0, 0 };
+        for (int q = 0; q < 4; q++) {
+            const uint32_t c = sample_argb(2 * x + (q & 1), 2 * y + (q >> 1));
+            sum[0] += c >> 16 & 255; sum[1] += c >> 8 & 255; sum[2] += c & 255;
+        }
+        small[(size_t)y * (TG_UI_W / 2) + (size_t)x] = 0xff000000u | (sum[0] / 4) << 16 | (sum[1] / 4) << 8 | sum[2] / 4;
     }
     kit_image(ui, x0, y0, w, h, small, TG_UI_W / 2, TG_UI_H / 2, 0);
 }

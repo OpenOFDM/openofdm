@@ -227,7 +227,7 @@ static void out_band(void *a, int b) {
     if (dx) { memset(buf, 16, PLAY_W * OUT_BAND); memset(c, 128, PLAY_W * OUT_BAND / 2); }
     if (p->look.on) look_rows(&p->look, y, uv, m->w, m->w, SRC_BAND);
     nv12_upscale(y, uv, m->w, m->w, SRC_BAND, buf + dx, c + dx, PLAY_W, p->dw, k);
-    if (p->osd_on) osd_burn_rows(p->burn, buf + dx, PLAY_W, &p->o, top, k);
+    if (p->osd_on) osd_burn_rows(p->burn, buf + dx, c + dx, PLAY_W, &p->o, top, k);
     for (int l = 0; l < k; l++) memcpy(p->to->y + (size_t)(top + l) * st, buf + (size_t)l * PLAY_W, PLAY_W);
     for (int l = 0; l < k / 2; l++) memcpy(p->to->uv + (size_t)(top / 2 + l) * st, c + (size_t)l * PLAY_W, PLAY_W);
 }

@@ -5,6 +5,12 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **OSD: colour icons** (Goggles 3 and N3, not tried on either): *Characters → Colour icons* draws the OSD with a colour
+  font that comes with the mod, no SD card needed: painted icons and raised white letters. It is drawn for Betaflight;
+  with another flight controller only its letters, numbers and punctuation are used.
+- **A font from the SD card may have colours** and is drawn in them; a BMP of 32 bits a dot gives smooth edges. Grey fonts
+  and the built-in ones look as before.
+
 - **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
   It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:
   always 30 at 30 Mbit/s). The CPU load at 60 and 90 is not measured.

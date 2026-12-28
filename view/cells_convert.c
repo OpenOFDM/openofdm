@@ -140,7 +140,7 @@ static void picture(work_t *w, const cells_rec_t *h) {
     if (w->c->osd) {
         ofdm_osd_t o;
         cells_osd(h, &o);
-        osd_burn(w->burn, w->oy, w->ow, w->ow, m->h, &o, w->c->osd_font, w->c->osd_sign, w->c->osd_conf);
+        osd_burn(w->burn, w->oy, w->ouv, w->ow, w->ow, m->h, &o, w->c->osd_font, w->c->osd_sign, w->c->osd_conf);
     }
     w->now.us_decode += t1 - t0;
     w->now.us_draw += us_now() - t1;

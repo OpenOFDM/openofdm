@@ -39,6 +39,7 @@ static inline void osd_burn_make(osd_burn_t *b, int w, int h, int cols, int rows
             free(t);
         }
     }
+    if (chars == OSD_FONT_COLOUR) (void)osd_colour_src(&src, getenv(OSD_COLOUR_ENV), 0);
     if (!src.lum && osd_src_builtin(&src, chars, 0) < 0) return;               /* the plain letters */
     const osd_geom_t g = osd_geom(w, h, cols, rows, &b->skin.look);
     (void)osd_sheet_make(&b->skin.sheet, &src, g.cw, g.ch, osd_luma(&b->skin.look), b->skin.look.outline);
@@ -53,11 +54,12 @@ static inline int osd_burn_begin(osd_burn_t *b, int w, int h, ofdm_osd_t *o, int
     osd_prepare(o, sign, &b->skin.look);
     return 1;
 }
-/* The lines top..top+n of the picture, y = the first of them */
-static inline void osd_burn_rows(const osd_burn_t *b, uint8_t *y, int stride, const ofdm_osd_t *o, int top, int n) {
+/* The lines top..top+n of the picture, y = the first of them, uv = their chroma */
+static inline void osd_burn_rows(const osd_burn_t *b, uint8_t *y, uint8_t *uv, int stride, const ofdm_osd_t *o, int top, int n) {
     (void)osd_draw_rows(y, stride, b->w, b->h, o, &b->skin, top, n, 1);
+    osd_colour_rows(uv, stride, b->w, b->h, o, &b->skin, top, n);
 }
-static inline void osd_burn(osd_burn_t *b, uint8_t *y, int stride, int w, int h, ofdm_osd_t *o, int chars, int sign, const char *conf) {
-    if (osd_burn_begin(b, w, h, o, chars, sign, conf)) osd_burn_rows(b, y, stride, o, 0, h);
+static inline void osd_burn(osd_burn_t *b, uint8_t *y, uint8_t *uv, int stride, int w, int h, ofdm_osd_t *o, int chars, int sign, const char *conf) {
+    if (osd_burn_begin(b, w, h, o, chars, sign, conf)) osd_burn_rows(b, y, uv, stride, o, 0, h);
 }
 #endif
