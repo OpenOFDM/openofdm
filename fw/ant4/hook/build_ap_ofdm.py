@@ -227,6 +227,13 @@ TARGETS = {
 }
 
 
+# The Goggles 3's ultra images (../../assets/ap_ofdm4f2.bin, ap_ofdm4fl2.bin): "ap" / "ap-log" with S2_ULTRA_EARLY, the chunk sent
+# a bank earlier in 4-symbol mode (docs/ULTRA_RACE_VARIANT.md). Built from 449c31a's fw/ant4 with NDK r28.2 and that tree's build
+# stamp, the source they shipped from; without the define that source gives the earlier images byte for byte.
+TARGETS["ap-ultra"] = dict(TARGETS["ap"], out=REPO.parent.parent / "assets" / "ap_ofdm4f2.bin", defs=["-DS2_ULTRA_EARLY=1"])
+TARGETS["ap-ultra-log"] = dict(TARGETS["ap-log"], out=REPO.parent.parent / "assets" / "ap_ofdm4fl2.bin",
+                               defs=[*TARGETS["ap-log"]["defs"], "-DS2_ULTRA_EARLY=1"])
+
 # The Goggles N3's AP images: each one the N3 can pick, with S2_AP_LEVEL (every antenna's level for the HUD) and
 # S2_AP_RELOCK (a weak signal is found again after a loss, hook/s2/s2_relock.h), written
 # straight to ../../assets/ap_ofdm4*_lv.bin. "--target n3level" builds them all. The extra-log images have none: the log
@@ -515,7 +522,7 @@ def main() -> int:
     ap.add_argument("--target", choices=("ap", "ap-plain", "ap-refine", "ap-refine-log", "cp", "cp-fast", "ap-log", "cp-every2", "ap-steady",
                                          "ap-doubt", "ap-steady-doubt",
                                          "ap-steady-log", "ap-steady-refine", "ap-steady-refine-log", "cp-steady", "ap-steady8",
-                                         "ap-steady8-log", "ap-steady8-refine", "ap-steady8-refine-log", "cp-steady8", "all",
+                                         "ap-steady8-log", "ap-steady8-refine", "ap-steady8-refine-log", "cp-steady8", "ap-ultra", "ap-ultra-log", "all",
                                          "n3level", *[k + "-n3level" for k in N3_LEVEL]),
                     default="all",
                     help="Which Cortex-M7 image(s) to build (default: all)")
