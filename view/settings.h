@@ -42,10 +42,11 @@ typedef struct {
     int direct;     /* 1 = front-buffer beam racing directly into active VIDEO0 buffer (Ultra-Race default 1) */
     int race;       /* 0 off, 1 "DSP race", 2 "DSP ultra" (the engine menu; G3, test): radio chunks of 32, 8 or 4 symbols */
     int pll_lock;   /* 1 = closed-loop media0_pll fractional pixel-clock tracking (Ultra-Race default 1, dev.conf pll_lock=0); owns the clock over panel_follow */
-    int pll_ahead;  /* dev.conf pll_ahead=us: genlock margin with the PLL (default 250) */
+    int pll_ahead;  /* dev.conf pll_ahead=us: genlock margin with the PLL (default 250; 150 in ultra with lat_prio) */
     int pll_pct;    /* dev.conf pll_pct=50..99: percentile of what pictures need, with the PLL (default 90, ultra 95) */
     int lat_pin;    /* 1 = busy threads on cores of their own (ultra default 1, dev.conf lat_pin=0) */
     int lat_irq;    /* 1 = the USB host controller's interrupt on core 2, beside the radio reader (ultra default 1, dev.conf lat_irq=0) */
+    int lat_prio;   /* 1 = the receiving thread FIFO 40, the USB reader 41: above DJI's real-time threads (ultra default 1, dev.conf lat_prio=0) */
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
     int lost;       /* 1 = SIGNAL LOST on the last picture after 0.3 s, and only a whole picture ends it */
