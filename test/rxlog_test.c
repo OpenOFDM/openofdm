@@ -2,6 +2,7 @@
 /* The extra reception log: what the AP puts into the packets' spare word (fw/ant4/hook/s2/s2_rxlog.h, its own code) is read
  * again (view/rxlog.h), a burst is told with the steps that came with it, and an image without it changes nothing.
  * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -o t test/rxlog_test.c -lm && ./t */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #define S2_RXLOG 1
