@@ -196,13 +196,10 @@ static void fire_rxdfe_sequencer(uint32_t ant_mask)
     /* Program continuous RX-ON / RXDFE-START timed-event microcode (omits 1 ms shutoff).
      * Includes live-verified stock Band 4 RX-only FEM GPIO commands (0x5200e044..0x5200e050):
      *   - 2-ant (ANT2+3): 0x2101, 0x2948
-     *   - 4-ant (ANT0..3): 0x2103, 0x29d8 (cleared by 0x2900 in s2_amt_lite_rxdfe_stop). */
-    uint32_t fem_b1 = 0u;
+     *   - 4-ant (ANT0..3): 0x2103, 0x29d8 (cleared by 0x2900 in s2_amt_lite_rxdfe_stop).
+     * Bank 1 (0x29nn) as rfic.c has set it: those values unless dev.conf lna = 1 (S2_AMT_LITE_LNA). */
+    uint32_t fem_b1 = s2_amt_lite_rf_fem_b1(ant_mask);
     uint32_t fem_b2 = 0u;
-    if (ant_mask & 0x01u) fem_b1 |= 0x10u;
-    if (ant_mask & 0x02u) fem_b1 |= 0x80u;
-    if (ant_mask & 0x04u) fem_b1 |= 0x08u;
-    if (ant_mask & 0x08u) fem_b1 |= 0x40u;
     if (ant_mask & 0x03u) fem_b2 |= 0x02u;
     if (ant_mask & 0x0cu) fem_b2 |= 0x01u;
     uint32_t seq_on[14] = {

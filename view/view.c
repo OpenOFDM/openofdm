@@ -5766,6 +5766,7 @@ static int viewer_main(int argc, char **argv) {
     g_iq_live = set.iq_live && !g_iq_mode && !set.iq_rec && !g_quiet;      /* the recorder needs the time for its card */
     g_iq_port = set.iq_port;
 #if TG_TUNE_LAYOUT == 2
+    if (set.lna >= 0) s2_radio_set_lna(set.lna);    /* dev.conf lna; test.txt's wins */
     const int s2_key = n3_s2_test_keys();
     if (g_n3_steadier >= 0) {
         set.follow = set.follow_fast = 1;
@@ -5778,6 +5779,9 @@ static int viewer_main(int argc, char **argv) {
 #endif
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
     if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;      /* (--agc-max wins) */
+#if TG_TUNE_LAYOUT != 2
+    s2_radio_set_lna(-1);                       /* only DSP's L1C knows it, below */
+#endif
     if (picked != OFDM_ENGINE_E3T) {
         dsp_files_t files = { ap_path, cp_path, use_l1c_lite ? l1c_path : NULL, boot_path, rpc_path, 2, 0 };
         if (picked == OFDM_ENGINE_DSP4) {       /* its own firmware, unless one was given */
@@ -5811,6 +5815,10 @@ static int viewer_main(int argc, char **argv) {
             s2_radio_set_bits16(wide);
             s2_radio_set_chunk(wide || TG_PANEL_FIXED ? 0 : set.race);
             s2_radio_set_ant_sides(TG_PANEL_FIXED || l1c_path != l1c_std ? -1 : set.side_ant);    /* Goggles 3, our L1C */
+#if TG_TUNE_LAYOUT != 2
+            /* dev.conf lna = 1: the external receive amplifiers on (issue #28); fw/ant4w's L1C has them on anyway */
+            s2_radio_set_lna(TG_PANEL_FIXED || wide || l1c_path != l1c_std ? -1 : set.lna == 1);
+#endif
             if (set.race && !wide) fprintf(stderr, "open_ofdm (s2): race mode: %s (%d-symbol chunks)\n", set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8);
             if (fol && ofdm_dsp4_doubts(&set)) fprintf(stderr, "open_ofdm (s2): with the slicer's doubts (%s)\n", files.rpc);
             files.ants = 4;

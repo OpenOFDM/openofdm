@@ -13,6 +13,10 @@ enum s2_amt_lite_status s2_amt_lite_rf_start(const volatile struct s2_amt_lite_t
                                              uint32_t *rf_reg_check);
 void s2_amt_lite_rf_set_sides(uint32_t sides, int running); /* S2_AMT_LITE_ANT_SIDES */
 uint32_t s2_amt_lite_rf_sides(void);
+void s2_amt_lite_rf_lna_init(void);                          /* main(): lna off */
+void s2_amt_lite_rf_set_lna(uint32_t on, uint32_t byp_trims); /* S2_AMT_LITE_LNA, before START */
+uint32_t s2_amt_lite_rf_lna_state(void);
+uint32_t s2_amt_lite_rf_fem_b1(uint32_t mask);               /* Bank 1 (0x5200c814) for these antennas */
 enum s2_amt_lite_status s2_amt_lite_rf_set_gain(uint32_t ant_mask, int32_t gain_ant2_db,
                                                 int32_t gain_ant3_db);
 enum s2_amt_lite_status s2_amt_lite_cal_dcoc(uint32_t ant_mask, uint32_t mode,

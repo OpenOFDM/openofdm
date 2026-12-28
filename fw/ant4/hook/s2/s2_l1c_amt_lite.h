@@ -25,7 +25,12 @@ enum s2_amt_lite_command {
     S2_AMT_LITE_SET_NCO = 8,         /* args: nco_step, 0, 0 */
     S2_AMT_LITE_SET_RX_TRIM = 9,     /* args: packed 4 x int8 Band 4 LUT step trims (A0..A3), 0, 0 */
     S2_AMT_LITE_CAL_DCOC = 10,       /* args: ant_mask (0=active), mode (0=cal, 1=reset 0x08), 0 */
-    /* 20..23 are the N3's (ant4u/) */
+    /* 20..22 are the N3's (ant4u/) */
+    /* ours, as the N3's of the same number: the external receive amplifiers (dev.conf lna = 1). a0 = 0: on, bypassed for a
+     * strong signal; 1: as before (the image's start); a1 = the factory gain trims for a bypassed amplifier, four int8 in
+     * gain steps. Taken at the next START. a0 = 3: only asks. reserved_ext = bypassed antennas in bits 0..3, bit 4 on, and in
+     * bits 8.., 14.., 20.., 26.. how often each antenna changed over since START (at most 63) */
+    S2_AMT_LITE_LNA = 23,
     S2_AMT_LITE_ANT_SIDES = 24,      /* ours. args: S2_ANT_SIDES_*, 0, 0. Kept until the image is loaded anew */
 };
 

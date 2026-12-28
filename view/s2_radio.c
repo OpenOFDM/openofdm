@@ -718,6 +718,64 @@ static void s2_n3_dc_diag(uint32_t ant_mask) {
 }
 #endif
 
+#if TG_TUNE_LAYOUT != 2
+/* Goggles 3, DSP's L1C (fw/ant4/): dev.conf lna = 1 turns the external receive amplifiers on (S2_AMT_LITE_LNA, issue #28).
+ * -1: another L1C, nothing sent or read; 0: as before, nothing sent (the image starts so), only Bank 1 read for the log */
+static int g_s2_lna = -1;
+
+void s2_radio_set_lna(int v) { g_s2_lna = v < 0 ? -1 : v == 1; }
+
+/* Before START, with lna = 1: on, with the factory trims for while one is bypassed (amt.bin, as s2_ucal_before) */
+static void s2_lna_set(int freq_mhz) {
+    if (g_s2_lna != 1) return;
+    int8_t byp[4] = { 0, 0, 0, 0 };
+    int known = 0;
+    if (!env_off("OFDM_NO_AMT_TRIM")) {
+        const char *path = getenv("OFDM_AMT_BIN");
+        if (!path || !path[0]) path = "/cali/sdr/nvram/amt.bin";
+        uint8_t buf[AMT_TRIM_FILE_MIN];
+        size_t got = 0;
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            got = fread(buf, 1, sizeof buf, f);
+            fclose(f);
+        }
+        known = amt_trim_parse_lna(f ? buf : NULL, got, freq_mhz, 1, byp);
+    }
+    struct s2_usb_rsp r;
+    const int ok = s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, 0u, amt_trim_pack(byp), 0u, &r, NULL, 0u) == 0 &&
+                   r.status == 0u;
+    fprintf(stderr, "s2_radio: receive amplifiers: lna = 1 (on, bypassed from -1 dB, on again from +9 dB)%s, bypass trims%s "
+            "[%+d %+d %+d %+d] steps, gain at most 39 dB\n", ok ? "" : " NO ANSWER", known ? "" : " (not read, 0)",
+            byp[0], byp[1], byp[2], byp[3]);
+}
+
+/* After START and at the end: Bank 1's pins (0x5200c814) and what they mean per antenna (DJI's patterns, fw/ant4/hook/l1c/
+ * rfic.c s2_amt_lite_rf_fem_b1); with lna = 1 also how often each changed over */
+static void s2_lna_log(const char *when) {
+    if (g_s2_lna < 0) return;
+    struct s2_usb_rsp b1, r;
+    if (s2_rpc(g_s2.fd, S2_USB_OP_READ32, 0x5200c814u, 0u, 0u, 0u, &b1, NULL, 0u) != 0 || b1.status != 0u) {
+        fprintf(stderr, "s2_radio: receive amplifiers %s: unread\n", when);
+        return;
+    }
+    static const uint8_t pins[4] = { 0x01u, 0x02u, 0x18u, 0xc0u }, on[4] = { 0x01u, 0x02u, 0x08u, 0x40u },
+                         byp[4] = { 0x00u, 0x00u, 0x18u, 0xc0u };
+    char ants[64];
+    int o = 0;
+    for (unsigned a = 0; a < 4u; a++) {
+        const unsigned p = b1.v0 & pins[a];
+        o += snprintf(ants + o, sizeof ants - (size_t)o, " A%u %s", a, p == on[a] ? "on" : p == byp[a] ? "bypassed" : "?");
+    }
+    char moves[64] = "";
+    if (g_s2_lna == 1 && s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, 3u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u &&
+        s2_rpc(g_s2.fd, S2_USB_OP_READ32, S2_AMT_LITE_MAILBOX_GLOBAL + 0xccu, 0u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u)
+        snprintf(moves, sizeof moves, ", changed over A0 %u A1 %u A2 %u A3 %u", (r.v0 >> 8) & 63u, (r.v0 >> 14) & 63u,
+                 (r.v0 >> 20) & 63u, r.v0 >> 26);
+    fprintf(stderr, "s2_radio: receive amplifiers %s (lna = %d): 5200c814=%02x:%s%s\n", when, g_s2_lna, b1.v0 & 0xffu, ants, moves);
+}
+#endif
+
 int s2_radio_tune(int freq_mhz, int band_narrow, int two_ant, int gain_db, int use_nco, int do_iqmc) {
     if (g_s2.fd < 0 || g_s2.streaming) return -1;
     struct s2_usb_rsp rsp;
@@ -757,6 +815,8 @@ int s2_radio_tune(int freq_mhz, int band_narrow, int two_ant, int gain_db, int u
         s2_n3_rf_pins();                    /* before START: the front end's pins reach the amplifiers */
         s2_n3_adc_set();
         s2_n3_lna_set(freq_mhz);
+#else
+        s2_lna_set(freq_mhz);
 #endif
         s2_ant_sides_set();
         if (s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_START, 0u, 0u, 0u, &rsp, NULL, 0u) != 0 ||
@@ -776,6 +836,9 @@ int s2_radio_tune(int freq_mhz, int band_narrow, int two_ant, int gain_db, int u
         const uint32_t tuned_nco_step = rsp.v2;
         usleep(5000);
         s2_ant_sides_log();
+#if TG_TUNE_LAYOUT != 2
+        s2_lna_log("at start");
+#endif
 #if TG_TUNE_LAYOUT == 2
         if (getenv("OFDM_DC_DIAG")) s2_n3_dc_diag(ant_mask);
 #endif
@@ -1038,9 +1101,12 @@ int s2_radio_start(int two_ant, int auto_fe) {
         if (top) a3 |= ((uint32_t)(uint8_t)(int8_t)top) << S2_DEMOD_HOLD_SHIFT;
     }
 #else
-    } else if (g_s2_opts.agc_max_db > 0 && g_s2_opts.agc_max_db < 45) {
+    } else {
+        int top = g_s2_opts.agc_max_db > 0 && g_s2_opts.agc_max_db < 45 ? g_s2_opts.agc_max_db : 0;
+        /* lna = 1, as the N3's: with the amplifiers on, the noise alone is taken for an overload from 40 dB up */
+        if (g_s2_lna == 1 && (top == 0 || top > 39)) top = 39;
         /* the same bits without S2_DEMOD_GAIN_HOLD: the AGC's top (fw/ant4/ images; the others never read them then) */
-        a3 |= ((uint32_t)(uint8_t)(int8_t)g_s2_opts.agc_max_db) << S2_DEMOD_HOLD_SHIFT;
+        if (top) a3 |= ((uint32_t)(uint8_t)(int8_t)top) << S2_DEMOD_HOLD_SHIFT;
     }
 #endif
     struct s2_usb_rsp rsp;
@@ -1209,6 +1275,8 @@ void s2_radio_stop(void) {
         }
 #if TG_TUNE_LAYOUT == 2
         if (g_s2.amt_lite) s2_n3_lna_log("at the end");
+#else
+        if (g_s2.amt_lite) s2_lna_log("at the end");
 #endif
     }
 }

@@ -58,6 +58,15 @@ with and without on an N3 (2026-12-23: about 10 dB more signal at one weak spot)
 
 ## Changed here
 
+**The external receive amplifiers** (dev.conf `lna=1`, [issue #28](https://github.com/OpenOFDM/openofdm/issues/28), not tried
+on the goggles). `hook/l1c/rfic.c` wrote `0x5200c814` = `d8` with four antennas, all amplifiers bypassed by DJI's patterns.
+With `S2_AMT_LITE_LNA` (23, as the N3's) before START it drives them as earlynerd's `../ant4w/hook/l1c/rfic.c` of PR #14:
+`4b`, each bypassed at -1 dB and on again from +9 dB, the gain table from 27 dB while bypassed (with the factory trim for that
+state), the pads of RF GPIO 0..25 routed (put back when it is off again); `hook/l1c/rxdfe.c` sends the same pins in its
+sequencer command. Without the command the image writes what it wrote before. The AP images are not changed: the L1C keeps
+their dB the same over the 18 dB step, as on the N3, which runs these AP images with the same logic. Test:
+`../../test/lna_fem_test.c`.
+
 **Weights that follow.** In motion the reflections change all the time, and differently for every carrier. With this change
 the CP corrects the channel of every antenna with each bank of 4 symbols, instead of building the weights anew from time to
 time, and publishes new weights about every third bank.
