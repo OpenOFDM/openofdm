@@ -7,6 +7,7 @@
 #endif
 
 #include "s2_radio.h"
+#include "s2_ring.h"
 #include "load.h"
 #include "tg_contract.h"
 #include "../gen/tg_open_ofdm_contract.h"    /* TG_TUNE_LAYOUT */
@@ -43,14 +44,12 @@ typedef struct {
     pthread_t       th;
 
     uint8_t        *ring;      /* S2_RING_SLOTS * S2_DEMOD_CHUNK_DBT_SZ */
-    uint32_t        chunk_sz;  /* what one URB brings: 3840 / 4736 B (8-sym Race Mode) or 15360 / 18944 B (32-sym) */
-    uint32_t        chunk_syms;/* symbols per URB: 8 or 32 */
+    uint32_t        chunk_sz;  /* what one URB brings: 1920 (4-sym), 3840 (8-sym), or 15360 (32-sym) */
+    uint32_t        chunk_syms;/* symbols per URB: 4, 8 or 32 */
     int             has_doubts;/* 1 when URB carries chunk_syms x 112 B slicer doubts after packets */
     uint64_t        came[S2_RING_SLOTS];       /* when, us */
-    uint32_t        head;      /* producer slot */
-    uint32_t        tail;      /* consumer slot */
-    pthread_mutex_t mu;
-    pthread_cond_t  cv;
+    s2_ring_t       rb;        /* lock-free SPSC futex ring (#74.4) */
+    pthread_mutex_t mu;        /* cold-path stats snapshot */
 
     s2_radio_stats_t st;
     struct s2_ofdm_telem telem;
@@ -311,7 +310,6 @@ int s2_radio_open(const char *dsp_boot_path, const char *dsp_rpc_path) {
     g_s2.fd = fd;
     g_s2.iface = iface;
     pthread_mutex_init(&g_s2.mu, NULL);
-    pthread_cond_init(&g_s2.cv, NULL);
 
     /* Detect standalone L1C AMT Lite mailbox at 0x71200000 before checking CP <-> stock L1C IPC. */
     struct s2_usb_rsp rsp;
@@ -438,6 +436,7 @@ int s2_radio_open(const char *dsp_boot_path, const char *dsp_rpc_path) {
         s2_radio_drop();
         return -1;
     }
+    s2_ring_init(&g_s2.rb, g_s2.ring, g_s2.came, S2_RING_SLOTS, (uint32_t)S2_DEMOD_CHUNK_DBT_SZ);
     return 0;
 }
 
@@ -950,10 +949,8 @@ static void *s2_reader_fn(void *arg) {
     const uint32_t csz = g_s2.chunk_sz ? g_s2.chunk_sz : (uint32_t)S2_DEMOD_CHUNK_SZ;
     uint8_t *urb_mem = (uint8_t *)malloc((size_t)S2_NURBS * S2_DEMOD_CHUNK_DBT_SZ);
     if (!urb_mem) {
-        pthread_mutex_lock(&g_s2.mu);
-        g_s2.st.failed = 1;
-        pthread_cond_broadcast(&g_s2.cv);
-        pthread_mutex_unlock(&g_s2.mu);
+        __atomic_store_n(&g_s2.st.failed, 1, __ATOMIC_RELEASE);
+        s2_ring_close(&g_s2.rb);
         return NULL;
     }
 
@@ -1016,20 +1013,12 @@ static void *s2_reader_fn(void *arg) {
         last_rx = now_us();
 
         if ((uint32_t)reaped->actual_length == csz) {
-            pthread_mutex_lock(&g_s2.mu);
-            uint32_t used = g_s2.head - g_s2.tail;
-            if (used < S2_RING_SLOTS) {
-                uint32_t slot = g_s2.head & (S2_RING_SLOTS - 1u);
-                memcpy(g_s2.ring + (size_t)slot * S2_DEMOD_CHUNK_DBT_SZ, reaped->buffer, csz);
-                g_s2.came[slot] = last_rx;
-                __atomic_store_n(&g_s2.head, g_s2.head + 1u, __ATOMIC_RELEASE);
-                g_s2.st.chunks++;
-                g_s2.st.syms += g_s2.chunk_syms ? g_s2.chunk_syms : S2_DEMOD_CHUNK_SYMS;
-                pthread_cond_signal(&g_s2.cv);
+            if (s2_ring_push(&g_s2.rb, reaped->buffer, csz, last_rx)) {
+                __atomic_fetch_add(&g_s2.st.chunks, 1u, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&g_s2.st.syms, g_s2.chunk_syms ? g_s2.chunk_syms : S2_DEMOD_CHUNK_SYMS, __ATOMIC_RELAXED);
             } else {
-                g_s2.st.ring_drops++;
+                __atomic_fetch_add(&g_s2.st.ring_drops, 1u, __ATOMIC_RELAXED);
             }
-            pthread_mutex_unlock(&g_s2.mu);
         }
 
         if (!stop_sent && !g_s2.stop_req) {
@@ -1053,10 +1042,8 @@ static void *s2_reader_fn(void *arg) {
     }
 
     free(urb_mem);
-    pthread_mutex_lock(&g_s2.mu);
-    if (fail) g_s2.st.failed = 1;
-    pthread_cond_broadcast(&g_s2.cv);
-    pthread_mutex_unlock(&g_s2.mu);
+    if (fail) __atomic_store_n(&g_s2.st.failed, 1, __ATOMIC_RELEASE);
+    s2_ring_close(&g_s2.rb);
     return NULL;
 }
 
@@ -1071,14 +1058,14 @@ int s2_radio_start(int two_ant, int auto_fe) {
                                           : (2u | S2_DEMOD_TRACK_RECOVER));
     const int dc_hole = abs(radio_s2_lo_khz()) < 250 ? 1 : 0;   /* the receiver's DC still in the hole */
     const int do_hold = (g_s2_opts.gain_hold_db != S2_GAIN_HOLD_OFF) ? 1 : 0;
-    const int fast_chunk  = g_s2_chunk_mode >= 1 && !env_off("OFDM_NO_FAST_CHUNK");
-    const int ultra_chunk = fast_chunk && g_s2_chunk_mode >= 2 && !env_off("OFDM_NO_ULTRA_CHUNK");
+    const int fast_chunk   = g_s2_chunk_mode >= 1 && !env_off("OFDM_NO_FAST_CHUNK");
+    const int ultra_chunk  = fast_chunk && g_s2_chunk_mode >= 2 && !env_off("OFDM_NO_ULTRA_CHUNK");
     uint32_t a0 = ant_mask
                 | S2_FFT_FLAG_SHL3
                 | (auto_fe ? S2_FFT_FLAG_AUTO_FE : 0u)
                 | (track << S2_DEMOD_TRACK_SHIFT)
-                | (ultra_chunk          ? S2_DEMOD_ULTRA_CHUNK : 0u)
-                | (fast_chunk           ? S2_DEMOD_FAST_CHUNK  : 0u)
+                | (ultra_chunk          ? S2_DEMOD_ULTRA_CHUNK  : 0u)
+                | (fast_chunk           ? S2_DEMOD_FAST_CHUNK   : 0u)
                 | (g_s2_opts.slip       ? S2_DEMOD_SLIP       : 0u)
                 | (g_s2_opts.level      ? S2_DEMOD_LEVEL      : 0u)
                 | (g_s2_opts.catchup    ? S2_DEMOD_CATCHUP    : 0u)
@@ -1115,7 +1102,7 @@ int s2_radio_start(int two_ant, int auto_fe) {
         fprintf(stderr, "s2_radio: DEMOD_STREAM start failed st=0x%08x\n", rsp.status);
         return -1;
     }
-    /* v1 = the AP's chunk: 4, 8 or 32 x 480 B (or 480 + 112 B with doubt images); legacy APs ignore micro-chunk bits */
+    /* v1 = the AP's chunk: 2, 4, 8 or 32 x 480 B (or 480 + 112 B with doubt images); legacy APs ignore micro-chunk bits */
     if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA_SZ) {
         g_s2.chunk_sz = (uint32_t)S2_DEMOD_ULTRA_SZ; g_s2.chunk_syms = S2_DEMOD_ULTRA_SYMS; g_s2.has_doubts = 0;
     } else if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA_DBT_SZ) {
@@ -1148,12 +1135,12 @@ int s2_radio_start(int two_ant, int auto_fe) {
             (rsp.v3 & S2_DEMOD_RSP_GAIN_HOLD) ? " gain_hold=1" : "");
 
     pthread_mutex_lock(&g_s2.mu);
-    g_s2.head = g_s2.tail = 0u;
+    s2_ring_reset(&g_s2.rb);
     g_s2.stop_req = 0;
-    g_s2.st.failed = 0;
-    g_s2.st.chunks = 0u;
-    g_s2.st.syms = 0u;
-    g_s2.st.ring_drops = 0u;
+    __atomic_store_n(&g_s2.st.failed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_s2.st.chunks, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_s2.st.syms, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_s2.st.ring_drops, 0u, __ATOMIC_RELAXED);
     g_s2.streaming = 1;
     pthread_mutex_unlock(&g_s2.mu);
 
@@ -1167,44 +1154,31 @@ int s2_radio_start(int two_ant, int auto_fe) {
 }
 
 const struct s2_ofdm_sym_pkt *s2_radio_next(int timeout_ms, size_t *out_count) {
-    pthread_mutex_lock(&g_s2.mu);
-    if (g_s2.tail == g_s2.head && g_s2.streaming && !g_s2.st.failed) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec  += timeout_ms / 1000;
-        ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&g_s2.cv, &g_s2.mu, &ts);
-    }
-    if (g_s2.tail == g_s2.head) {
-        pthread_mutex_unlock(&g_s2.mu);
+    const uint8_t *slot_ptr = s2_ring_peek(&g_s2.rb, g_s2.streaming ? timeout_ms : 0, NULL);
+    if (!slot_ptr) {
         if (out_count) *out_count = 0u;
         return NULL;
     }
-    uint32_t slot = g_s2.tail & (S2_RING_SLOTS - 1u);
-    const struct s2_ofdm_sym_pkt *p =
-        (const struct s2_ofdm_sym_pkt *)(g_s2.ring + (size_t)slot * S2_DEMOD_CHUNK_DBT_SZ);
-    pthread_mutex_unlock(&g_s2.mu);
     if (out_count) *out_count = g_s2.chunk_syms ? g_s2.chunk_syms : S2_DEMOD_CHUNK_SYMS;
-    return p;
+    return (const struct s2_ofdm_sym_pkt *)slot_ptr;
 }
 
-uint64_t s2_radio_came(void) { return g_s2.came[g_s2.tail & (S2_RING_SLOTS - 1u)]; }
+uint64_t s2_radio_came(void) {
+    return g_s2.came[__atomic_load_n(&g_s2.rb.tail, __ATOMIC_RELAXED) & (S2_RING_SLOTS - 1u)];
+}
 
 uint32_t s2_radio_depth(void) {
-    return __atomic_load_n(&g_s2.head, __ATOMIC_ACQUIRE) - __atomic_load_n(&g_s2.tail, __ATOMIC_RELAXED);
+    return s2_ring_depth(&g_s2.rb);
 }
 
 const uint8_t *s2_radio_doubts(void) {
     if (!g_s2.has_doubts || !g_s2.ring) return NULL;
     const size_t pkt_bytes = (size_t)(g_s2.chunk_syms ? g_s2.chunk_syms : S2_DEMOD_CHUNK_SYMS) * sizeof(struct s2_ofdm_sym_pkt);
-    return g_s2.ring + (size_t)(g_s2.tail & (S2_RING_SLOTS - 1u)) * S2_DEMOD_CHUNK_DBT_SZ + pkt_bytes;
+    return g_s2.ring + (size_t)(__atomic_load_n(&g_s2.rb.tail, __ATOMIC_RELAXED) & (S2_RING_SLOTS - 1u)) * S2_DEMOD_CHUNK_DBT_SZ + pkt_bytes;
 }
 
 void s2_radio_done(void) {
-    pthread_mutex_lock(&g_s2.mu);
-    if (g_s2.tail != g_s2.head) __atomic_store_n(&g_s2.tail, g_s2.tail + 1u, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_s2.mu);
+    s2_ring_pop(&g_s2.rb);
 }
 
 void s2_radio_stats(s2_radio_stats_t *out) {
@@ -1212,6 +1186,10 @@ void s2_radio_stats(s2_radio_stats_t *out) {
     pthread_mutex_lock(&g_s2.mu);
     *out = g_s2.st;
     pthread_mutex_unlock(&g_s2.mu);
+    out->chunks     = __atomic_load_n(&g_s2.st.chunks, __ATOMIC_RELAXED);
+    out->syms       = __atomic_load_n(&g_s2.st.syms, __ATOMIC_RELAXED);
+    out->ring_drops = __atomic_load_n(&g_s2.st.ring_drops, __ATOMIC_RELAXED);
+    out->failed     = __atomic_load_n(&g_s2.st.failed, __ATOMIC_ACQUIRE);
 }
 
 int s2_radio_telem(struct s2_ofdm_telem *out) {
@@ -1297,10 +1275,10 @@ void s2_radio_close(void) {
     (void)ioctl(g_s2.fd, USBDEVFS_RELEASEINTERFACE, &g_s2.iface);
     close(g_s2.fd);
     g_s2.fd = -1;
+    s2_ring_destroy(&g_s2.rb);
     free(g_s2.ring);
     g_s2.ring = NULL;
     pthread_mutex_destroy(&g_s2.mu);
-    pthread_cond_destroy(&g_s2.cv);
 }
 
 void s2_radio_drop(void) {
@@ -1314,10 +1292,10 @@ void s2_radio_drop(void) {
     (void)ioctl(g_s2.fd, USBDEVFS_RELEASEINTERFACE, &g_s2.iface);
     close(g_s2.fd);
     g_s2.fd = -1;
+    s2_ring_destroy(&g_s2.rb);
     free(g_s2.ring);
     g_s2.ring = NULL;
     pthread_mutex_destroy(&g_s2.mu);
-    pthread_cond_destroy(&g_s2.cv);
 }
 
 static uint32_t s2_read32(int fd, uint32_t addr) {
