@@ -7,9 +7,12 @@
 #include "../gen/tg_open_ofdm_contract.h"
 int  trim_open(void);           /* 0: the clock can be moved, and runs at its own rate; -1: not the PLL that is known, nothing to do;
                                  * -2: it is, and could not be reached. Nothing was touched then */
-void trim_set(double ppm);      /* faster by that much than its own rate; ignored beyond TRIM_MOST, and while not open */
+int  trim_open_native(void);    /* N3 standard DSP and 16-bit DSP, restricted to ±100 ppm */
+int  trim_recover(void);        /* like trim_open, with a marker left by a killed viewer */
+int  trim_set(double ppm);      /* 1 if applied, 0 if rejected or readback failed */
 void trim_own(void);            /* its own rate; one register write, may be called from a crash handler */
-void trim_close(void);          /* its own rate, and unmapped */
+int  trim_close(void);          /* 1 if restored, unmapped either way */
+#define N3_TRIM_MOST 100.0
 #define TRIM_MOST ((double)TG_CLOCK_MOST_PPM)
 /* The slowest: a panel whose own mode is 60.000 Hz (the N3) needs base_ppm more for a camera of 59.94; elsewhere -TRIM_MOST */
 #define TRIM_LEAST ((double)((TG_CLOCK_BASE_PPM < 0 ? TG_CLOCK_BASE_PPM : 0) - TG_CLOCK_MOST_PPM))

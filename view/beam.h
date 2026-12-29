@@ -1,32 +1,33 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* When the panel takes the next picture, from the times it let go of the ones before; and whether a picture that is
- * still being written can go to it already: the panel reads 1080 rows in 9.6 ms, so the last row is the one to watch. */
+ * still being written can go to it already. */
 #ifndef OFDM_BEAM_H
 #define OFDM_BEAM_H
 #include <math.h>
 #include <stdint.h>
-
-/* The panel's own numbers. A goggles whose panel timing stays DJI's (the N3: an LCD of 60 Hz) takes them from the
- * contract; the G3's OLED is the one without it, and in the tests on a computer */
-#if !defined(TG_PANEL_FIXED) && defined(__ANDROID__)
+#ifndef TG_PANEL_FIXED
 #include "../gen/tg_open_ofdm_contract.h"
 #endif
-#if defined(TG_PANEL_FIXED) && TG_PANEL_FIXED
-#define BEAM_PIXELS  (TG_PANEL_KHZ / 1000.0)                        /* a us */
-#define BEAM_ROW     (TG_PANEL_H / BEAM_PIXELS)                     /* us a line */
-#define BEAM_PERIOD  (TG_PANEL_V * BEAM_ROW)                        /* us, its refresh */
-#define BEAM_LAST    ((TG_PANEL_BLANK + 1040) * BEAM_ROW)           /* from the sync until the panel reads the last band */
+
+#define BEAM_LINES   1080
+#define BEAM_PIXELS  (TG_PANEL_KHZ / 1000.0) /* pixels per us */
+#if TG_PANEL_FIXED
+/* The N3 stays in DJI's 60 Hz mode. Budget to the start of the last 16-line band.
+ * The latch and writer allowances below are estimates pending bench measurements. */
+#define BEAM_ROW     (TG_PANEL_H / BEAM_PIXELS)
+#define BEAM_PERIOD  (TG_PANEL_V * BEAM_ROW)
+#define BEAM_LAST    ((TG_PANEL_BLANK + BEAM_LINES - 16) * BEAM_ROW)
 #else
-#define BEAM_PIXELS  237.6      /* a us */
-#define BEAM_ROW     8.986      /* us a line */
-#define BEAM_PERIOD  10000.0    /* us, the panel's native 100 Hz */
+#define BEAM_ROW     8.986
+#define BEAM_PERIOD  10000.0    /* us, the G3's native 100 Hz */
 #define BEAM_LAST    9500       /* from the sync until the panel reads the last band of rows */
 #endif
 #define BEAM_LATCH   1500       /* handed over later than this before the sync, it waits for the next one (seen: 1.2 ms) */
 #define BEAM_MARGIN  1500       /* for a writer that is held up; every us of it is latency. With 2500 one picture in 370 was late */
 #define BEAM_STEADY  20
+#define BEAM_OLD     200000.0   /* us without a reliable refresh */
 
-/* at: a sync, us; own: the refresh we gave the panel (genlock.h), 0: its 100 Hz */
+/* at: a sync, us; own: the refresh we gave the panel (genlock.h), 0: native */
 typedef struct { double at, period, own; int steady; } beam_t;
 
 static inline double beam_nominal(const beam_t *b) { return b->own > 0.0 ? b->own : BEAM_PERIOD; }
@@ -35,8 +36,11 @@ static inline double beam_last(double row) { return row > 0.0 ? BEAM_LAST / BEAM
 
 /* t: when a picture was let go of, which is at a sync or shortly after */
 static inline void beam_seen(beam_t *b, uint64_t t) {
-    if (b->period < 1.0) { b->period = beam_nominal(b); b->at = (double)t; b->steady = 0; return; }
     const double d = (double)t - b->at;
+    if (b->period < 1.0 || (TG_PANEL_FIXED && d >= BEAM_OLD)) {
+        b->period = beam_nominal(b); b->at = (double)t; b->steady = 0;
+        return;
+    }
     if (d < 0.5 * b->period) return;
     const double n = (double)(int64_t)(d / b->period + 0.5), err = d - n * b->period;
     if (n > 200.0 || err > 1500.0 || err < -1500.0) {
@@ -94,9 +98,13 @@ static inline int beam_took(const double *t, int n, double T, double was) {
     return 2 * old < n - 1;
 }
 
+static inline int beam_ready(const beam_t *b, uint64_t now) {
+    return b->steady >= BEAM_STEADY && b->period > 0.0 && (!TG_PANEL_FIXED || (double)now - b->at < BEAM_OLD);
+}
+
 /* The first sync at least `ahead` us after now; 0: not known */
 static inline uint64_t beam_sync(const beam_t *b, uint64_t now, int ahead) {
-    if (b->steady < BEAM_STEADY) return 0;
+    if (!beam_ready(b, now)) return 0;
     const double d = (double)now + ahead - b->at;
     if (d > 2e6) return 0;
     const double n = d <= 0.0 ? 0.0 : (double)((int64_t)(d / b->period) + 1);
@@ -115,7 +123,6 @@ static inline int beam_go(const beam_t *b, uint64_t now, uint64_t end) {
 
 /* A picture that is smaller than the panel and in its middle, one line to one (Picture: Native): `top` black lines above it, as
  * screen.c puts the plane, and as many below. The panel is through with it that much sooner. */
-#define BEAM_LINES 1080
 static inline int beam_top(int h) { return h < BEAM_LINES ? ((BEAM_LINES - h) / 2) & ~1 : 0; }
 static inline double beam_last_of(double row, int h) {
     return beam_last(row) - (BEAM_LINES - h - beam_top(h)) * (row > 0.0 ? row : BEAM_ROW);

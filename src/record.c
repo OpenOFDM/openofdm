@@ -101,6 +101,7 @@ static int rate(int set, uint32_t *num, uint32_t *den)
 
 static int all_is_on(void)
 {
+    if (TG_PANEL_FIXED) return 0;    /* Native 60 Hz on the N3 does not use the G3 recorder override. */
     char v[4] = "";
     H->cfg_get(NULL, "rec_all", v, sizeof v);
     return v[0] == '1';

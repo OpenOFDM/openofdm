@@ -36,7 +36,9 @@
 #include "tg_contract.h"
 #include "tg_open_ofdm_contract.h"
 #include "tg_status.h"
+#ifdef TG_FILE_STREAM_SOCKET   /* The N3 SDK at 79b643f predates link streams. */
 #include "tg_stream.h"
+#endif
 #include "../paths.h"
 
 #include "ch_memo.h"
@@ -782,6 +784,25 @@ static int poll_client_commands(iq_cap_ctx_t *ctx, int rfd, int wfd, int is_sock
     return 0;
 }
 
+static int link_listen(void) {
+#ifdef TG_FILE_STREAM_SOCKET
+    return tg_stream_listen("open_ofdm");
+#else
+    return -1;
+#endif
+}
+
+static void link_close(int fd) {
+#ifdef TG_FILE_STREAM_SOCKET
+    if (fd < 0) return;
+    char spath[256];
+    if (tg_stream_path("open_ofdm", spath, sizeof spath) == 0) unlink(spath);
+    close(fd);
+#else
+    (void)fd;
+#endif
+}
+
 static void accept_new_clients(iq_cap_ctx_t *ctx) {
     handle_udp_discovery(ctx);
 
@@ -791,6 +812,7 @@ static void accept_new_clients(iq_cap_ctx_t *ctx) {
     if (has_client) return;
     announce(ctx);
 
+#ifdef TG_FILE_STREAM_SOCKET
     /* 1. Check Tinkerglass USB-C Link Stream (`run/open_ofdm/stream.sock`) */
     if (ctx->ls_stream >= 0) {
         int sfd = tg_stream_accept(ctx->ls_stream, 0);
@@ -816,6 +838,7 @@ static void accept_new_clients(iq_cap_ctx_t *ctx) {
         }
     }
 
+#endif
     /* 2. Legacy Tinkerglass v0.4.0 FunctionFS raw bulk (/dev/usb-ffs/tgv/ep1 & ep2): only with OFDM_IQ_FFS=1.
      * Its probe read blocks for ever once the endpoint is up (FunctionFS ignores O_NONBLOCK there), which
      * stopped every later accept; the endpoints also belong to the video interface other mods use. */
@@ -1326,7 +1349,7 @@ int run_iq_capture(int freq_mhz, int band_sel, int gain_db, const char *hook_pat
     }
 
     /* Open USB-C Link stream + TCP + UDP discovery listeners */
-    ctx.ls_stream = tg_stream_listen("open_ofdm");
+    ctx.ls_stream = link_listen();
     ctx.ls_tcp    = open_tcp_listener(ctx.tcp_port);
     ctx.ls_udp    = open_udp_discovery(TGIQ_DISC_PORT);
     fprintf(stderr, "open_ofdm_iq: listeners stream_fd=%d tcp_fd=%d(:%d) udp_fd=%d(:%d)\n",
@@ -1476,11 +1499,7 @@ int run_iq_capture(int freq_mhz, int band_sel, int gain_db, const char *hook_pat
     close_client_locked(&ctx);
     pthread_mutex_unlock(&ctx.mu);
 
-    if (ctx.ls_stream >= 0) {
-        char spath[256];
-        if (tg_stream_path("open_ofdm", spath, sizeof spath) == 0) unlink(spath);
-        close(ctx.ls_stream);
-    }
+    link_close(ctx.ls_stream);
     if (ctx.ls_tcp >= 0) close(ctx.ls_tcp);
     if (ctx.ls_udp >= 0) close(ctx.ls_udp);
 
@@ -1531,7 +1550,7 @@ int iq_tap_start(int freq_mhz, int gain_db, int tcp_port, volatile int *stop_fla
     pthread_cond_init(&ctx->cv, NULL);
     ctx->ring = (iq_slot_t *)calloc(IQ_RING_SLOTS, sizeof(iq_slot_t));
     if (!ctx->ring) { free(ctx); return -1; }
-    ctx->ls_stream = tg_stream_listen("open_ofdm");
+    ctx->ls_stream = link_listen();
     ctx->ls_tcp    = open_tcp_listener(ctx->tcp_port);
     ctx->ls_udp    = open_udp_discovery(TGIQ_DISC_PORT);
     fprintf(stderr, "open_ofdm_iq: video + IQ: listeners stream_fd=%d tcp_fd=%d(:%d) udp_fd=%d(:%d)\n",
@@ -1596,11 +1615,7 @@ void iq_tap_stop(void) {
     pthread_mutex_lock(&ctx->mu);
     close_client_locked(ctx);
     pthread_mutex_unlock(&ctx->mu);
-    if (ctx->ls_stream >= 0) {
-        char spath[256];
-        if (tg_stream_path("open_ofdm", spath, sizeof spath) == 0) unlink(spath);
-        close(ctx->ls_stream);
-    }
+    link_close(ctx->ls_stream);
     if (ctx->ls_tcp >= 0) close(ctx->ls_tcp);
     if (ctx->ls_udp >= 0) close(ctx->ls_udp);
     g_tap = NULL;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* The pixel clock is media0_pll / 10, a PLL with a fraction of 24 bits: 38.4 MHz * (M + F / 2^24) / N / P1 / P2. Only F is
+/* The pixel clock is media0_pll / 10 (G3) or / 16 (N3). PLL: 38.4 MHz * (M + F / 2^24) / N / P1 / P2. Only F is
  * written, one word; the kernel's own driver (dji_clk_pll, version 0x20) writes it the same way, without stopping the
  * PLL, and never does after boot (dji,no-change-rate). One step of F is 0.001 ppm. The same PLL is the reference of the
  * DSI link, the front camera's clock and the second display path: they move with it, by no more than crystals differ.
@@ -37,15 +37,49 @@ static int words(const char *path, uint32_t *w, int n) {
     return 0;
 }
 
-/* The only place that writes. No libm, stdio or lock: trim_own() runs it in a signal handler */
-static void put(int32_t f) {
-    volatile uint32_t *r = __atomic_load_n(&T.reg, __ATOMIC_ACQUIRE);
-    if (!r || f < 0 || f > FRACTION) return;
-    const uint32_t was = r[2], is = (was & ~(uint32_t)FRACTION) | (uint32_t)f;
-    if (is != was) r[2] = is;
+/* N3 01.00.0900: VOP0 pix_clk -> main pixel gate -> clk_div10[15:8] -> media0_pll_clk (/2).
+ * Check the actual route as well as the rate. Phandles are local to the device tree. */
+#ifndef N3_TREE
+#define N3_TREE "/proc/device-tree/"
+#endif
+#define N3_DIV N3_TREE "clocks/clk_div10/"
+#define N3_PIX N3_DIV "main_pixel_clk_div/"
+#define N3_GATE N3_TREE "clocks/vo_clk_gate0/lcdc_main_pixelclk/"
+#define N3_HALF N3_TREE "clocks/media0_pll_clk/"
+static int property(const char *path, uint32_t expected) {
+    uint32_t v;
+    return !words(path, &v, 1) && v == expected;
 }
 
-int trim_open(void) {
+static int n3_route(void) {
+    uint32_t vop[8], gate, div, half, pll, ref, reg[2];
+    return !words(N3_TREE "soc/vop_lcdc@f3480000/vop_lcdc0/clocks", vop, 8) &&
+           !words(N3_GATE "phandle", &gate, 1) && gate && vop[0] == gate &&
+           !words(N3_PIX "phandle", &div, 1) && div && property(N3_GATE "clocks", div) &&
+           !words(N3_DIV "reg", reg, 2) && reg[0] == 0xf5e44000 && reg[1] == 4096 &&
+           property(N3_DIV "dji,reg-shift", 0x1dc) && property(N3_PIX "dji,bit-shift", 8) && property(N3_PIX "dji,bit-width", 8) &&
+           !words(N3_HALF "phandle", &half, 1) && half && property(N3_PIX "clocks", half) &&
+           property(N3_HALF "clock-div", 2) && property(N3_HALF "clock-mult", 1) &&
+           !words(NODE "phandle", &pll, 1) && pll && property(N3_HALF "clocks", pll) &&
+           !words(N3_TREE "clocks/clk_tcxo/phandle", &ref, 1) && ref && property(NODE "clocks", ref);
+}
+
+static int n3_native(volatile uint32_t *r) {
+    return r[0] == 0xbd24103d && (r[(0x1dc - 0x124) / 4] & 0xff00) == 0x0700;
+}
+
+/* The only place that writes. No libm, stdio or lock: trim_own() runs it in a signal handler */
+static int put(int32_t f) {
+    volatile uint32_t *r = __atomic_load_n(&T.reg, __ATOMIC_ACQUIRE);
+    if (!r || f < 0 || f > FRACTION) return 0;
+    if (TG_PANEL_FIXED && (r[0] != 0xbd24103d || (f != T.own && !n3_native(r)))) return 0;
+    const uint32_t was = r[2], is = (was & ~(uint32_t)FRACTION) | (uint32_t)f;
+    if (TG_PANEL_FIXED && (was > (uint32_t)(T.own + T.most) || was < (uint32_t)(T.own + T.least))) return 0;
+    if (is != was) r[2] = is;
+    return !TG_PANEL_FIXED || r[2] == is;
+}
+
+static int open_pll(int recover, int native) {
     uint32_t reg[2], shift[4], version, rate, tcxo;
     if (T.reg) { trim_own(); return 0; }
     if (words(NODE "reg", reg, 2) || words(NODE "dji,reg-shift", shift, 4) || words(NODE "dji,clk-version", &version, 1) ||
@@ -53,6 +87,11 @@ int trim_open(void) {
         access(NODE TG_CLOCK_FIXED, F_OK) != 0 || (reg[0] & 0xfff) || reg[1] < 16 || reg[1] > 0x10000 || (shift[0] & 3) ||
         shift[0] > reg[1] - 16 || shift[2] != shift[0] + 8 || shift[3] != shift[0] + 12) {
         fprintf(stderr, "trim: no PLL as expected in the device tree\n");
+        return -1;
+    }
+    if (TG_PANEL_FIXED && (reg[0] != 0xf5e44000 || reg[1] != 4096 || shift[0] != 0x124 || shift[1] != 0x128 ||
+            tcxo != 38400000 || rate != 2376000000u || !n3_route())) {
+        fprintf(stderr, "trim: unverified N3 pixel clock route, left alone\n");
         return -1;
     }
     const int fd = open(TG_CLOCK_MEM, O_RDWR | O_SYNC | O_CLOEXEC);
@@ -72,10 +111,14 @@ int trim_open(void) {
         if (own >= span && own <= 1 - span && fabs(now / rate - 1) <= (TRIM_MOST - TRIM_LEAST) * 1e-6) {
             T.own = (int32_t)lround(own * 16777216.0);
             T.a_ppm = (M + own) * 16.777216;
-            T.most = (int32_t)(TRIM_MOST * T.a_ppm) + 1;
-            T.least = (int32_t)(TRIM_LEAST * T.a_ppm) - 1;
+            T.most = (int32_t)((native ? N3_TRIM_MOST : TRIM_MOST) * T.a_ppm) + 1;
+            T.least = native ? -T.most : (int32_t)(TRIM_LEAST * T.a_ppm) - 1;
             ok = 1;
         }
+    }
+    if (TG_PANEL_FIXED && ok) {
+        ok = n3_native(r) && T.own == 0xe00000 && (b == 0xe00000 ||
+             (recover && b >= (uint32_t)(T.own + T.least) && b <= (uint32_t)(T.own + T.most)));
     }
     if (!ok) {
         fprintf(stderr, "trim: the PLL reads %08x %08x, not %u Hz: left alone\n", a, b, rate);
@@ -84,11 +127,16 @@ int trim_open(void) {
     }
     T.map = m; T.size = reg[1];
     __atomic_store_n(&T.reg, r, __ATOMIC_RELEASE);
-    trim_own();                         /* a run that was killed may have left it moved */
+    if (!put(T.own)) { trim_close(); return -1; }
+    if (TG_PANEL_FIXED) fprintf(stderr, "trim: N3 media0_pll 2376000000 / 2 / 8 verified, native fraction 0xe00000\n");
     return 0;
 }
 
-void trim_set(double ppm) {
+int trim_open(void) { return open_pll(0, 0); }
+int trim_open_native(void) { return open_pll(0, 1); }
+int trim_recover(void) { return open_pll(1, 0); }
+
+int trim_set(double ppm) {
     /* With -ffast-math the compiler takes it that there is no NaN and drops a test for one: the bits are compared, as it
      * finds them in memory. Without the sign they are in the order of the numbers, inf and NaN above all */
     const double most = -TRIM_LEAST;          /* the larger of the two; each end is looked at in steps below */
@@ -96,17 +144,18 @@ void trim_set(double ppm) {
     uint64_t top;
     v.d = ppm;
     memcpy(&top, &most, sizeof top);
-    if (!T.reg || (v.u & ~(1ull << 63)) > top) return;
+    if (!T.reg || (v.u & ~(1ull << 63)) > top) return 0;
     const int32_t by = (int32_t)lround(ppm * T.a_ppm);
-    if (by < T.least || by > T.most) return;
-    put(T.own + by);
+    if (by < T.least || by > T.most) return 0;
+    return put(T.own + by);
 }
 
 void trim_own(void) { put(T.own); }
 
-void trim_close(void) {
-    if (!T.reg) return;
-    trim_own();
+int trim_close(void) {
+    if (!T.reg) return 1;
+    const int ok = put(T.own);
     __atomic_store_n(&T.reg, NULL, __ATOMIC_SEQ_CST);
     munmap(T.map, T.size);
+    return ok;
 }

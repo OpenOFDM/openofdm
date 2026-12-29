@@ -29,9 +29,10 @@ void screen_stats(screen_stats_t *s);   /* the flip times (us) start anew */
 screen_buf_t *screen_front(void);
 void screen_rows(screen_buf_t *b, int row0, int row1);
 int  screen_vsync(void);                /* waits for the panel's next vertical sync; -1: cannot tell */
-/* The panel's refresh: pixels in a row and rows, both with blanking, at 237.6 MHz. Near 59.94 or 50 Hz after
- * screen_open(), which changes it if need be; screen_close() puts it back. -1: it is not known how. */
+/* Pixels per row and rows including blanking, at TG_PANEL_KHZ. -1 if unknown. */
 int  screen_timing(int *h, int *v);
+int  screen_stop_native(void);          /* output only, leave DJI timing in place */
+int  screen_native(void);               /* N3: verify all native timing words under screen_panel_begin */
 /* A new one takes effect while the panel stands still: stop, then start. The first vertical sync that screen_vsync()
  * sees comes one refresh of the timing before and about SCREEN_START us after the call to start, or SCREEN_START_NEW if the
  * new one differs (measured with the picture running). With the radio running too, 28 of 62 came SCREEN_START_FAST us after
@@ -45,7 +46,7 @@ int  screen_start(void);
 int  screen_refresh(void);              /* the panel's, us */
 int  screen_is_ours(void);              /* the panel has, or may have, a timing of ours */
 int  screen_tick(void);                 /* waits for a vertical sync and notes it, for when no pictures are handed over */
-void screen_rhythm(double own);         /* the panel was set to this refresh (us): its rhythm is learnt anew; 0: its own 100 Hz.
+void screen_rhythm(double own);         /* the panel was set to this refresh (us): its rhythm is learnt anew; 0: native.
                                          * If the panel goes on as before all the same, screen_beam() says so in `own` */
 int  screen_own_rate(void);             /* back to the panel's 100 Hz, if it has a timing of ours */
 #define SCREEN_H100 2135                /* what those are */

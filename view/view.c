@@ -101,6 +101,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "genlock.h"
 #include "panel_clock.h"
 #include "display_sync.h"
+#include "n3_follow.h"
 #include "ofdm_tables.h"
 #include "settings.h"
 #include "scan_pick.h"
@@ -641,6 +642,8 @@ static int      g_diversity = 1;
 static int      g_aspect = 0;      /* 0 = 16:9 fullscreen (1920x1080), 1 = native 1:1, 2 = as high, in the camera's shape */
 static uint64_t g_look = 0;        /* look_pack() of the picture's look, 0: as it comes (look.h) */
 static int      g_match = 1;       /* the panel at the camera's rate (genlock.h) */
+static int      g_n3_standard;  /* fixed for this viewer, standard or 16-bit DSP on N3 */
+static int      g_n3_follow;
 static int      g_rows = 1;        /* which of the panel's timings at that rate: gl_timing_rows */
 static int      g_match_first = 0; /* the panel before the pictures and the recorder (panel_first.h) */
 static int      g_video_mode = 0;  /* menu Video mode, ofdm_dsp_set_mode */
@@ -721,6 +724,8 @@ static const char *hud_mode_name(int id) { return id > 0 && id <= OFDM_NUM_MODES
 static struct {
     pthread_mutex_t mu;
     genlock_t g;
+    n3_follow_t n3;                          /* panel thread only, keep through same-channel radio restarts */
+    double n3_ppm;
     uint64_t seen;                                             /* the last picture that could be shown so */
     int plain;                                                 /* pictures come, but as a whole (setting, mode) */
     int quit;
@@ -801,7 +806,7 @@ static void hud_sample(hud_in_t *in) {
         beam_t b;
         screen_beam(&b);
         pthread_mutex_lock(&G.mu);
-        if (!G.quit && !G.plain && G.seen && now < G.seen + WARN_LOST_US) sync_text(in->sync, sizeof in->sync, &G.g, &b);
+        if (!G.quit && !G.plain && G.seen && now < G.seen + WARN_LOST_US) sync_text(in->sync, sizeof in->sync, &G.g, &b, now, g_n3_standard);
         else snprintf(in->sync, sizeof in->sync, "SYNC --");
         pthread_mutex_unlock(&G.mu);
     }
@@ -851,14 +856,15 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_aspect, set->aspect, __ATOMIC_RELAXED);
     __atomic_store_n(&g_early, set->early, __ATOMIC_RELAXED);
     __atomic_store_n(&g_match, set->match, __ATOMIC_RELAXED);
-    const int sync = set->match && set->early;
+    __atomic_store_n(&g_n3_follow, set->panel_follow, __ATOMIC_RELAXED);
+    const int sync = !g_n3_standard && set->match && set->early;
     __atomic_store_n(&g_manual_sync, sync && set->manual_sync, __ATOMIC_RELAXED);
 #if !TG_CAPS_REC_KEY
     /* live: the claim of OK follows at the next lease (a popup gives it back and takes it again, screen.c) */
     __atomic_store_n(&g_rec_hold, set->rec_hold_ok, __ATOMIC_RELAXED);
     __atomic_store_n(&screen_claims_ok, g_iq_mode || set->rec_hold_ok, __ATOMIC_RELAXED);
 #endif
-    __atomic_store_n(&g_sync_offset, sync && set->sync_offset, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sync_offset, (g_n3_standard || set->match) && set->early && set->sync_offset, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rows, set->panel_rows, __ATOMIC_RELAXED);
     __atomic_store_n(&g_match_first, set->match_first, __ATOMIC_RELAXED);
     /* the N3's LCD has one timing, 60 Hz (contract.json "panel".fixed): never 90 Hz, whatever Video mode or dev.conf say */
@@ -1294,7 +1300,7 @@ _Static_assert((int)GL_CLOCK == TG_CLOCK_MOST_PPM, "genlock.h and the contract d
 
 /* Caller holds G.mu. The rate is known from before, so the panel can be set soon after the first pictures */
 static int panel_soon(uint64_t now) {
-    return __atomic_load_n(&g_match, __ATOMIC_RELAXED) && !screen_is_away() && __atomic_load_n(&g_match_first, __ATOMIC_RELAXED) && (G.g.known || G.has_rate) &&
+    return !g_n3_standard && __atomic_load_n(&g_match, __ATOMIC_RELAXED) && !screen_is_away() && __atomic_load_n(&g_match_first, __ATOMIC_RELAXED) && (G.g.known || G.has_rate) &&
            !G.g.set && !G.g.off && !G.plain && G.first && now - G.first < PF_SOON && __atomic_load_n(&g_ground, __ATOMIC_RELAXED) != 0;
 }
 
@@ -1485,6 +1491,96 @@ static void lat_pin_threads(int pin, int prio) {
     closedir(d);
 }
 
+static int n3_enabled(int rec) {
+    return !g_stop && !screen_is_away() && __atomic_load_n(&g_match, __ATOMIC_RELAXED) &&
+           __atomic_load_n(&g_early, __ATOMIC_RELAXED) && !__atomic_load_n(&g_direct, __ATOMIC_RELAXED) &&
+           (__atomic_load_n(&g_hud_word, __ATOMIC_ACQUIRE) & (1ull << 26)) &&
+           n3_allowed(__atomic_load_n(&g_ground, __ATOMIC_RELAXED), __atomic_load_n(&g_armed, __ATOMIC_RELAXED), rec);
+}
+
+/* Caller holds the panel lease. No mode or timing changes. Always enable
+ * output again, even if the driver reported an error while stopping. */
+static int n3_align(double at, const char *rec_file) {
+    double delay = 0.0;
+    int ok = 0;
+    for (int attempt = 1; attempt <= 4; attempt++) {
+        pthread_mutex_lock(&G.mu);
+        const int live = !G.quit && !G.plain && G.g.every == 1 && G.seen && now_us() < G.seen + GL_OLD;
+        pthread_mutex_unlock(&G.mu);
+        if (!live || !n3_enabled(word_read(rec_file))) { ok = 0; break; }
+        ok = screen_stop_native() == 0;
+        if (ok) {
+            const double start = n3_start(now_us(), at, delay);
+            for (double d; (d = start - now_us()) > 0.0;) if (d > 200.0) usleep((useconds_t)(d - 100.0));
+        }
+        if (screen_start() || !ok) { ok = 0; break; }
+        double t[PANEL_SYNCS];
+        (void)screen_vsync();            /* the first notification can be stale */
+        int n = 0;
+        for (int i = 0; i < 2 * PANEL_SYNCS && n < PANEL_SYNCS; i++)
+            if (screen_vsync() == 0) t[n++] = n3_error(now_us(), at);
+        if (n != PANEL_SYNCS) { ok = 0; break; }
+        gl_sort(t, PANEL_SYNCS);
+        const double missed = t[PANEL_SYNCS / 2];
+        fprintf(stderr, "open_ofdm: N3 align try=%d target=%.3fms error=%+.3fms\n", attempt, N3_TARGET / 1000, missed / 1000);
+        if (n3_close(missed)) break;
+        delay += missed;
+        ok = 0;
+    }
+    screen_rhythm(0.0);                 /* discard callbacks from before the restart */
+    return ok;
+}
+
+static int n3_tick(n3_follow_t *s, const char *rec_file, int changed) {
+    const int rec = word_read(rec_file);
+    const int lease = screen_panel_begin() == 0;
+    int h, v;
+    const int enabled = lease && !screen_timing(&h, &v) && h == TG_PANEL_H && v == TG_PANEL_V && n3_enabled(rec);
+    const int follow = __atomic_load_n(&g_n3_follow, __ATOMIC_RELAXED);
+    beam_t b;
+    screen_beam(&b);
+    const uint64_t now = now_us();
+    pthread_mutex_lock(&G.mu);
+    G.rec = rec;
+    if (changed) G.g = (genlock_t){0};
+    const int quit = G.quit;
+    const int locked = (__atomic_load_n(&g_hud_word, __ATOMIC_ACQUIRE) & (1ull << 26)) != 0;
+    const int picture = !quit && !G.plain && G.seen && now < G.seen + GL_OLD;
+    const int attempted = s->attempted;
+    const int action = n3_action(s, &G.g, &b, now, locked, enabled && picture, follow);
+    const double at = gl_sync(&G.g);
+    const int starting = !s->loop.then;
+    const double ppm = action == N3_TRACK ? n3_correct(s, &G.g, b, now) : 0.0;
+    pthread_mutex_unlock(&G.mu);
+
+    if (!attempted && s->attempted)
+        fprintf(stderr, "open_ofdm: N3 align initial=%+.3fms restart=%d follow=%d\n",
+                n3_error(b.at, at) * 1e-3, action == N3_ALIGN, follow);
+    if (action == N3_TRACK && !s->failed) {
+        if ((starting && !screen_native()) || (!panel_clock_is_open() && !panel_clock_open_native())) {
+            s->failed = 1;
+            s->loop = (genlock_t){0};
+            fprintf(stderr, "open_ofdm: N3 clock unavailable, alignment only\n");
+        } else if (!panel_clock_set(ppm)) {
+            s->loop = (genlock_t){0};    /* ownership changed, resume from zero */
+        } else if (starting) fprintf(stderr, "open_ofdm: N3 follow target=%.3fms fit=%+.1fppm\n",
+                                    N3_TARGET * 1e-3, gl_fit(BEAM_PERIOD, s->loop.per));
+    } else if (s->loop.then) {
+        panel_clock_own();
+        s->loop = (genlock_t){0};
+        fprintf(stderr, "open_ofdm: N3 clock restored%s\n", s->failed ? ", no response to correction" : "");
+    }
+    if (action == N3_ALIGN) {
+        s->aligned = n3_align(at, rec_file);
+        if (!s->aligned) fprintf(stderr, "open_ofdm: N3 alignment failed, leaving native clock\n");
+    }
+    if (lease) screen_panel_end();
+    pthread_mutex_lock(&G.mu);
+    G.n3_ppm = s->failed ? 0.0 : s->loop.clock;
+    pthread_mutex_unlock(&G.mu);
+    return quit;
+}
+
 static void *panel_fn(void *arg) {
     (void)arg;                                  /* (the live context: its pictures are hud_sample's now) */
     pin_core(-1);
@@ -1514,6 +1610,11 @@ static void *panel_fn(void *arg) {
                 if (pin || prio) lat_pin_threads(pin, prio);
                 if (irq) lat_irq_move();
             }
+        }
+        if (g_n3_standard) {
+            if (n3_tick(&G.n3, rec_file, direct != was_direct || native != was_native)) return NULL;
+            was_direct = direct; was_native = native;
+            continue;
         }
         screen_beam(&bm);
         int say;
@@ -1653,6 +1754,18 @@ static void panel_measure(const ofdm_mode_t *m, uint64_t t_begin, double need, d
     const double T0 = panel_cycle_us(m);
     pthread_mutex_lock(&G.mu);
     G.plain = !gl_can(T0, !TG_PANEL_FIXED && __atomic_load_n(&g_panel_90, __ATOMIC_RELAXED));     /* 60 Hz, or 90 with panel_90 (not the N3) */
+    if (g_n3_standard) {
+        if (G.plain) {
+            if (G.g.T0) G.g = (genlock_t){0};
+            G.seen = 0;
+        } else {
+            sync_fixed_measure(&G.g, T0, (double)t_begin, need, panel_every(m));
+            if (G.g.would > 0.0) G.g.req = G.g.every == 1 && __atomic_load_n(&g_match, __ATOMIC_RELAXED) ? N3_TARGET : G.g.would;
+            G.seen = now_us();
+        }
+        pthread_mutex_unlock(&G.mu);
+        return;
+    }
     if (G.plain) { pthread_mutex_unlock(&G.mu); return; }
     const int other = T0 != G.g.T0;
     double ppm;
@@ -1675,7 +1788,7 @@ typedef struct {
     int           strip_us;                                    /* the rows come in strips: the last one's first row is there so much later than it would be */
     uint64_t      sync;                                        /* with pushed: when the panel starts to read it */
     double        row, need;                                   /* genlock.h: a row of the panel at the camera's rate, us */
-    double        panel;                                       /* the same of the panel as it runs, 0: its 100 Hz (gl_runs) */
+    double        panel;                                       /* the same of the panel as it runs, 0: native (gl_runs) */
     int           own;                                         /* it runs at that rate */
     int           slow;                                        /* the rows come slower than the panel reads them */
     double        from;                                        /* with both: no refresh before this one (gl_not_before) */
@@ -1767,12 +1880,13 @@ static void *pic_worker_fn(void *arg) {
 
     pthread_t panel_th;
     pthread_mutex_lock(&G.mu);
-    if (!G.keep) {                                             /* else the camera is expected where it was */
+    if (g_n3_standard && !G.keep) G.n3 = (n3_follow_t){0};
+    if (g_n3_standard || !G.keep) {                           /* else the camera is expected where it was */
         char path[300];
         memset(&G.g, 0, sizeof G.g); memset(&G.pf, 0, sizeof G.pf);
-        gl_lock(&G.g, panel_clock_is_open());               /* (panel_fn gave it its own rate) */
+        gl_lock(&G.g, !g_n3_standard && panel_clock_is_open());
         G.held = 0; G.first = 0; G.has_rate = 0;
-        rates_read(&G.rates, rates_path(path, sizeof path));
+        if (!g_n3_standard) rates_read(&G.rates, rates_path(path, sizeof path));
     }
     G.quit = G.plain = G.keep = 0; G.seen = 0;
     __atomic_store_n(&g_sync_request, 0, __ATOMIC_RELAXED);
@@ -1963,7 +2077,7 @@ static void *pic_worker_fn(void *arg) {
  * before the end); usb2pic, usb2sync: from the USB block (E3T: 0.8 ms of samples, DSP: 1.25 ms of symbols) that a picture
  * begins with to its beginning being found, and to that refresh (mean, longest); row: from a row's cells being there to the
  * row being drawn (mean, longest); early: handed over before the last row; late: of those, with a row written after the panel read it */
-static void pic_times(pic_worker_t *w, char *out, size_t n) {
+static void pic_times(pic_worker_t *w, char *out, size_t n, int locked) {
     pthread_mutex_lock(&w->mu);
     const double k = w->n_pic ? 1e-3 / w->n_pic : 0.0;
     snprintf(out, n, "pic/2s=%u tail=%.1f max=%.1f push=%.1f cpu=%.1fms ab=%llu inl=%u", w->n_pic, w->us_tail * k,
@@ -1981,6 +2095,10 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
     at = strlen(out);
     const double c = w->n_came ? 1e-3 / w->n_came : 0.0;
     snprintf(out + at, n - at, " usb2pic=%.2f usb2sync=%.2f/%.2fms", w->us_came * c, w->us_shown * c, w->us_shown_max * 1e-3);
+    if (g_n3_standard) {
+        at = strlen(out);
+        snprintf(out + at, n - at, " samples=%u pops=%u skipped=%u", w->n_came, ss.shown, ss.dropped);
+    }
     w->n_came = w->us_came = w->us_shown = w->us_shown_max = 0;
     at = strlen(out);
     snprintf(out + at, n - at, " row=%.2f/%.2fms", w->n_row ? w->us_row * 1e-3 / w->n_row : 0.0, w->us_row_max * 1e-3);
@@ -1997,10 +2115,16 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
              ss.flip_max * 1e-3);
     pthread_mutex_lock(&G.mu);
     at = strlen(out);
-    snprintf(out + at, n - at, " panel=%d/%d cam=%+.1fppm/%ds slack=%.1fms held=%u gnd=%d", G.g.set, G.g.sets, gl_ppm(&G.g), G.g.m, G.g.set ? G.g.slack * 1e-3 : 0.0, G.held, __atomic_load_n(&g_ground, __ATOMIC_RELAXED));
+    char offset[112];
+    if (g_n3_standard) sync_fixed_log(offset, sizeof offset, &G.g, &bm, now_us(), locked && !G.plain && G.seen && !G.quit);
+    else snprintf(offset, sizeof offset, "slack=%.1fms", G.g.set ? G.g.slack * 1e-3 : 0.0);
+    snprintf(out + at, n - at, " panel=%d/%d cam=%+.1fppm/%ds %s held=%u gnd=%d", G.g.set, G.g.sets, gl_ppm(&G.g), G.g.m, offset, G.held, __atomic_load_n(&g_ground, __ATOMIC_RELAXED));
     at = strlen(out);
     snprintf(out + at, n - at, " rec=%d ref=%d want=%.2fms", G.rec, G.pf.refused, G.g.req * 1e-3);
-    if (G.g.pll_lock) {                                         /* race-ultra: the PLL genlock has the panel's clock */
+    if (g_n3_standard) {
+        at = strlen(out);
+        snprintf(out + at, n - at, " n3trim=%+.1fppm need=%.2fms", G.n3_ppm, G.g.would * 1e-3);
+    } else if (G.g.pll_lock) {                                  /* race-ultra: the PLL genlock has the panel's clock */
         at = strlen(out);
         snprintf(out + at, n - at, " pll=%+.1fppm", G.g.pll_clock);
     } else if (panel_clock_is_open()) {                        /* ppm: as it runs, of that learnt; 0: found of no use */
@@ -2206,7 +2330,7 @@ static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, c
             screen_beam(&bm);
             uint64_t s_show = 0;
             int torn = 0;
-            if (bm.steady >= BEAM_STEADY && bm.period > 0.0 && inl->need > 0.0 && inl->t_row0) {
+            if (beam_ready(&bm, t) && inl->need > 0.0 && inl->t_row0) {
                 const double k = ceil((inl->need - bm.at) / bm.period);
                 s_show = (uint64_t)(bm.at + k * bm.period);
                 torn = (double)s_show - bm.period > (double)inl->t_row0;
@@ -3305,7 +3429,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
 #endif
     char iq_key[300];
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));      /* left by a recorder that was killed */
-    panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
+    panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);
     hud_ui_read(cfg_path);                                     /* (the status page before the HUD runs) */
     look_set(&set);
     __atomic_store_n(&g_show_osd, access(cfg_path, F_OK) == 0 ? set.osd : show_osd, __ATOMIC_RELAXED);
@@ -4428,7 +4552,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 uint32_t df = usb_frames - prev_usb; prev_usb = usb_frames;
                 const uint64_t log_shown = __atomic_load_n(&lctx.shown_frames, __ATOMIC_RELAXED);
                 /* cyc: the hook's packer, core cycles a sample; its budget at 620 MHz and 20.48 MS/s is about 30 */
-                char logline[2600], pt[520], lk[128], cost[112];
+                char logline[2600], pt[640], lk[128], cost[112];
                 /* blk: how late the radio's blocks come (block_late.h), mean and longest; cost: the unpacking of a block and the
                  * tracking, turning and equalizing of a symbol, us, with what interrupted them. A symbol lasts 39 us */
                 double late_mean, late_most;
@@ -4439,7 +4563,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                          (double)(st.rot_us - cost_was.rot_us) * per, (double)(st.eq_us - cost_was.eq_us) * per);
                 cost_was = st;
                 n_syms = 0.0; us_unpack = n_unpack = 0;
-                pic_times(&pic, pt, sizeof pt);
+                pic_times(&pic, pt, sizeof pt, st.locked);
                 link_line(&pic, &st.evm, &evm_was, lk, sizeof lk);
                 snprintf(logline, sizeof logline,
                          "open_ofdm: %dMHz ant=%d usb/2s=%u ovr=%u rlost=%llu qdrop=%u cyc=%.1f ucyc=%.1f cpcyc=%.1f g=%ddB pk=%u locked=%d conj=%d cp=%.2f hr=%.2f pil=%.2f d=%d mode=%s frames=%llu shown=%llu rep=%llu evm=%.1fdB cf=%.0fkHz pauses=%u paused=%llu drop=%llu apwr=%u,%u,%u,%u %s lag=%.1fms feq=%u osd=%d/%llu/%llu st=%02x/%u gains=%u low=%u clip=%u stall=%u/%u rx=%s dc=%d%s%s\n",
@@ -4767,7 +4891,8 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     ofdm_settings_t set;
     const char *cfg_path = TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE;
     ofdm_settings_read(cfg_path, &set);
-    panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
+    g_n3_standard = TG_PANEL_FIXED && !set.race && !set.direct && !set.pll_lock && set.engine == OFDM_ENGINE_DSP4;
+    panel_clock_start(PANEL_CLOCK_MARK, g_n3_standard || set.panel_follow || set.pll_lock);
     hud_ui_read(cfg_path);                                     /* (the status page before the HUD runs) */
     if (!set.read) set.osd = show_osd;
     int back = 0;               /* the stock radio at the end: 0, or -1 */
@@ -5179,8 +5304,8 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     const ofdm_osd_t *osd = ofdm_dsp_osd(fe);
                     /* rt: of the symbols sent in this time how many arrived demodulated; 100 % is keeping up */
                     const double sent = (double)(now - logged) * ofdm_band_msps(band) / OFDM_T;
-                    char logline[1500], pt[520], lk[128];
-                    pic_times(&pic, pt, sizeof pt);
+                    char logline[1500], pt[640], lk[128];
+                    pic_times(&pic, pt, sizeof pt, st.locked);
                     link_line(&pic, &st.evm, &evm_was, lk, sizeof lk);
                     /* pwr: the mean power in the band; ng: symbols the radio calls bad. pics: short of cells/of more than a
                      * row, with symbols kept that look like none (how many), with skipped ones (how many); symbols that came

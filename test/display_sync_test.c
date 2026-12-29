@@ -32,7 +32,7 @@ int main(void) {
                     .req = 5240, .would = 5240 };
     beam_t b = { .own = g.T0, .steady = BEAM_STEADY, .at = gl_sync(&g) + 10300 };
     char text[24];
-    sync_text(text, sizeof text, &g, &b);
+    sync_text(text, sizeof text, &g, &b, now, 0);
     assert(!strcmp(text, "SYNC +10.3 MS"));
     for (int i = 0; i < GL_BAD; i++) gl_watch(&g, &b);
     assert(gl_panel(&g, &b, 1, -1, now) == GL_HELD);
@@ -44,15 +44,15 @@ int main(void) {
     assert(sync_blocked(&g, &b, 1, 0, REC_WAITS, now, request));
     assert(sync_blocked(&g, &b, 1, 0, REC_OFF, now, now - 1000000));
     b.at = gl_sync(&g) - 420;
-    sync_text(text, sizeof text, &g, &b);
+    sync_text(text, sizeof text, &g, &b, now, 0);
     assert(!strcmp(text, "SYNC -0.4 MS"));
     b.steady = 0;
     assert(sync_blocked(&g, &b, 1, 0, REC_OFF, now, request));
-    sync_text(text, sizeof text, &g, &b);
+    sync_text(text, sizeof text, &g, &b, now, 0);
     assert(!strcmp(text, "SYNC --"));
     b.steady = BEAM_STEADY;
     b.own = 0;
-    sync_text(text, sizeof text, &g, &b);
+    sync_text(text, sizeof text, &g, &b, now, 0);
     assert(!strcmp(text, "SYNC --"));
     g.m = 0;
     assert(sync_blocked(&g, &b, 1, 0, REC_OFF, now, request));

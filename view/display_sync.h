@@ -39,9 +39,43 @@ static inline const char *sync_blocked(const genlock_t *g, const beam_t *b, int 
     return NULL;
 }
 
-/* Same sign and wrap as slack= in the log. A free-running display has no fixed offset. */
-static inline void sync_text(char *out, size_t n, const genlock_t *g, const beam_t *b) {
-    if (!g->set || !g->m || g->wrong || g->away || g->strays || b->own <= 0.0 || b->steady < BEAM_STEADY) {
+/* A fixed panel is observed at its native rate. Never seed the fit from another
+ * session or keep the old line and deadlines across a gap in usable pictures. */
+static inline void sync_fixed_measure(genlock_t *g, double T0, double start, double need, int every) {
+    if (g->T0 != T0 || g->every != every || start - g->last >= GL_OLD) *g = (genlock_t){0};
+    g->every = every;
+    gl_begin(g, T0, start);
+    gl_need(g, need);
+    g->due = 0;
+}
+
+/* Buffer returns approximate refreshes. The raw phase follows the camera fit
+ * even when a change in decoder load moves the desired offset (req). */
+static inline int sync_fixed_ready(const genlock_t *g, const beam_t *b, uint64_t now) {
+    /* gl_second needs three usable seconds to fit a rate without a saved one. */
+    return g->m >= 3 && !g->away && !g->strays && !g->jumps && g->req > 0.0 &&
+           (double)now - g->last < GL_OLD && beam_ready(b, now);
+}
+
+static inline double sync_fixed_phase(const genlock_t *g, const beam_t *b) {
+    const double x = fmod(b->at - gl_at(g, g->k), BEAM_PERIOD);
+    return x < 0.0 ? x + BEAM_PERIOD : x;
+}
+
+static inline void sync_fixed_log(char *out, size_t n, const genlock_t *g, const beam_t *b, uint64_t now, int live) {
+    const unsigned long long ms = now / 1000;
+    if (!live || !sync_fixed_ready(g, b, now)) {
+        snprintf(out, n, "n3time=%llums n3phase=na slack=na", ms);
+        return;
+    }
+    snprintf(out, n, "n3time=%llums n3phase=%.3fms slack=%+.3fms cam_us=%.3f",
+             ms, sync_fixed_phase(g, b) * 1e-3, gl_slack(g, b) * 1e-3, gl_period(g));
+}
+
+/* Same sign and wrap as slack= in the log. */
+static inline void sync_text(char *out, size_t n, const genlock_t *g, const beam_t *b, uint64_t now, int native) {
+    if (native ? !sync_fixed_ready(g, b, now) :
+        !g->set || !g->m || g->wrong || g->away || g->strays || b->own <= 0.0 || b->steady < BEAM_STEADY) {
         snprintf(out, n, "SYNC --");
         return;
     }

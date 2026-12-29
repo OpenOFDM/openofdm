@@ -17,9 +17,11 @@ static int fails;
 static _Atomic int g_ppm, g_mapped;
 static int g_opens, g_open_rc, g_slow;
 int trim_open(void) { g_opens++; if (g_open_rc) return g_open_rc; g_mapped = 1; g_ppm = 0; return 0; }
-void trim_set(double ppm) { if (!g_mapped) return; if (g_slow) usleep(20); g_ppm = (int)ppm; }
+int trim_open_native(void) { return trim_open(); }
+int trim_recover(void) { return trim_open(); }
+int trim_set(double ppm) { if (!g_mapped) return 0; if (g_slow) usleep(20); g_ppm = (int)ppm; return 1; }
 void trim_own(void) { if (g_mapped) g_ppm = 0; }
-void trim_close(void) { trim_own(); g_mapped = 0; }
+int trim_close(void) { trim_own(); g_mapped = 0; return 1; }
 
 static char g_mark[64];
 static int marked(void) { return access(g_mark, F_OK) == 0; }
