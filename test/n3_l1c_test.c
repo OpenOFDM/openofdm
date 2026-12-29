@@ -175,25 +175,25 @@ static void check_lna(void)
         CHECK(*slot(AMPS) == on[a] && *slot(SW) == 0x02, "antenna %u on: %02x", (unsigned)a, (unsigned)*slot(AMPS));
     }
 
-    /* -1 bypasses, 9 turns on; between them nothing changes */
+    /* 12 bypasses, 27 turns on; between them nothing changes */
     reset();
     start(0x0f, 5880);
-    s2_amt_lite_rf_set_gain(0x0f, 0, 0);
-    CHECK(*slot(AMPS) == 0x4b, "0 dB: %02x", (unsigned)*slot(AMPS));
-    s2_amt_lite_rf_set_gain(0x0f, -1, -1);
-    CHECK(*slot(AMPS) == 0xd8 && *slot(SW) == 0x02, "-1 dB: %02x", (unsigned)*slot(AMPS));
+    s2_amt_lite_rf_set_gain(0x0f, 13, 13);
+    CHECK(*slot(AMPS) == 0x4b, "13 dB: %02x", (unsigned)*slot(AMPS));
+    s2_amt_lite_rf_set_gain(0x0f, 12, 12);
+    CHECK(*slot(AMPS) == 0xd8 && *slot(SW) == 0x02, "12 dB: %02x", (unsigned)*slot(AMPS));
     CHECK(s2_amt_lite_n3_lna_state() == (0xfu | 1u << 8 | 1u << 14 | 1u << 20 | 1u << 26), "state %08x",
           (unsigned)s2_amt_lite_n3_lna_state());
     for (uint32_t a = 0; a < 4; a++) {
-        const uint8_t want = gain_db_to_rfic_idx(-1 + 18, (int8_t)(trims >> (8u * a)));
+        const uint8_t want = gain_db_to_rfic_idx(12 + 18, (int8_t)(trims >> (8u * a)));
         CHECK(last(PHYS(a >> 1), 0, (a & 1u) ? 0x2d : 0x25) == want, "antenna %u bypassed gain", (unsigned)a);
     }
-    s2_amt_lite_rf_set_gain(0x0f, 8, 8);
-    CHECK(*slot(AMPS) == 0xd8, "8 dB: %02x", (unsigned)*slot(AMPS));
-    s2_amt_lite_rf_set_gain(0x0f, 9, 9);
-    CHECK(*slot(AMPS) == 0x4b, "9 dB: %02x", (unsigned)*slot(AMPS));
+    s2_amt_lite_rf_set_gain(0x0f, 26, 26);
+    CHECK(*slot(AMPS) == 0xd8, "26 dB: %02x", (unsigned)*slot(AMPS));
+    s2_amt_lite_rf_set_gain(0x0f, 27, 27);
+    CHECK(*slot(AMPS) == 0x4b, "27 dB: %02x", (unsigned)*slot(AMPS));
     for (uint32_t a = 0; a < 4; a++)
-        CHECK(last(PHYS(a >> 1), 0, (a & 1u) ? 0x2d : 0x25) == gain_db_to_rfic_idx(9, 0), "antenna %u gain", (unsigned)a);
+        CHECK(last(PHYS(a >> 1), 0, (a & 1u) ? 0x2d : 0x25) == gain_db_to_rfic_idx(27, 0), "antenna %u gain", (unsigned)a);
 
     /* Each antenna by itself, and one going off in the call that turns another on */
     for (uint32_t a = 0; a < 4; a++) {
@@ -204,8 +204,8 @@ static void check_lna(void)
     }
     reset();
     start(0x0f, 5880);
-    s2_amt_lite_rf_set_gain(0x03, -5, 20);
-    s2_amt_lite_rf_set_gain(0x03, 20, -5);
+    s2_amt_lite_rf_set_gain(0x03, -5, 30);
+    s2_amt_lite_rf_set_gain(0x03, 30, -5);
     CHECK(*slot(AMPS) == (0x08u | 0xc0u | 0x03u), "changed over: %02x", (unsigned)*slot(AMPS));
     check_seq(0x0f, 0x21000001u, 0x21030001u, 0x29cb0001u);
     start(0x0f, 5880);
