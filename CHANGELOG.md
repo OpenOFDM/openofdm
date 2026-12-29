@@ -31,6 +31,8 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   default), the joystick held in for 2 seconds starts or stops a recording, as the Record button would, whoever began
   it. **This changes the default:** the viewer now claims OK in the picture, so a short press opens the picture bar,
   not DJI's menu. *Automatic* leaves OK to DJI as before.
+- **The mod's page in tinkerglass** (on the goggles and on tinkerglass.org) has one row now, *Detail*: *Recording* moved to
+  *Full list* with the rest. All settings stay in OpenOFDM, Settings.
 
 - **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
   It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:

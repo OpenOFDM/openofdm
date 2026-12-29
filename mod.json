@@ -65,7 +65,7 @@
       "default": "Simple",
       "options": ["Simple", "Advanced", "Full list"],
       "live": true,
-      "help": "For the page Settings. Full list: all of them here too."
+      "help": "In OpenOFDM, Settings. Full list: all here too."
     },
     "engine": {
       "type": "enum",
@@ -126,7 +126,8 @@
       "default": "Lossless (60 fps)",
       "options": ["Off", "DJI (30 fps)", "Lossless (60 fps)", "Both", "AVI"],
       "live": true,
-      "help": "What gets recorded. Lossless: 620 MB/min. AVI (N3): 450."
+      "help": "Lossless: 620 MB/min. AVI (N3): 450.",
+      "when": { "ui_mode": "Full list" }
     },
     "rec_start": {
       "type": "enum",
@@ -186,7 +187,7 @@
       "default": "Auto",
       "options": ["Auto", "720p60", "1080p30", "540p90"],
       "live": true,
-      "help": "Auto follows the VTX. Fixed starts sooner. 540p90: 90 Hz on G3, 60 on N3.",
+      "help": "Auto follows the VTX. Fixed starts sooner. 540p90: 90 Hz G3, 60 N3.",
       "when": { "ui_mode": "Full list" }
     },
     "aspect": {
