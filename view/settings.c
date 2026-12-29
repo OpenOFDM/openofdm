@@ -95,6 +95,7 @@ static void profile_apply(ofdm_settings_t *s) {
     case OFDM_PROFILE_RACING:
         s->direct = s->pll_lock = s->inline_row = 1;
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
+        s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = 1;
         s->pll_pct = 95;
         s->race_log = 0;
         break;
@@ -148,6 +149,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 0;   /* ultra: on, before dev.conf is read */
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
+    s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = 0;
     s->panel_rows = 0;
     s->match_first = 0;
     s->panel_90 = 0;
@@ -283,6 +285,10 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     if (s->race >= 2 && s->lat_prio) s->pll_ahead = 150;
     if (get(&c, "pll_ahead", v, sizeof v)) { const int k = atoi(v); if (k >= 0 && k <= 3000) s->pll_ahead = k; }
     FLAG("lat_match", lat_match);
+    FLAG("screen_noclean", screen_noclean);
+    FLAG("dec_split", dec_split);
+    FLAG("conceal_fast", conceal_fast);
+    FLAG("fw_k2_early", fw_k2_early);
     if (get(&c, "pll_pct", v, sizeof v)) { const int k = atoi(v); if (k >= 50 && k <= 99) s->pll_pct = k; }
     if (get(&c, "lo_offset", v, sizeof v)) {    /* kHz, -500..500, instead of the default (never added to it); unknown: the default */
         const int k = atoi(v);

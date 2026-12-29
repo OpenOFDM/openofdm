@@ -869,6 +869,9 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lat_prio, set->lat_prio, __ATOMIC_RELAXED);
+    __atomic_store_n(&screen_noclean, set->screen_noclean, __ATOMIC_RELAXED);
+    __atomic_store_n(&ofdm_blocks_split, set->dec_split, __ATOMIC_RELAXED);
+    __atomic_store_n(&ofdm_conceal_fast, set->conceal_fast, __ATOMIC_RELAXED);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lost, set->lost, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hold_us, hold_us_of(set->hold), __ATOMIC_RELAXED);
@@ -5847,6 +5850,11 @@ static int viewer_main(int argc, char **argv) {
                     fol && set.rx_log ? wide ? ", no extra log with 16 bits" : ", extra log" : "", fol ? " (our firmware)" : "", files.ap, files.cp);
             files.l1c = l1c_path == l1c_std ? ASSET("l1c_ofdm4.bin") : l1c_path;
             if (rpc_path == rpc_std) files.rpc = fol && ofdm_dsp4_doubts(&set) ? ASSET("dsp_rpc4d.bin") : ASSET("dsp_rpc4.bin");
+            if (fol && !wide && set.fw_k2_early && !strcmp(ap_name, "ap_ofdm4f2.bin") && ap_path == ap_std && rpc_path == rpc_std) {
+                files.ap = ASSET("ap_ofdm4f2_k2e.bin");
+                files.rpc = ASSET("dsp_rpc4_k2.bin");
+                fprintf(stderr, "open_ofdm (s2): K2 early radio images (%s, %s)\n", files.ap, files.rpc);
+            }
             if (wide) {
                 files.wide_only = 1;
                 files.l1c = ASSET("l1c_ofdm4w.bin");

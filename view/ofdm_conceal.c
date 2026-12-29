@@ -10,6 +10,9 @@
 #define OC_TUNE static const
 #endif
 
+/* bench (A3): 1 = linear `was` row copies + lazy `edge_was` (skips steps_of on clean rows) */
+int ofdm_conceal_fast;
+
 /* All steps are sums over the 8 pixels of an edge: 8 = one level.
  * LIMIT: how much a luma block's edges must exceed what is usual at its place, by how much it is doubted (0: not at all). */
 OC_TUNE int OC_LIMIT[8]  = { 0, 250, 220, 180, 140, 120, 100, 80 };
@@ -284,7 +287,7 @@ static void draw_flat(uint8_t *p, int stride, const uint8_t *top, const uint8_t 
 typedef struct {
     ofdm_conceal_t *c;
     const uint8_t *cells;
-    int got, old, units, stride, spare;                     /* got: units that came; old: the picture before is there */
+    int got, old, units, stride, spare, row;                /* got: units that came; old: the picture before is there */
     int level;                                              /* no block has a higher one */
     int floor;                                              /* every block has at least this one (odd_rows) */
     const uint8_t *top, *top_uv, *top_came;                 /* the lowest lines of the row above, NULL: not there; the luma's as it came */
@@ -294,25 +297,43 @@ typedef struct {
     uint8_t *age, *aged;                                    /* as the picture before left it; as this one does */
 } row_t;
 
+static inline __attribute__((always_inline)) void edge_was_for_block(const uint8_t *was, int wstride, int has_l, int has_r, edge_t *o0, edge_t *o1) {
+    if (has_l && has_r) {
+        for (int k = 0; k < 8; k++) {
+            const uint8_t *const s = was + k * wstride;
+            o0->l[k] = s[-1]; o0->r[k] = s[0];
+            o1->l[k] = s[7];  o1->r[k] = s[8];
+        }
+    } else if (has_l) {
+        for (int k = 0; k < 8; k++) { const uint8_t *const s = was + k * wstride; o0->l[k] = s[-1]; o0->r[k] = s[0]; }
+    } else if (has_r) {
+        for (int k = 0; k < 8; k++) { const uint8_t *const s = was + k * wstride; o1->l[k] = s[7]; o1->r[k] = s[8]; }
+    }
+}
+
+
 static unsigned hide_luma(row_t *w, uint8_t *y) {
     ofdm_conceal_t *const c = w->c;
     const ofdm_mode_t *const m = c->mode;
     const int n = 2 * w->units, stride = w->stride, lc = m->unit.luma, noise = c->kind == OFDM_CONCEAL_SYMBOLS || c->kind == OFDM_CONCEAL_CELLS;
     const size_t uc = (size_t)ofdm_unit_cells(m->unit);
+    const int was_stride = c->fast ? m->w : 16;
     uint16_t side[2 * (OFDM_MAX_W / 16) + 8], over[2 * (OFDM_MAX_W / 16) + 8];
     uint64_t bits[3];
     unsigned hidden = 0;
     if (stride == OC_STRIDE) steps_of(y, OC_STRIDE, w->top, n, w->edge, side, over);
     else steps_of(y, stride, w->top, n, w->edge, side, over);
+    __atomic_store_n(&c->edge_pic[w->row], c->pic, __ATOMIC_RELAXED);
     const int least = OC_LIMIT[w->level > OC_ODD ? w->level : OC_ODD];
     if (!w->level || !stand_out(side, over, w->top != NULL, n, least, bits)) return 0;
+    const int have_ew = !c->fast || (__atomic_load_n(&c->edge_pic[w->row], __ATOMIC_RELAXED) == c->pic - 1u);
     for (int word = 0; word < 3; word++) for (uint64_t b = bits[word]; b && w->spare > 0; b &= b - 1u) {
         const int i = 64 * word + __builtin_ctzll(b), more = i + 1 < n;
         uint8_t *const p = y + 8 * i;
-        const uint8_t *const was = w->was + 128 * (i >> 1) + 8 * (i & 1), *const top = w->top ? w->top + 8 * i : NULL;
+        const uint8_t *const was = c->fast ? (w->was + 8 * i) : (w->was + 128 * (i >> 1) + 8 * (i & 1));
+        const uint8_t *const top = w->top ? w->top + 8 * i : NULL;
         const uint8_t *const cell = w->cells + (size_t)(i >> 1) * uc + (i & 1) * lc;
         edge_t *const e = w->edge + i;                      /* e[0]: the block's left edge, e[1]: its right one */
-        const edge_t *const o = w->edge_was + i;
         int now = misfit(top ? over[i] : -1, i ? side[i] : -1, more ? side[i + 1] : -1);
         if (now <= least) continue;                         /* (a neighbour was replaced since) */
         int lv = i >> 1 < w->got ? luma_level(c, cell, lc) : 7;
@@ -340,6 +361,12 @@ static unsigned hide_luma(row_t *w, uint8_t *y) {
             /* a block to the right that is as good as noise, or does not fit what follows it either, is no help */
             right = more && !(i + 2 < n && side[i + 2] > lim) && (i + 1) >> 1 < w->got
                     && luma_level(c, w->cells + (size_t)((i + 1) >> 1) * uc + (~i & 1) * lc, lc) < 6;
+            edge_t o_local[2];
+            const edge_t *o = w->edge_was + i;
+            if (!have_ew && w->old && (can || now * 16 > lim * OC_FLAT)) {
+                edge_was_for_block(was, was_stride, i != 0, more, &o_local[0], &o_local[1]);
+                o = o_local;
+            }
             if (can) {                                      /* how the block before would fit here now */
                 const int then = misfit(top ? lines8(top, was) : -1, i ? lines8(e[0].l, o[0].r) : -1, right ? lines8(o[1].l, e[1].r) : -1);
                 old = then * 16 <= now * (lv < 7 ? OC_OLD : OC_NOISE);
@@ -353,9 +380,13 @@ static unsigned hide_luma(row_t *w, uint8_t *y) {
         }
         w->spare--;
         if (old) {
-            for (int k = 0; k < 8; k++) memcpy(p + k * stride, was + 16 * k, 8);
-            if (i) memcpy(e[0].r, o[0].r, 8);
-            if (more) memcpy(e[1].l, o[1].l, 8);
+            for (int k = 0; k < 8; k++) {
+                uint64_t v;
+                memcpy(&v, was + k * was_stride, 8);
+                memcpy(p + k * stride, &v, 8);
+                if (i) e[0].r[k] = (uint8_t)v;
+                if (more) e[1].l[k] = (uint8_t)(v >> 56);
+            }
             w->aged[i] = (uint8_t)(w->age[i] + 1);
         } else {
             draw_flat(p, stride, top, i ? e[0].l : NULL, right ? e[1].r : NULL);
@@ -429,9 +460,11 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
     const size_t units = (size_t)m->units, uc = (size_t)ofdm_unit_cells(m->unit), got = n_cells / uc < units ? n_cells / uc : units;
     uint8_t *const low = c->low + 3u * OFDM_MAX_W * (size_t)row;
     const uint8_t *const top = row && __atomic_load_n(&c->drawn[row - 1], __ATOMIC_ACQUIRE) == c->pic ? low - 3u * OFDM_MAX_W : NULL;
-    row_t w = { .c = c, .cells = cells, .got = (int)got, .units = m->units, .stride = stride,
+    const int fast = c->fast;
+    row_t w = { .c = c, .cells = cells, .got = (int)got, .units = m->units, .stride = stride, .row = row,
                 .old = __atomic_load_n(&c->drawn[row], __ATOMIC_RELAXED) == c->pic - 1u, .top = top, .top_uv = top ? top + OFDM_MAX_W : NULL, .top_came = top ? top + 2 * OFDM_MAX_W : NULL,
-                .was = c->was + 128u * (size_t)row * units, .age = c->age + 2u * (size_t)row * units };
+                .was = fast ? (c->was + 8u * (size_t)m->w * (size_t)row) : (c->was + 128u * (size_t)row * units),
+                .age = c->age + 2u * (size_t)row * units };
     memcpy(low + 2 * OFDM_MAX_W, y + 7 * stride, (size_t)m->w);
     uint8_t aged[2 * (OFDM_MAX_W / 16)] = { 0 };
     w.aged = aged;
@@ -448,8 +481,12 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
     const int whole = c->whole_rows && OC_ROW_SHARE > 0 && w.level && w.old && c->row_age[row] < OC_ROW_AGE &&
                       (got < units || row_doubted(cells, got * uc, c->kind, OC_ROW_SHARE));
     if (whole) {                                            /* the row as it was shown: its edges are kept as they are then */
-        for (size_t u = 0; u < units; u++)
-            for (int k = 0; k < 8; k++) memcpy(y + k * stride + 16 * u, w.was + 128 * u + 16 * k, 16);
+        if (fast) {
+            for (int k = 0; k < 8; k++) memcpy(y + k * stride, w.was + k * m->w, (size_t)m->w);
+        } else {
+            for (size_t u = 0; u < units; u++)
+                for (int k = 0; k < 8; k++) memcpy(y + k * stride + 16 * u, w.was + 128 * u + 16 * k, 16);
+        }
         for (int k = 0; k < 4; k++) memcpy(uv + k * stride, uv_was + k * OFDM_MAX_W, (size_t)m->w);
         for (size_t i = 0; i < 2 * units; i++) aged[i] = (uint8_t)(w.age[i] < 254 ? w.age[i] + 1 : 254);
         c->row_age[row]++;
@@ -458,8 +495,8 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
     } else {
         c->row_age[row] = 0;
     }
-    if (!w.level) {                                         /* nothing to hide: only its edges are kept */
-        (void)hide_luma(&w, y);
+    if (!w.level) {                                         /* nothing to hide: only its edges are kept (lazily when fast=1) */
+        if (!fast) (void)hide_luma(&w, y);
     } else {
         int had = __atomic_add_fetch(&c->spare, OC_SPARE_ROW, __ATOMIC_RELAXED);
         if (had > OC_SPARE_MAX) { __atomic_store_n(&c->spare, OC_SPARE_MAX, __ATOMIC_RELAXED); had = OC_SPARE_MAX; }
@@ -471,7 +508,11 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
     }
     /* what was shown, for the picture after this one */
     memcpy(w.age, aged, 2 * units);
-    if (stride == OC_STRIDE) keep(w.was, y, OC_STRIDE, units); else keep(w.was, y, stride, units);
+    if (fast) {
+        if (!whole) for (int k = 0; k < 8; k++) memcpy(w.was + k * m->w, y + k * stride, (size_t)m->w);
+    } else {
+        if (stride == OC_STRIDE) keep(w.was, y, OC_STRIDE, units); else keep(w.was, y, stride, units);
+    }
     memcpy(low, y + 7 * stride, (size_t)m->w);
     memcpy(low + OFDM_MAX_W, uv + 3 * stride, (size_t)m->w);
     if (!whole) for (int k = 0; k < 4; k++) memcpy(uv_was + k * OFDM_MAX_W, uv + k * stride, (size_t)m->w);
@@ -481,12 +522,13 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
 int ofdm_conceal_init(ofdm_conceal_t *c) {
     const size_t units = (size_t)OFDM_MAX_ROWS * (OFDM_MAX_W / 16);
     memset(c, 0, sizeof *c);
-    c->mem = (uint8_t *)calloc(1, OFDM_MAX_ROWS * sizeof(uint32_t) + units * 130u + 3u * OFDM_MAX_W * OFDM_MAX_ROWS + 2u * OFDM_MAX_ROWS * OC_EDGES
+    c->mem = (uint8_t *)calloc(1, 2u * OFDM_MAX_ROWS * sizeof(uint32_t) + units * 130u + 3u * OFDM_MAX_W * OFDM_MAX_ROWS + 2u * OFDM_MAX_ROWS * OC_EDGES
                                   + 4u * OFDM_MAX_W * OFDM_MAX_ROWS + OFDM_MAX_ROWS + 64u);
     if (!c->mem) return -1;
     c->was = c->mem + (64u - ((uintptr_t)c->mem & 63u)) % 64u;
     c->drawn = (uint32_t *)(void *)(c->was + units * 128u);
-    c->low = (uint8_t *)(c->drawn + OFDM_MAX_ROWS);
+    c->edge_pic = c->drawn + OFDM_MAX_ROWS;
+    c->low = (uint8_t *)(c->edge_pic + OFDM_MAX_ROWS);
     c->age = c->low + 3u * OFDM_MAX_W * OFDM_MAX_ROWS;
     c->edges = c->age + 2u * units;
     c->was_uv = c->edges + 2u * OFDM_MAX_ROWS * OC_EDGES;
@@ -501,10 +543,12 @@ void ofdm_conceal_free(ofdm_conceal_t *c) {
 }
 
 void ofdm_conceal_begin(ofdm_conceal_t *c, const ofdm_mode_t *mode, int kind, uint64_t t_us) {
-    c->pic += c->mode == mode && c->kind == kind && t_us - c->t_us < OC_GAP_US ? 1u : 2u;     /* 2: nothing is of the picture before */
-    if (c->pic < 4u) { c->pic = 4u; memset(c->drawn, 0, OFDM_MAX_ROWS * sizeof(uint32_t)); }
+    const int fast = __atomic_load_n(&ofdm_conceal_fast, __ATOMIC_RELAXED);
+    c->pic += c->mode == mode && c->kind == kind && c->fast == fast && t_us - c->t_us < OC_GAP_US ? 1u : 2u;     /* 2: nothing is of the picture before */
+    if (c->pic < 4u) { c->pic = 4u; memset(c->drawn, 0, OFDM_MAX_ROWS * sizeof(uint32_t)); memset(c->edge_pic, 0, OFDM_MAX_ROWS * sizeof(uint32_t)); }
     c->mode = mode;
     c->kind = kind;
+    c->fast = fast;
     c->t_us = t_us;
     c->spare = OC_SPARE_MAX - OC_SPARE_ROW;
 }

@@ -11,6 +11,9 @@
 #define OFDM_FP16 __attribute__((target("fullfp16")))
 #endif
 
+/* bench (A1): 1 = split !hide decode into call-free luma & chroma passes + NEON 9-byte chroma_bits */
+int ofdm_blocks_split;
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -1323,13 +1326,169 @@ OFDM_FP16 static void decode_row_mend(const ofdm_mode_t *mode, const uint8_t *ro
     }
 }
 
-OFDM_FP16 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
-                                        uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide) {
+static inline __attribute__((always_inline)) bits128_t chroma_bits_neon(const uint8_t *cells, int n) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    if (n >= 8 && n <= 10) {
+        static const uint8_t SG[16] = { 0, 2, 1, 3, 0, 2, 1, 3, 0, 2, 1, 3, 0, 2, 1, 3 };
+        static const uint8_t LV[16] = { 0, 0, 0, 0, 2, 2, 2, 2, 1, 1, 1, 1, 3, 3, 3, 3 };
+        const uint8x16_t low = vdupq_n_u8(15), sg = vld1q_u8(SG), lv = vld1q_u8(LV);
+        const uint8x16_t w = vreinterpretq_u8_u32(vdupq_n_u32(0x01041040u));
+        uint8x8_t hi = vdup_n_u8(0);
+        if (n >= 9) hi = vset_lane_u8(cells[8], hi, 0);
+        if (n >= 10) hi = vset_lane_u8(cells[9], hi, 1);
+        const uint8x16_t raw = vcombine_u8(vld1_u8(cells), hi);
+        const uint8x16_t a = vandq_u8(raw, low);
+        const uint32x4_t z = vdupq_n_u32(0);
+        const uint32x4_t sa = vdotq_u32(z, vqtbl1q_u8(sg, a), w);
+        const uint32x4_t ma = vdotq_u32(z, vqtbl1q_u8(lv, a), w);
+        const uint16x8_t s = vuzp1q_u16(vreinterpretq_u16_u32(sa), vreinterpretq_u16_u32(ma));
+        const uint64x2_t r = vreinterpretq_u64_u8(vrev64q_u8(vuzp1q_u8(vreinterpretq_u8_u16(s), vreinterpretq_u8_u16(s))));
+        const uint64_t top = vgetq_lane_u64(r, 0);
+        const int sh = 64 - 2 * n;
+        const uint64_t hs = top >> sh;
+        const uint64_t hm = (top << 32) >> sh;
+        return (bits128_t){ ((unsigned __int128)((hs << (2 * n)) | hm)) << (128 - 4 * n) };
+    }
+#endif
+    return block_bits(cells, n);
+}
+
+OFDM_FP16 static void __attribute__((noinline)) luma_shorts_fixup(const uint8_t *row_cells, int lc, int ucells,
+                                                                  const uint8_t *idx, int ns, uint8_t *y_row, int stride) {
+    float16x8_t dd[8];
+    float16x4_t drow[7];
+    for (int i = 0; i < 8; i++) dd[i] = vld1q_f16(g_dct_d_h[i]);
+    for (int i = 0; i < 7; i++) drow[i] = vld1_f16(g_dct_d_h[i]);
+    int32_t coef[32];
+    for (int k = 0; k < ns; k++) {
+        const int blk = idx[k], u = blk >> 1, j = blk & 1;
+        const bits128_t x = luma_bits(row_cells + (size_t)u * (size_t)ucells + (size_t)lc * (size_t)j, lc);
+        const int mk = dec_luma_neon(x, coef);
+        idct_8x8_u8_f16(coef, mk, dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+    }
+}
+
+OFDM_FP16 static void __attribute__((noinline)) decode_row_split_luma(const ofdm_mode_t *mode, const uint8_t *row_cells,
+                                                                      int to, uint8_t *y_dst, int stride, int u0, int u1) {
+    const int lc = mode->unit.luma;
+    if (lc <= 16 || lc > 24) return;
+    float16x8_t dd[8];
+    float16x4_t drow[7];
+    for (int i = 0; i < 8; i++) dd[i] = vld1q_f16(g_dct_d_h[i]);
+    for (int i = 0; i < 7; i++) drow[i] = vld1_f16(g_dct_d_h[i]);
+    const int ucells = ofdm_unit_cells(mode->unit);
+    uint8_t *const y_row = y_dst + (size_t)(to * 8) * (size_t)stride;
+    uint8_t shorts[2 * (OFDM_MAX_W / 16)];
+    int ns = 0;
+    for (int u = u0; u < u1; u++) {
+        const uint8_t *const unit = row_cells + (size_t)u * (size_t)ucells;
+        float16x8_t cv[4];
+        for (int j = 0; j < 2; j++) {
+            const bits128_t x = luma_bits(unit + (size_t)lc * (size_t)j, lc);
+            if (__builtin_expect(luma_whole(x), 1)) {
+                luma_f16(x, cv);
+                idct_8x8_all(cv[0], cv[1], cv[2], cv[3], 1, dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+            } else {
+                shorts[ns++] = (uint8_t)((u << 1) | j);
+            }
+        }
+    }
+    if (__builtin_expect(ns > 0, 0)) luma_shorts_fixup(row_cells, lc, ucells, shorts, ns, y_row, stride);
+}
+
+OFDM_FP16 static void __attribute__((noinline)) chroma_shorts_fixup(const uint8_t *row_cells, int lc, int cc, int ucells,
+                                                                    const uint8_t *idx, int ns, uint8_t *uv_row, int stride) {
+    float16x8_t dc[6];
+    float16x4_t cvh[5];
+    for (int i = 0; i < 6; i++) dc[i] = vld1q_f16(g_dct_ch_h[i]);
+    for (int i = 0; i < 5; i++) {
+        const float16_t tmp[4] = { g_dct_cv_h[i][0], g_dct_cv_h[i][1], 0, 0 };
+        cvh[i] = vld1_f16(tmp);
+    }
+    int32_t coef[16];
+    for (int k = 0; k < ns; k++) {
+        const int u = idx[k];
+        const uint8_t *const unit = row_cells + (size_t)u * (size_t)ucells;
+        uint8x8_t cb[4], cr[4];
+        float16x8_t cv[2];
+        for (int j = 0; j < 2; j++) {
+            const bits128_t x = chroma_bits_neon(unit + (size_t)(2 * lc + cc * j), cc);
+            if (chroma_whole(x)) {
+                chroma_f16(x, cv);
+                idct_8x4_all(cv[0], cv[1], dc, cvh, j ? cr : cb);
+            } else {
+                const int mk = dec_chroma_neon(x, coef);
+                idct_8x4_u8_f16(coef, mk, dc, cvh, j ? cr : cb);
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            const uint8x8x2_t uv = { { cb[i], cr[i] } };
+            vst2_u8(uv_row + (size_t)i * (size_t)stride + (size_t)u * 16u, uv);
+        }
+    }
+}
+
+OFDM_FP16 static void __attribute__((noinline)) decode_row_split_chroma(const ofdm_mode_t *mode, const uint8_t *row_cells,
+                                                                        int to, uint8_t *uv_dst, int stride, int u0, int u1) {
+    const int cc = mode->unit.chroma;
+    if (cc < 8 || cc > 10) return;
+    float16x8_t dc[6];
+    float16x4_t cvh[5];
+    for (int i = 0; i < 6; i++) dc[i] = vld1q_f16(g_dct_ch_h[i]);
+    for (int i = 0; i < 5; i++) {
+        const float16_t tmp[4] = { g_dct_cv_h[i][0], g_dct_cv_h[i][1], 0, 0 };
+        cvh[i] = vld1_f16(tmp);
+    }
+    const int lc = mode->unit.luma, ucells = ofdm_unit_cells(mode->unit);
+    uint8_t *const uv_row = uv_dst + (size_t)(to * 4) * (size_t)stride;
+    uint8_t shorts[OFDM_MAX_W / 16];
+    int ns = 0;
+    for (int u = u0; u < u1; u++) {
+        const uint8_t *const unit = row_cells + (size_t)u * (size_t)ucells;
+        const bits128_t x0 = chroma_bits_neon(unit + (size_t)(2 * lc), cc);
+        const bits128_t x1 = chroma_bits_neon(unit + (size_t)(2 * lc + cc), cc);
+        if (__builtin_expect(chroma_whole(x0) & chroma_whole(x1), 1)) {
+            uint8x8_t cb_rows[4], cr_rows[4];
+            float16x8_t cv[2];
+            chroma_f16(x0, cv);
+            idct_8x4_all(cv[0], cv[1], dc, cvh, cb_rows);
+            chroma_f16(x1, cv);
+            idct_8x4_all(cv[0], cv[1], dc, cvh, cr_rows);
+            for (int i = 0; i < 4; i++) {
+                const uint8x8x2_t uv = { { cb_rows[i], cr_rows[i] } };
+                vst2_u8(uv_row + (size_t)i * (size_t)stride + (size_t)u * 16u, uv);
+            }
+        } else {
+            shorts[ns++] = (uint8_t)u;
+        }
+    }
+    if (__builtin_expect(ns > 0, 0)) chroma_shorts_fixup(row_cells, lc, cc, ucells, shorts, ns, uv_row, stride);
+}
+
+static OFDM_FP16 void decode_row_hide_units(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
+                                           uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide,
+                                           int u0, int u1, const int *left_done) {
     if (!g_dct_ready) ofdm_blocks_init();
     if (row < 0 || row >= mode->rows) return;
     static const uint8_t NONE[(OFDM_MAX_W / 16) * 66] = { 0 };
     if (!row_cells) { n_cells = 0; row_cells = NONE; }
-    if (hide && hide->soft && hide->graded) { decode_row_mend(mode, row_cells, n_cells, row, to, y_dst, uv_dst, stride, hide); return; }
+    if (hide && hide->soft && hide->graded) {                 /* reads its neighbours' pictures: the first part does it all */
+        if (u0 == 0) decode_row_mend(mode, row_cells, n_cells, row, to, y_dst, uv_dst, stride, hide);
+        return;
+    }
+    if (u1 > mode->units) u1 = mode->units;
+    if (!hide && __atomic_load_n(&ofdm_blocks_split, __ATOMIC_RELAXED) && u0 < u1 &&
+        mode->unit.luma > 16 && mode->unit.luma <= 24 && mode->unit.chroma >= 8 && mode->unit.chroma <= 10) {
+        const int ucells = ofdm_unit_cells(mode->unit);
+        int full_u1 = (int)(n_cells / (size_t)ucells);
+        if (full_u1 > u1) full_u1 = u1;
+        if (full_u1 > u0) {
+            decode_row_split_luma(mode, row_cells, to, y_dst, stride, u0, full_u1);
+            decode_row_split_chroma(mode, row_cells, to, uv_dst, stride, u0, full_u1);
+            if (full_u1 == u1) return;
+            u0 = full_u1;
+        }
+    }
     float16x8_t dd[8], dc[6];
     float16x4_t drow[7], cvh[5];
     for (int u = 0; u < 8; u++) dd[u] = vld1q_f16(g_dct_d_h[u]);
@@ -1345,7 +1504,7 @@ OFDM_FP16 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t 
     unit_coef_t q;
     uint8_t *const y_row  = y_dst  + (size_t)(to * 8) * (size_t)stride;
     uint8_t *const uv_row = uv_dst + (size_t)(to * 4) * (size_t)stride;
-    for (int u = 0; u < mode->units; u++) {
+    for (int u = u0; u < u1; u++) {
         const size_t at = (size_t)u * (size_t)ucells;
         const uint8_t *unit = row_cells + at;
         if (at + (size_t)ucells > n_cells) {
@@ -1359,6 +1518,8 @@ OFDM_FP16 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t 
         int32_t *const mean = hide && hide->soft ? hide->mean + 4 * nu : NULL;
         if (mean) {
             if (unit != pad && unit_doubts(unit, ucells, OFDM_DOUBT_SIGN)) {     /* (the rest may be OFDM_SYMBOL_*) */
+                if (u == u0 && u0 > 0 && left_done)        /* softening reads the means of the unit to its left */
+                    while (!__atomic_load_n(left_done, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
                 unit_soften(hide, row, u, unit, lc, cc, &q);
                 kept = 1;
             }
@@ -1426,6 +1587,17 @@ OFDM_FP16 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t 
     }
 }
 
+OFDM_FP16 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
+                                        uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide) {
+    decode_row_hide_units(mode, row_cells, n_cells, row, to, y_dst, uv_dst, stride, hide, 0, mode->units, NULL);
+}
+
+OFDM_FP16 void ofdm_decode_row_nv12_hide_units(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row,
+                                              int to, uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide,
+                                              int u0, int u1, const int *left_done) {
+    decode_row_hide_units(mode, row_cells, n_cells, row, to, y_dst, uv_dst, stride, hide, u0, u1, left_done);
+}
+
 void ofdm_decode_row_nv12(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells,
                          int row, uint8_t *y_dst, uint8_t *uv_dst, int stride) {
     ofdm_decode_row_nv12_hide(mode, row_cells, n_cells, row, row, y_dst, uv_dst, stride, NULL);
@@ -1440,6 +1612,13 @@ void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t *row_cells
                               uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide) {
     (void)hide; (void)row;
     ofdm_decode_row_nv12(mode, row_cells, row_cells ? n_cells : 0u, to, y_dst, uv_dst, stride);
+}
+
+void ofdm_decode_row_nv12_hide_units(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
+                                    uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide,
+                                    int u0, int u1, const int *left_done) {
+    (void)u1; (void)left_done;                                  /* (other hosts: the first part does the whole row) */
+    if (u0 == 0) ofdm_decode_row_nv12_hide(mode, row_cells, n_cells, row, to, y_dst, uv_dst, stride, hide);
 }
 
 void ofdm_decode_row_nv12(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells,

@@ -577,7 +577,11 @@ screen_buf_t *screen_front(void) {
     return b ? &b->b : NULL;
 }
 
+/* bench (H17): 1 = rows are not cleaned line by line, only the barrier: the buffers are write-combined memory, nothing of them is cached */
+int screen_noclean;
+
 void screen_rows(screen_buf_t *b, int row0, int row1) {
+    if (__atomic_load_n(&screen_noclean, __ATOMIC_RELAXED)) { LINES_DONE(); return; }
     const int w = S.width;
     for (int r = row0; r < row1; r++) {
         for (int k = 0; k < (r & 1 ? 1 : 2); k++) {

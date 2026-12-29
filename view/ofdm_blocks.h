@@ -9,6 +9,7 @@
 #include "ofdm_mode.h"
 
 void ofdm_blocks_init(void);
+extern int ofdm_blocks_split;            /* bench (A1): /tmp/oo_dec_split.on */
 
 /* How many luma blocks of a row were coded as no encoder does: sizes are as small as their values allow, so a group in
  * which every value's top bit is 0 has a wrong bit somewhere. About one in five blocks that are visibly broken gives itself
@@ -62,6 +63,12 @@ void ofdm_hide_mode(ofdm_hide_t *h, const ofdm_mode_t *mode);   /* before each p
  * row_cells must lie in memory that goes on for a whole row: with hide, up to 15 bytes after n_cells are read (not used). */
 void ofdm_decode_row_nv12_hide(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
                               uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide);
+/* Only units [u0, u1) of that row, so that two threads can share one: the same picture as the whole row at once. The part
+ * that does not start at unit 0 waits, if its first unit has to be softened, until *left_done (set by whoever did the units
+ * to its left); with a graded hide the part from unit 0 does the whole row and the others nothing. */
+void ofdm_decode_row_nv12_hide_units(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
+                                    uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide,
+                                    int u0, int u1, const int *left_done);
 
 /* Decode a frame's cell stream directly into an NV12 buffer (y: stride*h, uv: stride*(h/2), interleaved Cb,Cr). */
 void ofdm_decode_frame_nv12(const ofdm_mode_t *mode, const uint8_t *cells, size_t n_cells,

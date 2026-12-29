@@ -44,6 +44,8 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_RACING && s.profile_engine);
     CHECK(same(&s, &plain));
     CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
+    CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && s.fw_k2_early);
+    CHECK(!plain.screen_noclean && !plain.dec_split && !plain.conceal_fast && !plain.fw_k2_early);
     /* a key of its own wins over the profile, wherever it is in the file */
     s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\n");
     CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log);
@@ -55,6 +57,7 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine);
     CHECK(s.race == 1 && !s.direct && !s.pll_lock && !s.inline_row && s.early && s.match && s.lat_pin && s.lat_irq && !s.lat_prio);
     CHECK(s.panel_rows && s.pll_ahead == 250);
+    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early);
     s = both("engine=DSP race\nearly=0\n", "profile=normal\n");
     CHECK(!s.early);                                    /* the menu's early (read before the profile) still wins */
     s = both("engine=DSP race\n", "profile=normal\ndirect=1\n");

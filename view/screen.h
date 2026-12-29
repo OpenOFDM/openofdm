@@ -28,6 +28,7 @@ void screen_stats(screen_stats_t *s);   /* the flip times (us) start anew */
  * screen_rows() has brought it out of the cache. Never given back. */
 screen_buf_t *screen_front(void);
 void screen_rows(screen_buf_t *b, int row0, int row1);
+extern int screen_noclean;               /* bench (H17) */
 int  screen_vsync(void);                /* waits for the panel's next vertical sync; -1: cannot tell */
 /* The panel's refresh: pixels in a row and rows, both with blanking, at 237.6 MHz. Near 59.94 or 50 Hz after
  * screen_open(), which changes it if need be; screen_close() puts it back. -1: it is not known how. */

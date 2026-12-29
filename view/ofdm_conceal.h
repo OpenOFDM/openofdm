@@ -30,7 +30,7 @@ typedef struct {
     uint8_t  *age;              /* 2 a unit: how many pictures older than shown a block is; 255: a smooth one */
     uint8_t  *low;              /* of each row as shown: the lowest line of its luma, of its colour; then of its luma as it came */
     uint8_t  *edges;            /* of this picture's rows and of the one's before, by turns: the pixels beside the blocks' edges */
-    uint32_t *drawn;            /* atomic, of each row: the picture that `was` and `low` are of */
+    uint32_t *drawn, *edge_pic;            /* atomic, of each row: the picture that `was` and `low` are of */
     const ofdm_mode_t *mode;
     uint64_t  t_us;
     uint32_t  pic;
@@ -42,7 +42,10 @@ typedef struct {
     uint32_t  rows;             /* atomic: rows shown whole from the picture before since the start */
     int       whole_rows;       /* 1: rows with many doubts whole from the picture before; set before ofdm_conceal_begin */
     int       odd_rows;         /* 1: a row's impossibly coded blocks raise the doubt of all its blocks (OC_ODD_AT) */
+    int       fast;             /* snapshot of ofdm_conceal_fast for this picture (linear was + lazy edge_was) */
 } ofdm_conceal_t;
+
+extern int ofdm_conceal_fast;   /* bench (A3): /tmp/oo_conceal_fast.on */
 
 int  ofdm_conceal_init(ofdm_conceal_t *c);                      /* < 0: no memory */
 void ofdm_conceal_free(ofdm_conceal_t *c);
