@@ -3345,7 +3345,8 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         rsp.v1     = tx_chunk_sz;
         rsp.v2     = wr1 | (g_ofdm_dem.dc_skip ? S2_DEMOD_RSP2_DC_HOLE : 0u) |
                            (ahead ? S2_DEMOD_RSP2_SKIP_AHEAD : 0u) |
-                           ((fast_chunk || ultra_chunk) ? S2_DEMOD_RSP2_FAST_CHUNK : 0u);
+                           ((fast_chunk || ultra_chunk) ? S2_DEMOD_RSP2_FAST_CHUNK : 0u) |
+                           ((c->a0 & S2_DEMOD_AGC_OVER_V2) ? S2_DEMOD_RSP2_AGC_OVER_V2 : 0u);
         rsp.v3     = (track << 27) | (stride << 16) | (two_ant << 12) | (tap << 8) | ((track & 0x0fu) << 4) | ant_mask |
                      (catchup ? S2_DEMOD_RSP_CATCHUP : 0u) | (keepsh ? S2_DEMOD_RSP_KEEP_SHIFT : 0u) |
                      (g_ofdm_dem.slip ? S2_DEMOD_RSP_SLIP : 0u) | (g_ofdm_dem.level ? S2_DEMOD_RSP_LEVEL : 0u) |
@@ -3366,6 +3367,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
             fe.use_dsp_nco  = 1u;
             fe.tick_stride  = 4u;
             fe.agc_peaks    = agc_peaks;
+            fe.agc_over_v2  = (c->a0 & S2_DEMOD_AGC_OVER_V2) ? 1u : 0u;
             fe.gain_hold    = hold;
             fe.gain_hold_db = hold_db;
             g_dsp_nco_fs_hz = fe.fs_hz;

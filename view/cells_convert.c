@@ -55,7 +55,7 @@ static uint64_t us_now(void) {
 static void path_of(const work_t *w, int part, int tmp, char p[PATH_N]) {
     char no[16] = "";
     if (part > 1) snprintf(no, sizeof no, "_%d", part);
-    snprintf(p, PATH_N, "%s/%s%s.%s%s", w->c->dir, w->c->name, no, w->c->enc->codec == MOV_AVC ? "mp4" : "mov", tmp ? ".part" : "");
+    snprintf(p, PATH_N, "%s/%s%s.%s%s", w->c->dir, w->c->name, no, w->c->enc->codec != MOV_JPEG ? "mp4" : "mov", tmp ? ".part" : "");
 }
 static const char *errno_why(int e) {
     return e == ENOSPC ? "the card is full" : e == EPROTO ? "the encoder changed its format on the way" : e == ENODATA ? "the encoder gave no picture"
@@ -104,8 +104,9 @@ static int written(work_t *w, int r) {
 }
 static int from_encoder(void *a, const uint8_t *p, size_t n) {
     work_t *w = a;
-    const int avc = w->c->enc->codec == MOV_AVC;
-    if (room(w, !avc || mov_avc_key(p, n) == 1) < 0) return -1;
+    const int codec = w->c->enc->codec;
+    const int is_key = codec == MOV_JPEG ? 1 : codec == MOV_HEVC ? mov_hevc_key(p, n) == 1 : mov_avc_key(p, n) == 1;
+    if (room(w, is_key) < 0) return -1;
     return written(w, mov_picture(&w->mov, p, n));
 }
 
@@ -156,7 +157,7 @@ static int encode(work_t *w, const char **why) {
 }
 static int again(work_t *w, const char **why) {                /* the last one stands */
     w->now.repeated++;
-    if (w->c->enc->codec == MOV_AVC) return encode(w, why);    /* (next to nothing in the file) */
+    if (w->c->enc->codec != MOV_JPEG) return encode(w, why);    /* (next to nothing in the file) */
     if (room(w, 0) < 0 || written(w, mov_again(&w->mov)) < 0) { *why = w->file_why; return -1; }
     return 0;
 }

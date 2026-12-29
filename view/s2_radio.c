@@ -42,6 +42,13 @@ typedef struct {
     volatile int    stop_req;
     int             thread_started;
     pthread_t       th;
+    pthread_t       cmd_worker;
+    int             cmd_worker_on;
+    pthread_mutex_t cmd_mu;
+    pthread_cond_t  cmd_cv;
+    int             cmd_stop;
+    int             cmd_sides_pending;
+    int             cmd_sides_val;
 
     uint8_t        *ring;      /* S2_RING_SLOTS * S2_DEMOD_CHUNK_DBT_SZ */
     uint32_t        chunk_sz;  /* what one URB brings: 1920 (4-sym), 3840 (8-sym), or 15360 (32-sym) */
@@ -437,6 +444,8 @@ int s2_radio_open(const char *dsp_boot_path, const char *dsp_rpc_path) {
         return -1;
     }
     s2_ring_init(&g_s2.rb, g_s2.ring, g_s2.came, S2_RING_SLOTS, (uint32_t)S2_DEMOD_CHUNK_DBT_SZ);
+    pthread_mutex_init(&g_s2.cmd_mu, NULL);
+    pthread_cond_init(&g_s2.cmd_cv, NULL);
     return 0;
 }
 
@@ -941,6 +950,51 @@ int s2_radio_reacq(void) {
     return bulk_xfer(g_s2.fd, S2_USB_EP_OUT, &cmd, sizeof cmd, 250u) == (int)sizeof cmd ? 0 : -1;
 }
 
+static void *s2_cmd_worker_fn(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_s2.cmd_mu);
+        while (!g_s2.cmd_stop && !g_s2.cmd_sides_pending)
+            pthread_cond_wait(&g_s2.cmd_cv, &g_s2.cmd_mu);
+        if (g_s2.cmd_stop) {
+            pthread_mutex_unlock(&g_s2.cmd_mu);
+            break;
+        }
+        const int sides = g_s2.cmd_sides_val;
+        g_s2.cmd_sides_pending = 0;
+        pthread_mutex_unlock(&g_s2.cmd_mu);
+        if (g_s2.fd >= 0 && g_s2.streaming) {
+            struct s2_usb_cmd cmd = {
+                .magic = S2_USB_PROTO_MAGIC,
+                .op    = S2_USB_OP_ANT_SIDES_LIVE,
+                .a0    = (uint32_t)sides,
+            };
+            (void)bulk_xfer(g_s2.fd, S2_USB_EP_OUT, &cmd, sizeof cmd, 100u);
+        }
+    }
+    return NULL;
+}
+
+static void s2_cmd_worker_stop(void) {
+    if (!g_s2.cmd_worker_on) return;
+    pthread_mutex_lock(&g_s2.cmd_mu);
+    g_s2.cmd_stop = 1;
+    pthread_cond_signal(&g_s2.cmd_cv);
+    pthread_mutex_unlock(&g_s2.cmd_mu);
+    pthread_join(g_s2.cmd_worker, NULL);
+    g_s2.cmd_worker_on = 0;
+}
+
+int s2_radio_ant_sides_vbi(int sides) {
+    if (g_s2.fd < 0 || !g_s2.streaming || sides < 0 || sides > 4) return -1;
+    pthread_mutex_lock(&g_s2.cmd_mu);
+    g_s2.cmd_sides_val = sides;
+    g_s2.cmd_sides_pending = 1;
+    pthread_cond_signal(&g_s2.cmd_cv);
+    pthread_mutex_unlock(&g_s2.cmd_mu);
+    return 0;
+}
+
 static void *s2_reader_fn(void *arg) {
     (void)arg;
     const struct sched_param sp = { .sched_priority = 10 };
@@ -1072,6 +1126,7 @@ int s2_radio_start(int two_ant, int auto_fe) {
                 | (g_s2_opts.keep_shift ? S2_DEMOD_KEEP_SHIFT : 0u)
                 | (g_s2_opts.skip_ahead ? S2_DEMOD_SKIP_AHEAD : 0u)
                 | (g_s2_opts.agc_peaks  ? S2_DEMOD_AGC_PEAKS  : 0u)
+                | (g_s2_opts.agc_over_v2 ? S2_DEMOD_AGC_OVER_V2 : 0u)
                 | (g_s2_opts.no_relock  ? S2_DEMOD_NO_RELOCK  : 0u)
                 | (do_hold              ? S2_DEMOD_GAIN_HOLD  : 0u)
                 | (dc_hole              ? S2_DEMOD_DC_HOLE    : 0u);
@@ -1144,7 +1199,10 @@ int s2_radio_start(int two_ant, int auto_fe) {
     g_s2.streaming = 1;
     pthread_mutex_unlock(&g_s2.mu);
 
+    pthread_mutex_lock(&g_s2.cmd_mu); g_s2.cmd_stop = 0; g_s2.cmd_sides_pending = 0; pthread_mutex_unlock(&g_s2.cmd_mu);
+    if (pthread_create(&g_s2.cmd_worker, NULL, s2_cmd_worker_fn, NULL) == 0) g_s2.cmd_worker_on = 1;
     if (pthread_create(&g_s2.th, NULL, s2_reader_fn, NULL) != 0) {
+        s2_cmd_worker_stop();
         g_s2.streaming = 0;
         send_midstream_stop(g_s2.fd);
         return -1;
@@ -1229,6 +1287,7 @@ void s2_radio_stop(void) {
     if (!g_s2.streaming) return;
     g_s2.stop_req = 1;
     if (g_s2.thread_started) {
+        s2_cmd_worker_stop();
         pthread_join(g_s2.th, NULL);
         g_s2.thread_started = 0;
     }
@@ -1285,6 +1344,7 @@ void s2_radio_drop(void) {
     if (g_s2.fd < 0) return;
     if (g_s2.thread_started) {
         g_s2.stop_req = 1;
+        s2_cmd_worker_stop();
         pthread_join(g_s2.th, NULL);
         g_s2.thread_started = 0;
     }

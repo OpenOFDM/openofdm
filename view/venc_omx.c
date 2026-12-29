@@ -44,6 +44,7 @@ typedef struct {
     int        n_free, n_full, reached, eos;
     int32_t    error;
     /* ours */
+    int        hevc;                    /* 1: H.265 / HEVC (dual-core codec_h265e), 0: H.264 / AVC */
     uint32_t   given, came;             /* pictures */
     int        marks_end;               /* the component marks where a picture ends */
     uint8_t   *acc;                     /* a picture that came in pieces */
@@ -154,12 +155,13 @@ static int32_t port_get(omx_t *t, int p) {
     return r;
 }
 
-static int begin(void **e, const venc_cfg_t *c, const char **why) {
+static int begin_codec(void **e, const venc_cfg_t *c, int hevc, const char **why) {
     omx_t *t = calloc(1, sizeof *t);
     *e = t;
 #define FAIL(s) do { *why = s; return -1; } while (0)
     if (!t) FAIL("no memory");
     t->c = *c;
+    t->hevc = hevc;
     pthread_mutex_init(&t->mu, NULL); pthread_cond_init(&t->cv, NULL);
     if (!(t->core = core(why))) return -1;
     int32_t r = t->core->init();
@@ -167,11 +169,12 @@ static int begin(void **e, const venc_cfg_t *c, const char **why) {
     if (r) FAIL("DJI's OpenMAX core does not start");
     t->inited = 1;
     t->calls = (omx_calls_t){ on_event, on_emptied, on_filled };
-    static char name[] = VENC_OMX_NAME;
+    char name[64];
+    snprintf(name, sizeof name, "%s", hevc ? VENC_OMX_HEVC_NAME : VENC_OMX_NAME);
     void *h = NULL;
     r = t->core->get(&h, name, t, &t->calls);
     TALK("OMX_GetHandle(%s): 0x%x", name, (unsigned)r);
-    if (r || !h) FAIL("the H.264 encoder cannot be had");
+    if (r || !h) FAIL(hevc ? "the H.265 encoder cannot be had" : "the H.264 encoder cannot be had");
     t->comp = h;
     t->state = OMX_ST_LOADED;
     const omx_comp_t *o = t->comp;
@@ -191,23 +194,25 @@ static int begin(void **e, const venc_cfg_t *c, const char **why) {
     r = o->set(t->comp, OMX_IX_PORT, in);
     TALK("input port set: 0x%x", (unsigned)r);
     if (r || port_get(t, 1)) FAIL("the H.264 encoder does not take this picture size");
-    out->v.w = (uint32_t)c->w; out->v.h = (uint32_t)c->h; out->v.coding = OMX_CODING_AVC; out->v.color = 0;
+    out->v.w = (uint32_t)c->w; out->v.h = (uint32_t)c->h; out->v.coding = hevc ? OMX_CODING_HEVC : OMX_CODING_AVC; out->v.color = 0;
     out->v.bitrate = c->bitrate; out->v.rate_q16 = rate;
     if (out->bytes < 1u << 20) out->bytes = 1u << 20;
     r = o->set(t->comp, OMX_IX_PORT, out);
     TALK("output port set: 0x%x", (unsigned)r);
-    if (r) FAIL("the H.264 encoder does not take this rate");
+    if (r) FAIL("the encoder does not take this rate");
     omx_bitrate_t b = { sizeof b, OMX_VERSION, 1, OMX_RATE_VARIABLE, c->bitrate };
     r = o->set(t->comp, OMX_IX_BITRATE, &b);                   /* the rate is in the port too: these two may be refused */
     TALK("bitrate set: 0x%x", (unsigned)r);
-    omx_avc_t a;
-    memset(&a, 0, sizeof a);
-    a.size = sizeof a; a.version = OMX_VERSION; a.port = 1;
-    if (o->get(t->comp, OMX_IX_AVC, &a) == 0) {
-        TALK("AVC: profile 0x%x level 0x%x, P %u, B %u, references %u, CABAC %u", a.profile, a.level, a.p_frames, a.b_frames, a.refs, a.cabac);
-        a.p_frames = c->gop > 1 ? (uint32_t)c->gop - 1u : 0u; a.b_frames = 0;
-        r = o->set(t->comp, OMX_IX_AVC, &a);
-        TALK("AVC set: 0x%x", (unsigned)r);
+    if (!hevc) {
+        omx_avc_t a;
+        memset(&a, 0, sizeof a);
+        a.size = sizeof a; a.version = OMX_VERSION; a.port = 1;
+        if (o->get(t->comp, OMX_IX_AVC, &a) == 0) {
+            TALK("AVC: profile 0x%x level 0x%x, P %u, B %u, references %u, CABAC %u", a.profile, a.level, a.p_frames, a.b_frames, a.refs, a.cabac);
+            a.p_frames = c->gop > 1 ? (uint32_t)c->gop - 1u : 0u; a.b_frames = 0;
+            r = o->set(t->comp, OMX_IX_AVC, &a);
+            TALK("AVC set: 0x%x", (unsigned)r);
+        }
     }
     if (port_get(t, 0) || port_get(t, 1)) FAIL("the H.264 encoder's ports are gone");
     if (in->v.w != (uint32_t)c->w || in->v.h != (uint32_t)c->h) FAIL("the H.264 encoder does not take this picture size");
@@ -232,30 +237,43 @@ static int begin(void **e, const venc_cfg_t *c, const char **why) {
     return 0;
 }
 
-/* DJI's component does not put the SPS and PPS into the stream: they come behind the first picture as extra data, a chain of
- * size, version, port, type, bytes and the bytes themselves, at a multiple of 4 (Goggles 3, 2026-12-24). NULL: none there */
-static const uint8_t *extra_head(const omx_buf_t *b, size_t *n) {
+/* DJI's component does not put the SPS/PPS (or HEVC VPS/SPS/PPS) into the stream: they come behind the first picture
+ * as extra data, a chain of size, version, port, type, bytes and the bytes themselves, at a multiple of 4. */
+static const uint8_t *extra_head(const omx_buf_t *b, int hevc, size_t *n) {
     size_t at = ((size_t)b->offset + b->filled + 3u) & ~(size_t)3;
     while (at + 20 <= b->room) {
         uint32_t x[5];
         memcpy(x, b->data + at, sizeof x);
         if (x[0] < 20 || x[0] > b->room - at || x[4] > x[0] - 20 || !x[3]) return NULL;       /* type 0 ends it */
         const uint8_t *p = b->data + at + 20;
-        if (x[4] > 5 && !p[0] && !p[1] && !p[2] && p[3] == 1 && (p[4] & 31) == 7) { *n = x[4]; return p; }
+        if (x[4] > 5 && !p[0] && !p[1] && !p[2] && p[3] == 1) {
+            const int nal = hevc ? ((p[4] >> 1) & 63) : (p[4] & 31);
+            if (hevc ? (nal == 32 || nal == 33) : (nal == 7)) { *n = x[4]; return p; }
+        }
         at += ((size_t)x[0] + 3u) & ~(size_t)3;
     }
     return NULL;
+}
+
+static int hevc_has_vcl(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i + 4 < n; i++) {
+        if (!p[i] && !p[i + 1] && p[i + 2] == 1) {
+            const int nal = (p[i + 3] >> 1) & 63;
+            if (nal <= 21) return 1; /* VCL slice (TRAIL/TSA/STSA/RADL/RASL/BLA/IDR/CRA) */
+        }
+    }
+    return 0;
 }
 
 /* One full buffer of the component's to the file; b is ours alone meanwhile */
 static int take(omx_t *t, omx_buf_t *b, const char **why) {
     const uint8_t *p = b->data + b->offset;
     size_t n = b->filled;
-    if ((uint64_t)b->offset + b->filled > b->room) FAIL("the H.264 encoder gave more than it has room for");
+    if ((uint64_t)b->offset + b->filled > b->room) FAIL("the encoder gave more than it has room for");
     if (b->flags & OMX_FLAG_EOS) t->eos = 1;
     if (t->given <= 2) TALK("out: %zu bytes, flags 0x%x, at %lld us", n, b->flags, (long long)b->t_us);
     size_t head_n = 0;
-    const uint8_t *head = b->flags & OMX_FLAG_EXTRA ? extra_head(b, &head_n) : NULL;
+    const uint8_t *head = b->flags & OMX_FLAG_EXTRA ? extra_head(b, t->hevc, &head_n) : NULL;
     if (head && t->c.out(t->c.user, head, head_n) < 0) FAIL("the file");
     if (b->flags & OMX_FLAG_ENDOFFRAME) t->marks_end = 1;
     if (n && (t->acc_n || (t->marks_end && !(b->flags & (OMX_FLAG_ENDOFFRAME | OMX_FLAG_CONFIG))))) {     /* a piece */
@@ -271,11 +289,11 @@ static int take(omx_t *t, omx_buf_t *b, const char **why) {
         else { p = t->acc; n = t->acc_n; t->acc_n = 0; }
     }
     if (n) {
-        if (mov_avc_key(p, n) >= 0) t->came++;
+        if (t->hevc ? hevc_has_vcl(p, n) : (mov_avc_key(p, n) >= 0)) t->came++;
         if (t->c.out(t->c.user, p, n) < 0) FAIL("the file");
     }
     b->filled = 0; b->offset = 0; b->flags = 0;
-    if (!t->eos && t->comp->fill(t->comp, b)) FAIL("the H.264 encoder takes no buffer");
+    if (!t->eos && t->comp->fill(t->comp, b)) FAIL("the encoder takes no buffer");
     return 0;
 }
 
@@ -333,4 +351,8 @@ static int finish(void *e, const char **why) {
 #undef FAIL
 }
 
-const venc_ops_t venc_omx = { "h264", MOV_AVC, 1, begin, picture, finish, shut };
+static int begin_avc(void **e, const venc_cfg_t *c, const char **why) { return begin_codec(e, c, 0, why); }
+static int begin_hevc(void **e, const venc_cfg_t *c, const char **why) { return begin_codec(e, c, 1, why); }
+
+const venc_ops_t venc_omx      = { "h264", MOV_AVC, 1, begin_avc,  picture, finish, shut };
+const venc_ops_t venc_omx_hevc = { "h265", MOV_HEVC, 1, begin_hevc, picture, finish, shut };

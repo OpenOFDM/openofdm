@@ -12,6 +12,7 @@
 
 /* bench (A3): 1 = linear `was` row copies + lazy `edge_was` (skips steps_of on clean rows) */
 int ofdm_conceal_fast;
+int ofdm_conceal_grey;
 
 /* All steps are sums over the 8 pixels of an edge: 8 = one level.
  * LIMIT: how much a luma block's edges must exceed what is usual at its place, by how much it is doubted (0: not at all). */
@@ -508,6 +509,28 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
         if (hidden) __atomic_fetch_add(&c->hidden, hidden, __ATOMIC_RELAXED);
         if (coloured) __atomic_fetch_add(&c->coloured, coloured, __ATOMIC_RELAXED);
     }
+    /* Mode 3 Long Range (opt-in, default 0): per-unit progressive chroma suppression (#90.4). */
+    if (c->grey_chroma && !whole) {
+        const int cc = m->unit.chroma;
+        for (size_t u = 0; u < units; u++) {
+            int clv = u < got ? colour_level(c, cells + u * uc + 2 * m->unit.luma, cc) : 7;
+            if (clv < w.floor) clv = w.floor;
+            if (clv < 5) continue;
+            if (clv >= 7) {
+                for (int k = 0; k < 4; k++) memset(uv + k * stride + 16u * u, 128, 16u);
+            } else if (clv == 6) {
+                for (int k = 0; k < 4; k++) {
+                    uint8_t *q = uv + k * stride + 16u * u;
+                    for (int x = 0; x < 16; x++) q[x] = (uint8_t)(((unsigned)q[x] + 386u) >> 2);
+                }
+            } else {
+                for (int k = 0; k < 4; k++) {
+                    uint8_t *q = uv + k * stride + 16u * u;
+                    for (int x = 0; x < 16; x++) q[x] = (uint8_t)(((unsigned)q[x] + 129u) >> 1);
+                }
+            }
+        }
+    }
     /* what was shown, for the picture after this one */
     memcpy(w.age, aged, 2 * units);
     if (fast) {
@@ -551,6 +574,7 @@ void ofdm_conceal_begin(ofdm_conceal_t *c, const ofdm_mode_t *mode, int kind, ui
     c->mode = mode;
     c->kind = kind;
     c->fast = fast;
+    c->grey_chroma = __atomic_load_n(&ofdm_conceal_grey, __ATOMIC_RELAXED);
     c->t_us = t_us;
     c->spare = OC_SPARE_MAX - OC_SPARE_ROW;
 }

@@ -872,6 +872,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&screen_noclean, set->screen_noclean, __ATOMIC_RELAXED);
     __atomic_store_n(&ofdm_blocks_split, set->dec_split, __ATOMIC_RELAXED);
     __atomic_store_n(&ofdm_conceal_fast, set->conceal_fast, __ATOMIC_RELAXED);
+    __atomic_store_n(&ofdm_conceal_grey, set->lr_grey_chroma, __ATOMIC_RELAXED);
     __atomic_store_n(&g_inline_row, set->inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lost, set->lost, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hold_us, hold_us_of(set->hold), __ATOMIC_RELAXED);
@@ -4875,6 +4876,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
         ofdm_dsp_set_mode(fe, __atomic_load_n(&g_video_mode, __ATOMIC_RELAXED));
         ofdm_dsp_set_carrier_marks(fe, set.carrier_marks);
         ofdm_dsp_set_bc_defer(fe, set.bc_defer);
+        ofdm_dsp_set_snow(fe, set.lr_snow);
 #if TG_TUNE_LAYOUT == 2
         n3_back_t back = { 0 };         /* since the picture was lost, for the log */
 #endif
@@ -5823,7 +5825,8 @@ static int viewer_main(int argc, char **argv) {
         return n3_s2_live(freq_mhz, band_sel, gain_db, show_osd, hook_path, &set);
 #endif
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
-    if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;      /* (--agc-max wins) */
+    if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;
+    if (set.agc_over_v2) s2_opts.agc_over_v2 = 1;      /* (--agc-max wins) */
 #if TG_TUNE_LAYOUT != 2
     s2_radio_set_lna(-1);                       /* only DSP's L1C knows it, below */
 #endif
@@ -5855,6 +5858,11 @@ static int viewer_main(int argc, char **argv) {
                 files.ap = ASSET("ap_ofdm4f2_k2e.bin");
                 files.rpc = ASSET("dsp_rpc4_k2.bin");
                 fprintf(stderr, "open_ofdm (s2): K2 early radio images (%s, %s)\n", files.ap, files.rpc);
+            }
+            if (fol && !wide && set.fw_k2_relock && !strcmp(ap_name, "ap_ofdm4s8h.bin") && ap_path == ap_std && rpc_path == rpc_std) {
+                files.ap = ASSET("ap_ofdm4s8h_k2r.bin");
+                files.rpc = ASSET("dsp_rpc4_k2.bin");
+                fprintf(stderr, "open_ofdm (s2): K2+RELOCK steady8 radio images (%s, %s)\n", files.ap, files.rpc);
             }
             if (wide) {
                 files.wide_only = 1;

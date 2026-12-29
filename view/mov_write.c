@@ -82,6 +82,17 @@ int mov_avc_key(const uint8_t *p, size_t n) {
     }
     return -1;
 }
+int mov_hevc_key(const uint8_t *p, size_t n) {
+    const uint8_t *u;
+    size_t at = 0, len;
+    while (nal(p, n, &at, &u, &len)) {
+        if (len < 2) continue;
+        const int t = (u[0] >> 1) & 0x3f;
+        if (t == 19 || t == 20 || t == 21) return 1;
+        if (t <= 18) return 0;
+    }
+    return -1;
+}
 /* 0 kept (or the same as before), -1: another one: this file cannot hold both */
 static int keep(uint8_t *to, uint32_t *n, const uint8_t *u, size_t len) {
     if (*n) return *n == len && !memcmp(to, u, len) ? 0 : -1;
@@ -102,6 +113,7 @@ int mov_begin(mov_t *m, const char *path, int codec, int w, int h, uint32_t rate
     box_t b = { 0 };
     const size_t f = open_box(&b, "ftyp");
     if (codec == MOV_AVC) { raw(&b, "isom", 4); num(&b, 0x200, 4); raw(&b, "isomiso2avc1mp41", 16); }
+    else if (codec == MOV_HEVC) { raw(&b, "isom", 4); num(&b, 0x200, 4); raw(&b, "isomiso2hvc1mp41", 16); }
     else { raw(&b, "qt  ", 4); num(&b, 0x200, 4); raw(&b, "qt  ", 4); }
     close_box(&b, f);
     num(&b, 1, 4); raw(&b, "mdat", 4); num(&b, 0, 8);          /* its size is written at the end */
@@ -112,6 +124,7 @@ int mov_begin(mov_t *m, const char *path, int codec, int w, int h, uint32_t rate
 }
 
 void mov_sets(mov_t *m, const mov_t *last) {
+    memcpy(m->vps, last->vps, sizeof m->vps); m->n_vps = last->n_vps;
     memcpy(m->sps, last->sps, sizeof m->sps); m->n_sps = last->n_sps;
     memcpy(m->pps, last->pps, sizeof m->pps); m->n_pps = last->n_pps;
 }
@@ -136,15 +149,30 @@ int mov_picture(mov_t *m, const uint8_t *p, size_t n) {
     uint32_t key = 0, vcl = 0;
     /* The sets that begin the first picture go into the index; were they to change on the way, it would be another file */
     while (nal(p, n, &from, &u, &len)) {
-        const int type = len ? u[0] & 31 : 0;
-        if (type == 7 || type == 8) {
-            if (keep(type == 7 ? m->sps : m->pps, type == 7 ? &m->n_sps : &m->n_pps, u, len) < 0) { m->error = EPROTO; errno = EPROTO; return -1; }
-            continue;
+        if (m->codec == MOV_HEVC) {
+            if (len < 2) continue;
+            const int type = (u[0] >> 1) & 0x3f;
+            if (type == 32 || type == 33 || type == 34) {
+                uint8_t *dst = type == 32 ? m->vps : type == 33 ? m->sps : m->pps;
+                uint32_t *dn = type == 32 ? &m->n_vps : type == 33 ? &m->n_sps : &m->n_pps;
+                if (keep(dst, dn, u, len) < 0) { m->error = EPROTO; errno = EPROTO; return -1; }
+                continue;
+            }
+            if (type == 35 || type == 36 || type == 37 || type == 38) continue;
+            if (type == 19 || type == 20 || type == 21) key = 1;
+            if (type <= 21) vcl = 1;
+            else if (!vcl && type != 39 && type != 40) continue;
+        } else {
+            const int type = len ? u[0] & 31 : 0;
+            if (type == 7 || type == 8) {
+                if (keep(type == 7 ? m->sps : m->pps, type == 7 ? &m->n_sps : &m->n_pps, u, len) < 0) { m->error = EPROTO; errno = EPROTO; return -1; }
+                continue;
+            }
+            if (!type || type == 9 || type == 10 || type == 11 || type == 12) continue;
+            if (type == 5) key = 1;
+            if (type == 1 || type == 5) vcl = 1;
+            else if (!vcl && type != 6) continue;
         }
-        if (!type || type == 9 || type == 10 || type == 11 || type == 12) continue;
-        if (type == 5) key = 1;
-        if (type == 1 || type == 5) vcl = 1;
-        else if (!vcl && type != 6) continue;
         uint8_t l[4];
         be(l, len, 4);
         if (put(m, l, 4) < 0 || put(m, u, len) < 0) return -1;
@@ -160,11 +188,11 @@ int mov_again(mov_t *m) {
 }
 
 static void entry(box_t *b, const mov_t *m) {
-    const size_t e = open_box(b, m->codec == MOV_AVC ? "avc1" : "jpeg");
+    const size_t e = open_box(b, m->codec == MOV_AVC ? "avc1" : m->codec == MOV_HEVC ? "hvc1" : "jpeg");
     zero(b, 6); num(b, 1, 2); zero(b, 16);
     num(b, (uint64_t)m->w, 2); num(b, (uint64_t)m->h, 2);
     num(b, 72u << 16, 4); num(b, 72u << 16, 4); num(b, 0, 4); num(b, 1, 2);
-    const char *name = m->codec == MOV_AVC ? "OpenOFDM H.264" : "OpenOFDM Motion JPEG";
+    const char *name = m->codec == MOV_AVC ? "OpenOFDM H.264" : m->codec == MOV_HEVC ? "OpenOFDM H.265" : "OpenOFDM Motion JPEG";
     const size_t len = strlen(name);
     num(b, len, 1); raw(b, name, len); zero(b, 31 - len);
     num(b, 24, 2); num(b, 0xffff, 2);
@@ -177,6 +205,37 @@ static void entry(box_t *b, const mov_t *m) {
         if (m->sps[1] == 100 || m->sps[1] == 110 || m->sps[1] == 122 || m->sps[1] == 144) num(b, 0xfdf8f800u, 4);   /* 4:2:0, 8 bits */
         close_box(b, c);
         const size_t k = open_box(b, "colr");                  /* BT.709, limited range: what the converter hands over */
+        raw(b, "nclx", 4); num(b, 1, 2); num(b, 1, 2); num(b, 1, 2); num(b, 0, 1);
+        close_box(b, k);
+    } else if (m->codec == MOV_HEVC) {
+        /* ISO/IEC 14496-15 HEVCDecoderConfigurationRecord (hvcC): strip 00 00 03 EPB escapes from SPS RBSP first (#123.3b). */
+        uint8_t rbsp[MOV_PS_MAX];
+        size_t rn = 0;
+        for (size_t i = 0; i < m->n_sps && rn < sizeof rbsp; i++) {
+            if (i >= 2 && m->sps[i] == 3u && m->sps[i - 1] == 0u && m->sps[i - 2] == 0u) continue;
+            rbsp[rn++] = m->sps[i];
+        }
+        const size_t c = open_box(b, "hvcC");
+        const uint8_t pspace = rn > 3 ? rbsp[3] : 0x01u;
+        const uint8_t level  = rn > 14 ? rbsp[14] : 120u;      /* Level 4.0 fallback */
+        num(b, 1, 1);                                          /* configurationVersion = 1 */
+        num(b, pspace, 1);                                     /* general_profile_space/tier/profile_idc */
+        if (rn > 7) raw(b, rbsp + 4, 4); else num(b, 0x60000000u, 4);
+        if (rn > 13) raw(b, rbsp + 8, 6); else { num(b, 0xb0000000u, 4); num(b, 0, 2); }
+        num(b, level, 1);                                      /* general_level_idc */
+        num(b, 0xf000u, 2);                                    /* min_spatial_segmentation_idc = 0 */
+        num(b, 0xfcu, 1);                                      /* parallelismType = 0 */
+        num(b, 0xfdu, 1);                                      /* chromaFormat = 1 (4:2:0) */
+        num(b, 0xf8u, 1);                                      /* bitDepthLumaMinus8 = 0 */
+        num(b, 0xf8u, 1);                                      /* bitDepthChromaMinus8 = 0 */
+        num(b, 0, 2);                                          /* avgFrameRate = 0 */
+        num(b, 0x0fu, 1);                                      /* constantFrameRate=0, numTemporalLayers=1, temporalIdNested=1, lengthSizeMinusOne=3 */
+        num(b, 3, 1);                                          /* numOfArrays: VPS, SPS, PPS */
+        num(b, 0x80u | 32u, 1); num(b, 1, 2); num(b, m->n_vps, 2); raw(b, m->vps, m->n_vps);
+        num(b, 0x80u | 33u, 1); num(b, 1, 2); num(b, m->n_sps, 2); raw(b, m->sps, m->n_sps);
+        num(b, 0x80u | 34u, 1); num(b, 1, 2); num(b, m->n_pps, 2); raw(b, m->pps, m->n_pps);
+        close_box(b, c);
+        const size_t k = open_box(b, "colr");
         raw(b, "nclx", 4); num(b, 1, 2); num(b, 1, 2); num(b, 1, 2); num(b, 0, 1);
         close_box(b, k);
     }
@@ -205,7 +264,7 @@ static void moov(box_t *b, const mov_t *m) {
     zero(b, 2u * (size_t)t); num(b, m->rate_1000, 4); num(b, long_, t); num(b, 0x55c4, 2); num(b, 0, 2);
     close_box(b, x);
     x = open_full(b, "hdlr", 0);
-    if (m->codec == MOV_AVC) { num(b, 0, 4); raw(b, "vide", 4); zero(b, 12); raw(b, "OpenOFDM", 9); }
+    if (m->codec != MOV_JPEG) { num(b, 0, 4); raw(b, "vide", 4); zero(b, 12); raw(b, "OpenOFDM", 9); }
     else { raw(b, "mhlrvide", 8); zero(b, 12); raw(b, "\010OpenOFDM", 9); }
     close_box(b, x);
     const size_t mi = open_box(b, "minf");
@@ -217,7 +276,7 @@ static void moov(box_t *b, const mov_t *m) {
     const size_t st = open_box(b, "stbl");
     x = open_full(b, "stsd", 0); num(b, 1, 4); entry(b, m); close_box(b, x);
     x = open_full(b, "stts", 0); num(b, 1, 4); num(b, m->n, 4); num(b, 1000, 4); close_box(b, x);
-    if (m->codec == MOV_AVC) {
+    if (m->codec != MOV_JPEG) {
         uint32_t keys = 0;
         for (uint32_t i = 0; i < m->n; i++) keys += m->s[i].key;
         x = open_full(b, "stss", 0); num(b, keys, 4);
@@ -245,8 +304,8 @@ void mov_drop(mov_t *m) {
 int mov_end(mov_t *m) {
     if (m->fd < 0) { errno = EBADF; return -1; }
     int r = 0, e = 0;
-    if (!m->n || (m->codec == MOV_AVC && (m->n_sps < 4 || !m->n_pps || !m->s[0].key))) { r = -1; e = m->error ? m->error : ENODATA; }
-    const uint64_t end = m->pos, at = m->codec == MOV_AVC ? 32u : 20u;     /* where mdat begins: behind ftyp */
+    if (!m->n || (m->codec == MOV_AVC && (m->n_sps < 4 || !m->n_pps || !m->s[0].key)) || (m->codec == MOV_HEVC && (!m->n_vps || m->n_sps < 2 || !m->n_pps || !m->s[0].key))) { r = -1; e = m->error ? m->error : ENODATA; }
+    const uint64_t end = m->pos, at = m->codec != MOV_JPEG ? 32u : 20u;     /* where mdat begins: behind ftyp */
     if (!r) {
         box_t b = { 0 };
         moov(&b, m);

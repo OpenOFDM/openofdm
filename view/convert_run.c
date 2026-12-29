@@ -92,6 +92,7 @@ int convert_main(int argc, char **argv) {
     const venc_ops_t *enc[2] = { NULL, NULL };                 /* the second where the first cannot be had at all */
     if (!strcmp(backend, "auto") || !strcmp(backend, "1")) { enc[0] = &venc_omx; enc[1] = &venc_jpeg; }
     else if (!strcmp(backend, "h264")) enc[0] = &venc_omx;
+    else if (!strcmp(backend, "hevc") || !strcmp(backend, "h265")) enc[0] = &venc_omx_hevc;
     else if (!strcmp(backend, "jpeg")) enc[0] = &venc_jpeg;
     else if (!strcmp(backend, "ienc")) enc[0] = &venc_ienc;
     else { fprintf(stderr, "convert: no such encoder: %s\n", backend); return 2; }
@@ -124,7 +125,7 @@ int convert_main(int argc, char **argv) {
         if (osd < 0) osd = set.osd;
         if (hide < 0) hide = set.conceal;
         for (int e = 0; e < 2 && enc[e]; e++) {
-            const int avc = enc[e]->codec == MOV_AVC;
+            const int avc = enc[e]->codec != MOV_JPEG;
             r.kind = avc ? "MP4" : "MOV";
             snprintf(r.file, sizeof r.file, "OFDM_%04d.cells", number);
             r.g = (guard_t){ .run_dir = run, .analog_dir = TG_PATH_ANALOG_DIR, .battery_log = TG_PATH_BLACKBOX_LOG,

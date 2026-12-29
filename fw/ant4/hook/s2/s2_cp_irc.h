@@ -34,9 +34,26 @@ extern "C" {
 #define S2_IRC_MIN_BANKS    4u      /* banks before IRC covariance is considered ready */
 #define S2_IRC_RHO2_LO      0.06f   /* Wishart floor: below -> beta = 0 (exact MRC) */
 #define S2_IRC_RHO2_HI      0.26f   /* above -> beta = 1 (full MMSE-IRC spatial nulling) */
-#define S2_IRC_LOAD_REL     0.001f  /* diagonal loading = 0.1% of mean trace (~30 dB max null) */
+#define S2_IRC_LOAD_REL     0.001f  /* high-SNR / strong-interferer diagonal loading = 0.1% of trace (~30 dB null) */
+#define S2_IRC_LOAD_REL_MAX 0.080f  /* low-SNR weak-coherence loading ceiling (prevents thermal noise amplification) */
+#define S2_IRC_NSR_LO       0.050f  /* NSR <= 0.05 (+13 dB SNR): keep sharp 0.001 loading */
+#define S2_IRC_NSR_HI       0.500f  /* NSR >= 0.50 (+3 dB SNR): full low-SNR weighting */
+#define S2_IRC_COH_STRONG   0.600f  /* rho2 >= 0.60: strong coherent jammer -> preserve full 30 dB null even at low SINR */
 #define S2_IRC_SIG_FLOOR    1e-4f   /* -40 dB below signal: disables off-diag IRC in noiseless tests */
 #define S2_IRC_DIAG_FLOOR   0.001f  /* -30 dB floor on diagonal MRC weights (protects noiseless Doppler) */
+
+/* SNR- & coherence-adaptive diagonal loading:
+ * - Preserves sharp 0.001 loading (30 dB nulls) whenever SNR is high OR a strong coherent jammer is present (rho2 >= 0.60).
+ * - Smoothly increases loading up to 0.08 in low-SNR weak-coherence regimes (Mode 3 Long Range, 0 DSP cost). */
+static inline float s2_irc_adaptive_load_rel(float mean_d, float sig_ant, float rho2)
+{
+    if (sig_ant <= 1e-18f || rho2 >= S2_IRC_COH_STRONG) return S2_IRC_LOAD_REL;
+    const float nsr = mean_d / sig_ant;
+    if (nsr <= S2_IRC_NSR_LO) return S2_IRC_LOAD_REL;
+    float t_nsr = (nsr >= S2_IRC_NSR_HI) ? 1.0f : (nsr - S2_IRC_NSR_LO) / (S2_IRC_NSR_HI - S2_IRC_NSR_LO);
+    float t_coh = (rho2 <= S2_IRC_RHO2_LO) ? 1.0f : (S2_IRC_COH_STRONG - rho2) / (S2_IRC_COH_STRONG - S2_IRC_RHO2_LO);
+    return S2_IRC_LOAD_REL + (t_nsr * t_coh) * (S2_IRC_LOAD_REL_MAX - S2_IRC_LOAD_REL);
+}
 
 #if defined(__clang__)
 #define S2_IRC_COLD __attribute__((noinline, minsize))
@@ -424,7 +441,8 @@ static S2_IRC_COLD void s2_cp_irc_prepare(struct s2_cp_irc *irc,
         int used_irc = 0;
         if (beta > 0.0f) {
             struct s2_irc_h4 reg, inv;
-            const float load = s2_fmaxf(S2_IRC_LOAD_REL * mean_d, 1e-6f * sig_ant + 1e-18f);
+            const float load_rel = s2_irc_adaptive_load_rel(mean_d, sig_ant, rho2);
+            const float load = s2_fmaxf(load_rel * mean_d, 1e-6f * sig_ant + 1e-18f);
             for (int a = 0; a < 4; a++) {
                 reg.d[a] = (active_mask & (1u << a)) ? (s2_fmaxf(r->d[a], 0.0f) + load) : 1.0f;
             }

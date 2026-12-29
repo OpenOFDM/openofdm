@@ -11,5 +11,6 @@ typedef struct {
 } omx_core_t;
 extern const omx_core_t *venc_omx_core;     /* NULL: libOmxCore.so */
 extern int venc_omx_talk;                   /* 1: every step to stderr, for the probe */
-#define VENC_OMX_NAME "OMX.dji.video_encoder.avc.vc8000e"
+#define VENC_OMX_NAME      "OMX.dji.video_encoder.avc.vc8000e"
+#define VENC_OMX_HEVC_NAME "OMX.dji.video_encoder.hevc.vc8000e"
 #endif

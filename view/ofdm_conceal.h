@@ -42,10 +42,10 @@ typedef struct {
     uint32_t  rows, edge_reused;             /* atomic: rows shown whole from the picture before since the start */
     int       whole_rows;       /* 1: rows with many doubts whole from the picture before; set before ofdm_conceal_begin */
     int       odd_rows;         /* 1: a row's impossibly coded blocks raise the doubt of all its blocks (OC_ODD_AT) */
-    int       fast;             /* snapshot of ofdm_conceal_fast for this picture (linear was + lazy edge_was) */
+    int       fast, grey_chroma;             /* snapshot of ofdm_conceal_fast for this picture (linear was + lazy edge_was) */
 } ofdm_conceal_t;
 
-extern int ofdm_conceal_fast;   /* bench (A3): /tmp/oo_conceal_fast.on */
+extern int ofdm_conceal_fast, ofdm_conceal_grey;   /* bench (A3): /tmp/oo_conceal_fast.on */
 
 int  ofdm_conceal_init(ofdm_conceal_t *c);                      /* < 0: no memory */
 void ofdm_conceal_free(ofdm_conceal_t *c);

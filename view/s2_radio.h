@@ -47,7 +47,8 @@ typedef struct {
     int catchup;       /* S2_DEMOD_CATCHUP (default 1) */
     int keep_shift;    /* S2_DEMOD_KEEP_SHIFT (default 1) */
     int skip_ahead;    /* S2_DEMOD_SKIP_AHEAD (default 1) */
-    int agc_peaks;     /* S2_DEMOD_AGC_PEAKS (default 1) */
+    int agc_peaks;
+    int agc_over_v2; /* D1: per-antenna overload recovery, default 0 */     /* S2_DEMOD_AGC_PEAKS (default 1) */
     int no_relock;     /* S2_DEMOD_NO_RELOCK: the Goggles N3's images without their background search (default 0) */
     int gain_hold_db;  /* S2_GAIN_HOLD_OFF or -15..45 */
     int agc_max_db;    /* 0: the firmware's top (45 dB); else the AGC goes no higher (4 antennas, fw/ant4/ images; S2_DEMOD_AGC_MAX_SHIFT) */
@@ -90,6 +91,8 @@ int s2_radio_gain(int gain_db, int two_ant);
 /* Mid-stream: the radio searches anew in the samples it has, without a tune and without stopping the stream (reacq.h).
  * 0 sent; an image that does not know the command ignores it. */
 int s2_radio_reacq(void);
+/* Non-blocking VBI antenna-side switch queued to low-priority worker (#90.5). */
+int s2_radio_ant_sides_vbi(int sides);
 
 /* Pop next 32-symbol chunk (returns pointer to S2_DEMOD_CHUNK_SYMS packets, or NULL on timeout).
  * Pointer stays valid until s2_radio_done(). */

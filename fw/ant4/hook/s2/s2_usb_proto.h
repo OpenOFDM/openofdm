@@ -43,11 +43,14 @@
 #define S2_USB_OP_RFIC_DUMP          27u /* a0=port(0/1), a1=bank(0..15) -> extra_len=128 (regs 0x00..0x7f) */
 #define S2_USB_OP_REACQ              28u /* mid-stream EP1 OUT while DEMOD_STREAM runs: search anew in the ring (CP acquire,
                                               * demodulator restart, gain back), no retune; images before it ignore it */
+#define S2_USB_OP_ANT_SIDES_LIVE     29u /* mid-stream EP1 OUT (VBI gap): switch 6-ant fold-out/headband mux (0x5200c818) */
 
 /* S2_USB_OP_FFT_STREAM a0 feature flags */
 #define S2_FFT_FLAG_CMUL             (1u << 8)  /* chain stock OP_CMUL_CONJ after FFT */
 #define S2_FFT_FLAG_SHL3             (1u << 9)  /* run 16-bit SIMD <<3 (OP_VSHL3_16) before FFT (+18 dB SQNR) */
 #define S2_FFT_FLAG_AUTO_FE          (1u << 10) /* Phase B autonomous Sparrow2 AP front-end (AGC/CP/slip/NCO) */
+#define S2_DEMOD_AGC_OVER_V2         (1u << 11) /* D1: strong-signal AGC overload v2 (20 dB thr, max(a0..a3), cross-LNA) */
+#define S2_DEMOD_RSP2_AGC_OVER_V2    (1u << 3)
 
 /* S2_USB_OP_DEMOD_STREAM a0 feature flags (compatible with lukdmine's Sparrow2 DSP profile) */
 #define S2_DEMOD_TRACK_SHIFT         16u
@@ -56,6 +59,7 @@
 #define S2_DEMOD_TRACK_XSIGN         (1u << 2)  /* 2-ant: align ANT3 sign per comb pilot from conj(P0)*P1 */
 #define S2_DEMOD_TRACK_RECOVER       (1u << 3)  /* fast demod restart when pilots return after fade/loss */
 #define S2_DEMOD_TRACK_FOLLOW        S2_DEMOD_TRACK_XSIGN   /* 4-ant: the same bit; weights follow every bank (s2_cp_follow.h) */
+#define S2_DEMOD_ULTRA2_CHUNK        (1u << 20) /* E10: stream 2-sym (78 us) 1-bank micro-chunks (960 B, non-doubt only) */
 #define S2_DEMOD_CATCHUP             (1u << 21) /* skip whole banks to 2 banks behind writer after start/restart */
 #define S2_DEMOD_RSP_CATCHUP         (1u << 13)
 #define S2_DEMOD_KEEP_SHIFT          (1u << 22) /* keep carrier shift + gather tables across restarts if NCO steady */

@@ -21,11 +21,13 @@
 #define S2_AUTO_FE_H
 
 #include <stdint.h>
+#ifndef S2_AUTO_FE_HOST_TEST
 #include "s2_hw.h"
 #include "s2_cm7.h"
 #include "s2_rxdfe.h"
 #include "s2_l1c_amt.h"
 #include "s2_usb_proto.h"
+#endif
 
 /* OpenOFDM OFDM constants at 27.000 MSPS */
 #define S2_OFDM_NFFT         1024u
@@ -155,6 +157,7 @@ struct s2_auto_fe {
     uint32_t over_chain;     /* ticks left in which a further step may follow the last one */
     uint32_t over_lock;      /* ticks the rule waits after steps that did not help */
     uint32_t over_steps;
+    uint32_t agc_over_v2;    /* D1: 1 = 20 dB thr, max(a0..a3), cross-LNA step-down into LOW-LNA */
     int64_t  bg_re;          /* smoothed mid-symbol (delta=+512) lag-1024 CW correlation (8-sym scale) */
     int64_t  bg_im;
     uint32_t bg_valid;
@@ -272,6 +275,7 @@ static inline int32_t s2_unwrap_cp_cfo_hz(int32_t raw_q4, int32_t base_hz, uint3
 /* Verify LK-installed lock-free atomic NCO hook @ 0x7101685c..0x7101686b, or standalone AMT Lite:
  *   movw r0, #0x89bc (0x10bcf648); movt r0, #0x7306 (0x3006f2c7); ldr r0,[r0] + nop (0xbf006800)
  * Never patches live executing L1C ITCM instructions -> zero torn-instruction asserts! */
+#ifndef S2_AUTO_FE_HOST_TEST
 static inline int s2_auto_nco_sig_ok(void)
 {
     if (s2_amt_lite_active()) return 1;
@@ -547,6 +551,7 @@ static inline int s2_agc_ch_tick(struct s2_agc_ch *ch, uint32_t rms, uint32_t pe
  * whenever the demodulator's error stays clean for S2_AGC_GOOD_CHUNKS ticks without a gain change, and every demod
  * restart (which happens when the signal returns) goes back to that gain if the AGC stands more than S2_AGC_BACK_DB
  * above it. A weak signal that really needs more gain is reached again within a few AGC steps. */
+#endif /* !S2_AUTO_FE_HOST_TEST */
 #define S2_AGC_GOOD_EVM     0.0631f /* -12 dB */
 #define S2_AGC_GOOD_CHUNKS  32u     /* AGC ticks: 160 ms at a tick every 4th chunk */
 #define S2_AGC_BACK_DB      6
@@ -622,11 +627,48 @@ static inline int s2_agc_back(struct s2_auto_fe *fe)
  * step another may follow down to the low LNA range. Steps that end without a clean window lock the rule for 2 s, the
  * normal AGC brings the gain back up meanwhile; so a signal that is bad for another reason costs one try every 2 s. */
 #define S2_AGC_OVER_DB      40
+#define S2_AGC_OVER_DB_V2   20      /* D1: triggers even under lna=1 cap (39 dB) or mid-gain saturation */
 #define S2_AGC_OVER_WIN     32u
 #define S2_AGC_OVER_STEP    12
 #define S2_AGC_OVER_CHAIN   64u
 #define S2_AGC_OVER_LOCK    400u
 #define S2_AGC_OVER_EVM     0.1f    /* -10 dB */
+
+static inline int32_t s2_agc_max_gain(const struct s2_auto_fe *fe)
+{
+    int32_t g = fe->agc_a2.gain_db > fe->agc_a3.gain_db ? fe->agc_a2.gain_db : fe->agc_a3.gain_db;
+    if (fe->fmt_4x8b) {
+        if (fe->agc_a0.gain_db > g) g = fe->agc_a0.gain_db;
+        if (fe->agc_a1.gain_db > g) g = fe->agc_a1.gain_db;
+    }
+    return g;
+}
+
+/* Cap each active antenna to min(own_gain, cap_db) — never raises a low-gain antenna into overload (#90.2). */
+static inline int s2_agc_cap_all(struct s2_auto_fe *fe, int32_t cap_db)
+{
+    if (cap_db > g_s2_agc_top_db) cap_db = g_s2_agc_top_db;
+    struct s2_agc_ch *ch[4] = { &fe->agc_a0, &fe->agc_a1, &fe->agc_a2, &fe->agc_a3 };
+    int moved = 0;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        if (!(fe->ant_mask & (1u << a))) continue;
+        if (ch[a]->gain_db <= cap_db) continue;
+        const uint32_t hi = (cap_db >= S2_AGC_LNA_HI_MIN) ? 1u : 0u;
+        if (ch[a]->lna_high != hi) ch[a]->lna_switches++;
+        ch[a]->gain_db     = cap_db;
+        ch[a]->lna_high    = hi;
+        ch[a]->settle_hold = S2_AGC_SETTLE_TICKS;
+        ch[a]->lna_cd      = S2_AGC_LNA_CD_TICKS;
+        s2_auto_apply_gain(1u << a, cap_db);
+        moved = 1;
+    }
+    if (moved) {
+        fe->good_last = cap_db;
+        fe->good_run  = 0u;
+        fe->agc_updates++;
+    }
+    return moved;
+}
 
 /* 1: the gain was stepped down */
 static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int lost)
@@ -634,8 +676,13 @@ static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int los
     if (fe->good_age < S2_AGC_GOOD_TICKS) fe->good_age++;               /* ages also while the signal is lost */
     if (fe->over_lock) { fe->over_lock--; return 0; }
     if (fe->over_chain && !--fe->over_chain) fe->over_lock = S2_AGC_OVER_LOCK;  /* the last step did not help */
-    const int32_t g   = fe->agc_a2.gain_db;
-    const int32_t min = fe->over_chain ? S2_AGC_LNA_HI_MIN : S2_AGC_OVER_DB;
+    const int32_t g   = fe->agc_over_v2 ? s2_agc_max_gain(fe) : fe->agc_a2.gain_db;
+    /* Without real ADC clipping, floor at S2_AGC_LNA_HI_MIN (12 dB) so co-channel interference never walks gain down to -15 dB (#90.2). */
+    const int clipping = (fe->clip_mask != 0u) || fe->clip_pct[0] || fe->clip_pct[1] || fe->clip_pct[2] || fe->clip_pct[3];
+    const int32_t floor_g = (fe->agc_over_v2 && clipping) ? S2_AGC_MIN_DB : S2_AGC_LNA_HI_MIN;
+    const int32_t min = (fe->agc_over_v2 && clipping) ? (S2_AGC_MIN_DB + 1)
+                      : fe->over_chain ? (floor_g + (fe->agc_over_v2 ? 1 : 0))
+                                       : (fe->agc_over_v2 ? S2_AGC_OVER_DB_V2 : S2_AGC_OVER_DB);
     const int bad     = lost || evm_avg < 0.0f || evm_avg >= S2_AGC_OVER_EVM;
     if (fe->gain_hold || g < min || s2_agc_max_rms(fe) < S2_AGC_STRONG_RMS) {
         fe->over_n = fe->over_bad = 0u;
@@ -648,14 +695,19 @@ static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int los
     fe->over_n = fe->over_bad = 0u;
     if (!over) { fe->over_chain = 0u; return 0; }                     /* clean again: done */
     int32_t to = g - S2_AGC_OVER_STEP;
-    if (to < S2_AGC_LNA_HI_MIN) to = S2_AGC_LNA_HI_MIN;
+    if (to < floor_g) to = floor_g;
     if (to >= g) return 0;
-    s2_agc_set_all(fe, to);
+    if (fe->agc_over_v2) {
+        if (!s2_agc_cap_all(fe, to)) return 0;
+    } else {
+        s2_agc_set_all(fe, to);
+    }
     fe->over_steps++;
     fe->over_chain = S2_AGC_OVER_CHAIN;
     return 1;
 }
 
+#ifndef S2_AUTO_FE_HOST_TEST
 #ifdef S2_AP_RELOCK
 static uint32_t g_s2_relock_counts;     /* s2_relock_counts() */
 #endif
@@ -707,8 +759,7 @@ static inline void s2_auto_fe_publish_telem(const struct s2_auto_fe *fe,
 static inline void s2_auto_apply_gain(uint32_t ant_mask, int32_t gain_db)
 {
     if (s2_amt_lite_active()) {
-        (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, ant_mask,
-                                   (uint32_t)gain_db, (uint32_t)gain_db);
+        (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, ant_mask, (uint32_t)gain_db, (uint32_t)gain_db);
         return;
     }
     s2_l1c_set_ant_gain_db(ant_mask, (int16_t)gain_db);
@@ -722,8 +773,7 @@ static inline void s2_auto_apply_gain(uint32_t ant_mask, int32_t gain_db)
 static inline void s2_auto_apply_gain_pair(uint32_t pair_mask, int32_t gain_even_db, int32_t gain_odd_db)
 {
     if (s2_amt_lite_active()) {
-        (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, pair_mask,
-                                   (uint32_t)gain_even_db, (uint32_t)gain_odd_db);
+        (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, pair_mask, (uint32_t)gain_even_db, (uint32_t)gain_odd_db);
     }
 }
 
@@ -1742,3 +1792,5 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
 }
 
 #endif /* S2_AUTO_FE_H */
+
+#endif /* !S2_AUTO_FE_HOST_TEST */

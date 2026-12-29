@@ -38,6 +38,9 @@ void              ofdm_dsp_set_doubt(ofdm_frontend_t *fe, int on);
 void              ofdm_dsp_set_upstream(ofdm_frontend_t *fe, int on);
 /* fly_keep: while the picture's place is known (the sequences), drop a picture only for noise or symbols worse than -5 dB */
 void              ofdm_dsp_set_fly_keep(ofdm_frontend_t *fe, int on);
+/* lr_snow: Mode 3 Long Range runtime snow mode (BAD_KEEP=-4.2 dB, FLY_MAX_KEEP=180 = 3 s, SEQ_KEEP=120k, live snow
+ * never blanks on weak signal; default 1 on N3, 0 on G3 unless profile=long_range or dev.conf lr_snow=1) */
+void              ofdm_dsp_set_snow(ofdm_frontend_t *fe, int on);
 /* N3 with fly_keep: no new picture for a while (WARN_US). Until three pictures in a row pass the usual rules, one is
  * dropped only when nearly all of it is noise. Does nothing before the first picture, nor on the Goggles 3 */
 typedef struct {

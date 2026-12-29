@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { MOV_AVC, MOV_JPEG };
+enum { MOV_AVC, MOV_JPEG, MOV_HEVC };
 #define MOV_PS_MAX 256                  /* bytes an SPS or a PPS at most */
 
 typedef struct {
@@ -21,8 +21,8 @@ typedef struct {
     size_t    fill;
     struct mov_sample { uint64_t at; uint32_t size, key; } *s;
     uint32_t  n, room;
-    uint8_t   sps[MOV_PS_MAX], pps[MOV_PS_MAX];
-    uint32_t  n_sps, n_pps;
+    uint8_t   vps[MOV_PS_MAX], sps[MOV_PS_MAX], pps[MOV_PS_MAX];
+    uint32_t  n_vps, n_sps, n_pps;
     int       error;                    /* errno of the first write that failed; nothing is written after it */
 } mov_t;
 
@@ -39,4 +39,5 @@ int  mov_end(mov_t *m);
 void mov_drop(mov_t *m);                /* closed without an index: the caller deletes it */
 /* What an access unit has: 1 a picture that needs none before it (an IDR), 0 another one, -1 none */
 int  mov_avc_key(const uint8_t *p, size_t n);
+int  mov_hevc_key(const uint8_t *p, size_t n);
 #endif

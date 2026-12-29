@@ -38,7 +38,7 @@ typedef struct venc_ops {
     void (*close)(void *e);
 } venc_ops_t;
 
-extern const venc_ops_t venc_omx, venc_ienc, venc_jpeg;
+extern const venc_ops_t venc_omx, venc_omx_hevc, venc_ienc, venc_jpeg;
 
 static inline uint32_t venc_bitrate(int w, int h, uint32_t rate_1000) {       /* 0.3 bits a pixel: 16.6 Mbit/s for 720p60 */
     const double b = 0.3 * w * h * rate_1000 / 1000.0;
