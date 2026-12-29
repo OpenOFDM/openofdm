@@ -39,7 +39,7 @@ typedef struct {
     uint32_t  hidden, coloured; /* atomic: blocks replaced since the start: luma; colour */
     uint8_t  *was_uv;           /* of each row: its 4 lines of colour as shown */
     uint8_t  *row_age;          /* of each row: pictures in a row it was shown whole from the one before */
-    uint32_t  rows;             /* atomic: rows shown whole from the picture before since the start */
+    uint32_t  rows, edge_reused;             /* atomic: rows shown whole from the picture before since the start */
     int       whole_rows;       /* 1: rows with many doubts whole from the picture before; set before ofdm_conceal_begin */
     int       odd_rows;         /* 1: a row's impossibly coded blocks raise the doubt of all its blocks (OC_ODD_AT) */
     int       fast;             /* snapshot of ofdm_conceal_fast for this picture (linear was + lazy edge_was) */

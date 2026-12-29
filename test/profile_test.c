@@ -44,7 +44,7 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_RACING && s.profile_engine);
     CHECK(same(&s, &plain));
     CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
-    CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && s.fw_k2_early);
+    CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && !s.fw_k2_early);
     CHECK(!plain.screen_noclean && !plain.dec_split && !plain.conceal_fast && !plain.fw_k2_early);
     /* a key of its own wins over the profile, wherever it is in the file */
     s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\n");

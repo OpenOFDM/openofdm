@@ -244,6 +244,10 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 | `lat_irq` | `0`, `1` | The USB host controller's interrupt on core 2, beside the USB reader (until the goggles restart). On by itself with `DSP ultra`. Bench |
 | `lat_prio` | `0`, `1` | The receiving thread at real-time priority 40 and the USB reader at 41, above DJI's own real-time threads (23 to 49), so a row of cells no longer waits for the core while the beam passes it. On by itself with `DSP ultra`. Bench |
 | `lat_match` | `0`, `1` | With `pll_lock`: the panel scans as fast as rows come in. On by itself with `DSP ultra`. Bench |
+| `screen_noclean` | `0` (default), `1` | Skips redundant `dc cvac` cache-clean loops on write-combine (`MT_NORMAL_NC`) screen buffers, keeping `dsb sy` (H17a, −196 µs/pic). On with `profile=racing`. Bench |
+| `dec_split` | `0` (default), `1` | Splits `!hide` row decode into call-free luma/chroma passes with NEON chroma bits (A1, −320 µs/pic). On with `profile=racing`. Bench |
+| `conceal_fast` | `0` (default), `1` | Linear `was` row buffer with lazy `edge_was` and per-row `edge_pic` cache reuse (A3 v3, −486 µs/pic clean, −134 µs weak). On with `profile=racing`. Bench |
+| `fw_k2_early` | `0` (default), `1` | Loads packaged K2 early radio images (`ap_ofdm4f2_k2e.bin` + `dsp_rpc4_k2.bin`, overlapped DDMA + early send, −0.285 ms on light sensor). Off by default in profiles until long-run & weak-signal bench completes. Bench |
 | `pll_pct` | `50`..`99` (default `90`, `DSP ultra` `95`) | With `pll_lock`: the sync goes after this percentile of what pictures needed |
 | `gain` | dB (`12`) | The receiver's gain at the start and for the scan |
 | `agc_max` | dB (`43`), default the firmware's top, 45 | DSP 4 antennas: the AGC goes no higher. At +45 dB the carriers around the DC hole can come wrong in every symbol: diagonal stripes of broken blocks. Never run on the radio |
@@ -278,7 +282,7 @@ says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the m
 
 | Profile | Engine | Keys |
 |---|---|---|
-| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio` on, `pll_pct=95`, `race_log=0` (what `DSP ultra` turns on by itself; `pll_ahead` 150 follows from `lat_prio`) |
+| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast` on, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`; `fw_k2_early` stays off by default until long/weak runs finish) |
 | `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq` on |
 | `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, the last picture kept (`hold` always) |
 

@@ -62,7 +62,7 @@ int main(void) {
     static uint8_t y0[8 * 1472], uv0[4 * 1472], y1[8 * 1472], uv1[4 * 1472];
     const int kinds[4] = { OFDM_CONCEAL_SIGNS, OFDM_CONCEAL_GRADED, OFDM_CONCEAL_SYMBOLS, OFDM_CONCEAL_CELLS };
     int total_rows = 0;
-    uint32_t total_hidden = 0, total_coloured = 0, total_whole = 0;
+    uint32_t total_hidden = 0, total_coloured = 0, total_whole = 0, total_reused = 0;
 
     for (int mi = 0; mi < OFDM_NUM_MODES; mi++) {
         const ofdm_mode_t *const m = OFDM_MODES[mi];
@@ -121,13 +121,15 @@ int main(void) {
                     total_hidden += c0.hidden;
                     total_coloured += c0.coloured;
                     total_whole += c0.rows;
+                    total_reused += c1.edge_reused;
                     ofdm_conceal_free(&c0);
                     ofdm_conceal_free(&c1);
                 }
             }
         }
     }
-    printf("PASS: a3_conceal_test (%d rows across 6 modes x 4 kinds x whole/odd x 10-pic sequences; hidden=%u coloured=%u whole=%u; 0 mismatches!)\n",
-           total_rows, total_hidden, total_coloured, total_whole);
+    if (total_reused == 0) { fprintf(stderr, "FAIL: A3 fast mode never reused cached edge_was (total_reused=0)\n"); return 1; }
+    printf("PASS: a3_conceal_test (%d rows across 6 modes x 4 kinds x whole/odd x 10-pic sequences; hidden=%u coloured=%u whole=%u reused=%u; 0 mismatches!)\n",
+           total_rows, total_hidden, total_coloured, total_whole, total_reused);
     return 0;
 }

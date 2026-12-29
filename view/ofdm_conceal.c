@@ -321,12 +321,14 @@ static unsigned hide_luma(row_t *w, uint8_t *y) {
     uint16_t side[2 * (OFDM_MAX_W / 16) + 8], over[2 * (OFDM_MAX_W / 16) + 8];
     uint64_t bits[3];
     unsigned hidden = 0;
+    /* Read previous frame's edge_pic BEFORE recording this frame's edges (#120). */
+    const int have_ew = !c->fast || (__atomic_load_n(&c->edge_pic[w->row], __ATOMIC_RELAXED) == c->pic - 1u);
     if (stride == OC_STRIDE) steps_of(y, OC_STRIDE, w->top, n, w->edge, side, over);
     else steps_of(y, stride, w->top, n, w->edge, side, over);
     __atomic_store_n(&c->edge_pic[w->row], c->pic, __ATOMIC_RELAXED);
     const int least = OC_LIMIT[w->level > OC_ODD ? w->level : OC_ODD];
     if (!w->level || !stand_out(side, over, w->top != NULL, n, least, bits)) return 0;
-    const int have_ew = !c->fast || (__atomic_load_n(&c->edge_pic[w->row], __ATOMIC_RELAXED) == c->pic - 1u);
+    if (c->fast && have_ew && w->old) __atomic_fetch_add(&c->edge_reused, 1u, __ATOMIC_RELAXED);
     for (int word = 0; word < 3; word++) for (uint64_t b = bits[word]; b && w->spare > 0; b &= b - 1u) {
         const int i = 64 * word + __builtin_ctzll(b), more = i + 1 < n;
         uint8_t *const p = y + 8 * i;

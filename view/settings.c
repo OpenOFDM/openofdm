@@ -95,7 +95,7 @@ static void profile_apply(ofdm_settings_t *s) {
     case OFDM_PROFILE_RACING:
         s->direct = s->pll_lock = s->inline_row = 1;
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
-        s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = 1;
+        s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->pll_pct = 95;
         s->race_log = 0;
         break;
