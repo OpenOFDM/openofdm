@@ -5,6 +5,15 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **Goggles N3, DSP: no more flat strip at the bottom right** (tried on the goggles: none in about 5800 pictures): some
+  pictures began a few symbols early and ended short. The picture is waited for one symbol longer, and where a frame
+  begins now follows three rules of [fpvDROID](https://github.com/Auburn/fpvDROID) by Auburn: a frame on schedule begins
+  when its picture is due, a header a symbol late leaves it in place, and a header told by its sync symbol replaces a
+  frame begun too early. The log counts these. Goggles 3 is not changed.
+
+- **Goggles N3, DSP: the receive amplifiers are skipped earlier** (its effect on noise is not measured): each antenna's amplifier
+  is bypassed from a gain of 12 dB down and on again from 27 dB, instead of -1 and 9 dB as DJI's firmware has it. For
+  less noise in the picture with a near transmitter. Goggles 3 is not changed.
 - **Goggles 3 and N3, DSP: no noise on the screen before the picture.** Without a VTX on the channel, noise that looked
   like a picture's start was shown: a band at the top of the *Searching* page, after some seconds the whole panel,
   under SIGNAL LOST. Rows and pictures now reach the panel only after the radio has locked. After a lock all is as

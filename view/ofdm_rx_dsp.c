@@ -20,13 +20,20 @@
 #include <arm_neon.h>
 #endif
 
-/* How many symbols past the frame a picture is waited for. The N3 has a trial of one more: its short pictures
- * missed one symbol's cells, all with two of the symbols before not taken. */
+/* How many symbols past the frame a picture is waited for. The N3 waits two more than the Goggles 3: its frame's start
+ * can be counted up to three symbols early (the first symbols of the picture's place are then not taken), and with one
+ * more only, such a picture ended one symbol's cells short, a flat strip at its bottom right. */
 #if TG_TUNE_LAYOUT == 2
-#define DSP_TAIL_END (OFDM_TAIL_END + 1)
+#define DSP_TAIL_END (OFDM_TAIL_END + 2)
 #else
 #define DSP_TAIL_END OFDM_TAIL_END
 #endif
+
+/* N3: where a frame begins, by the rules of fpvDROID (Auburn, GPL-2.0, its FrontEnd::start_frame; written anew here).
+ * A frame on schedule begins when its picture is due, not where its header would end, so that a header up to two symbols
+ * late is still read; a header one symbol after the frame was due leaves it where it was due (the second in a row moves
+ * it); and a header the sync tells replaces a frame the schedule began too early. */
+#define N3_FRAMES (TG_TUNE_LAYOUT == 2)
 
 /* N3_SNOW: the N3's weak-signal handling with fly_keep (apoorv, partly from earlynerd's ab09849): snowy pictures stay up.
  * The Goggles 3 keeps the behaviour it had before, with fly_keep or without. */
@@ -521,6 +528,8 @@ struct ofdm_frontend {
     int                kept, filled;                    /* this picture: symbols the old rule would have left out; that never came */
     int                skipped;                         /* this picture: symbols in its range that fe_takes() refused */
     uint16_t           skipped_at[24];                  /* the first of them, counted from the picture's start */
+    uint32_t           by_timer_short, by_sync, by_late; /* N3, for the log: short pictures begun on schedule; frames the
+                                                          * sync set right after that; headers a symbol late */
     uint32_t           full_pics;                       /* complete pictures, to log one now and then for comparison */
     ofdm_dsp_count_t   count;
 
@@ -689,32 +698,54 @@ static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
     fe->special_run = picture ? 0 : fe->special_run + 1;
     const ofdm_mode_t *m = vm_mode(&fe->vtx_mode);
     const int le = m->long_every, cyc = ofdm_mode_cycle(m);
-    const uint64_t start = s >= 15 ? s - 15 : 0;
-    const uint64_t gap = fe->have_start ? start - fe->frame_start : 0;
-    int seen = (fe->special_run == 13 && s >= 15), sync = 0;
+    const uint64_t at = s >= 15 ? s - 15 : 0;          /* where the frame of a header ending here began */
+    int seen = (fe->special_run == 13 && s >= 15), sync = 0;    /* sync: told by the sync symbol, so exact */
     if (fe->seq_left > 0) seen = sync = s >= 15 && fe->sync_at == s - 11u;     /* 12 symbols after the sync, however many of those were read */
     const int long_hdr = (fe->vtx_mode.said == m && m->picture_from > MR_SHORT_TO);
     const uint64_t own_span = long_hdr ? (uint64_t)(m->frame - (m->picture_from - 16)) : (uint64_t)OFDM_HEADER_SPAN;
-    if (seen && fe->have_start && gap < own_span) {
-        if (gap == 1 && fe->in_frame && fe->frame_sched) { fe->frame_sched = 0; fe->fly = 0; }
-        return;
-    }
-    const int fits = whole_frames_band(gap, fe->band);
-    int moved = 0;
-    if (seen && !sync && fe->rhythm && !fits && gap < 64ULL * (uint64_t)cyc) {
-        if (late_header(m, gap)) {
-            seen = 0;
+    const uint64_t since = fe->have_start ? at - fe->frame_start : 0;
+    int again = 0;                                     /* N3: the header of the frame the schedule began */
+    if (seen && fe->have_start && since < own_span) {
+        if (N3_FRAMES && sync && fe->in_frame && fe->frame_sched) {
+            again = 1;
         } else {
-            seen = moved = (fe->have_odd && whole_frames_band(start - fe->odd_start, fe->band));
-            fe->have_odd = 1; fe->odd_start = start;
+            if (since == 1 && fe->in_frame && fe->frame_sched) { fe->frame_sched = 0; fe->fly = 0; }
+            return;
         }
     }
     const int known = (fe->cycle & (fe->cycle - 1u)) == 0u;
-    const int due = !seen && known && fe->vtx_mode.agreed && fe->fly < (N3_SNOW && fe->fly_keep ? FLY_MAX_KEEP : FLY_MAX)
-                    && s == fe->frame_start + (uint64_t)m->frame + (uint64_t)(fe->cycle == (1u << (le - 1))) + 15u;
-    if (!seen && !due) return;
+    const int can_due = known && fe->vtx_mode.agreed && fe->fly < (N3_SNOW && fe->fly_keep ? FLY_MAX_KEEP : FLY_MAX);
+    const uint64_t place = fe->frame_start + (uint64_t)m->frame + (uint64_t)(fe->cycle == (1u << (le - 1)));
+    const uint64_t due_after = N3_FRAMES && m->picture_from > 15 ? (uint64_t)m->picture_from : 15u;
 
-    if (vm_frame_begins(&fe->vtx_mode, seen, gap)) {
+    const int fits = whole_frames_band(since, fe->band);
+    int moved = 0, late = 0;
+    uint64_t start = at;
+    if (N3_FRAMES && seen && !again && fe->have_start && can_due && at == place + 1u) {
+        fe->by_late++;
+        if (!(fe->have_odd && whole_frames_band(at - fe->odd_start, fe->band))) {
+            late = 1;                                  /* this frame stays where it was due */
+            start = place;
+            fe->have_odd = 1; fe->odd_start = at;
+        } else {
+            moved = 1;                                 /* the second in a row: the frames have moved */
+        }
+    } else if (seen && !sync && fe->rhythm && !fits && since < 64ULL * (uint64_t)cyc) {
+        if (late_header(m, since)) {
+            seen = 0;
+        } else {
+            seen = moved = (fe->have_odd && whole_frames_band(at - fe->odd_start, fe->band));
+            fe->have_odd = 1; fe->odd_start = at;
+        }
+    }
+    const int due = !seen && can_due && s == place + due_after;
+    if (!seen && !due) return;
+    if (due) start = place;
+    const uint64_t gap = fe->have_start ? start - fe->frame_start : 0;
+
+    if (again) {
+        fe->by_sync++;                                 /* the same frame, from its true start: not another one */
+    } else if (vm_frame_begins(&fe->vtx_mode, seen, gap)) {
         fe_mode_changed(fe);
     } else {
         const frames_in_t fi = frames_in(m, gap);
@@ -722,10 +753,12 @@ static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
         for (int c = 0; c < le; c++)
             if (((fe->cycle >> c) & 1u) && (c + fi.n) / le == fi.longs)
                 next |= 1u << ((c + fi.n) % le);
-        fe->cycle = (fe->have_start && gap < 64ULL * (uint64_t)cyc && next) ? next : ((1u << le) - 1u);
+        if (!fe->have_start || gap >= 64ULL * (uint64_t)cyc) next = (1u << le) - 1u;
+        else if (!next) next = !N3_FRAMES ? (1u << le) - 1u : fi.longs > 0 ? 1u : 1u << (le - 1);
+        fe->cycle = next;
     }
-    fe->have_odd = 0;
-    if (!due) fe->rhythm = fits || moved;
+    if (!late && !(N3_FRAMES && due)) fe->have_odd = 0;
+    if (!due && !late) fe->rhythm = (N3_FRAMES && sync) || fits || moved;
     fe->fly = due ? fe->fly + 1 : 0;
     fe->frame_sched = due;
     fe->frame_syms = fe->frame_bad = fe->frame_noise = 0;
@@ -733,8 +766,8 @@ static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
     fe->skipped = 0;
     fe->picture.run = 0;
     fe->picture.header = seen;
-    if (fe->in_frame) { fe->dropped++; fe->lc.cut++; }
-    fe->lc.begun++;
+    if (fe->in_frame && !again) { fe->dropped++; fe->lc.cut++; }
+    if (!again) fe->lc.begun++;
     fe->in_frame = 1;
     fe->have_start = 1;
     fe->frame_start = start;
@@ -1124,11 +1157,17 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
             const size_t full = ofdm_mode_stream(m);
             /* where the symbols without cells are: one short picture in 64 into the log, one complete one in 512 */
             const int cut = fe->n_cells < full;
+            if (cut && fe->frame_sched) fe->by_timer_short++;
             if (cut ? fe->count.short_pics++ % 64u == 0u : fe->full_pics++ % 512u == 0u) {
                 char at[160];
                 int o = 0;
                 at[0] = 0;
                 for (int i = 0; i < fe->skipped && i < 24; i++) o += snprintf(at + o, sizeof at - (size_t)o, " %u", fe->skipped_at[i]);
+#if N3_FRAMES
+                fprintf(stderr, "open_ofdm (s2): frames: this one began %s; short ones begun on schedule %u of %llu, "
+                        "set right by the sync %u, headers a symbol late %u\n", fe->frame_sched ? "on schedule" : "at its header",
+                        fe->by_timer_short, (unsigned long long)fe->count.short_pics, fe->by_sync, fe->by_late);
+#endif
                 fprintf(stderr, "open_ofdm (s2): %s picture: %zu of %zu cells missing, ended at symbol %d (frame %d), "
                         "%d symbols not taken (picture from %d, found %d) at%s\n", cut ? "short" : "full",
                         full - (fe->n_cells < full ? fe->n_cells : full), full, (int)(s - fe->frame_start),

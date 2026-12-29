@@ -418,11 +418,12 @@ static uint8_t gain_db_to_rfic_idx(int32_t gain_db, int32_t trim_steps)
 
 #if defined(S2_BOARD_N3)
 /* The external receive amplifiers, as DJI's N3 firmware drives them (docs/N3-L1C-MAP.md): each antenna has one pin
- * pattern with its amplifier on and one with it bypassed. The amplifier is bypassed when the wanted gain falls to -1 dB
- * and on again from +9 dB. While it is bypassed the RF chip gives 18 dB more, and the factory trim for that state counts
+ * pattern with its amplifier on and one with it bypassed. DJI's bypasses it when the wanted gain falls to -1 dB and turns
+ * it on again from +9 dB. Here: bypassed from 12 dB, on again from 27 dB, so a near transmitter skips the amplifiers. The
+ * gap is wider than what a change-over takes back (amplifier minus step, 6 to 12 dB), so it does not switch back. While it is bypassed the RF chip gives 18 dB more, and the factory trim for that state counts
  * instead of the usual one, so the sum stays about the same. The switch pins are 16 low, 17 high in both states. */
-#define N3_LNA_OFF_DB  (-1)
-#define N3_LNA_ON_DB   9
+#define N3_LNA_OFF_DB  12
+#define N3_LNA_ON_DB   27
 #define N3_LNA_STEP_DB 18
 static uint32_t g_lna_old;              /* 0: DJI's values, 1: as before, 2: DJI's with the switches as before */
 static uint32_t g_lna_ants, g_lna_byp;  /* antennas in use, and those with the amplifier bypassed */
