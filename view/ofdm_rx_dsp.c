@@ -509,6 +509,9 @@ struct ofdm_frontend {
     int                upstream;                        /* ofdm_dsp_set_upstream */
     int                fly_keep;                        /* ofdm_dsp_set_fly_keep */
     int                carrier_marks;                   /* ofdm_dsp_set_carrier_marks */
+    int                bc_defer;                        /* A4: defer fe_bc_row scans to picture end / inter-frame gap */
+    int                bc_rows_done;                    /* rows scanned by fe_bc_row for the current picture */
+    const ofdm_mode_t *bc_mode;                         /* mode of the current picture for deferred fe_bc_flush */
     int                lost, lost_ok;                   /* ofdm_dsp_set_lost; pictures in a row that passed the usual rules */
     ofdm_dsp_lost_t    lc;                              /* since that call */
     bad_carriers_t     bc;                              /* the places in a symbol that come wrong every time (bad_carriers.h) */
@@ -539,6 +542,8 @@ struct ofdm_frontend {
 static void fe_mode_changed(ofdm_frontend_t *fe) {
     const ofdm_mode_t *m = vm_mode(&fe->vtx_mode);
     bc_reset(&fe->bc);                                  /* (another mode has other places) */
+    fe->bc_rows_done = 0;
+    fe->bc_mode = NULL;
     fe->cycle = (1u << m->long_every) - 1u;
     fe->shown_mode = m;
     ps_mode(&fe->picture, m);
@@ -685,6 +690,15 @@ static void fe_bc_row(ofdm_frontend_t *fe, const ofdm_mode_t *m, int row) {
         }
 }
 
+/* Flush any deferred fe_bc_row scans for rows already emitted in the current picture (A4). */
+static void fe_bc_flush(ofdm_frontend_t *fe) {
+    if (!fe->carrier_marks || !fe->bc_mode) return;
+    while (fe->bc_rows_done < fe->rows_emitted) {
+        fe_bc_row(fe, fe->bc_mode, fe->bc_rows_done);
+        fe->bc_rows_done++;
+    }
+}
+
 static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
     fe->special_run = picture ? 0 : fe->special_run + 1;
     const ofdm_mode_t *m = vm_mode(&fe->vtx_mode);
@@ -738,10 +752,12 @@ static void fe_start_frame(ofdm_frontend_t *fe, uint64_t s, int picture) {
     fe->in_frame = 1;
     fe->have_start = 1;
     fe->frame_start = start;
-    if (fe->bc.n_at) { bc_end(&fe->bc); fe->bc_turn++; }
+    if (fe->bc.n_at) { fe_bc_flush(fe); bc_end(&fe->bc); fe->bc_turn++; }
     bc_begin(&fe->bc);
     fe->n_cells = 0;
     fe->rows_emitted = 0;
+    fe->bc_rows_done = 0;
+    fe->bc_mode = vm_mode(&fe->vtx_mode);
     fe->rows_live = fe->seen_lock;                      /* S2_LOCK_FORGET */
     if (fe->on_row && fe->rows_live) fe->on_row(fe->row_ctx, -1, NULL, 0, vm_mode(&fe->vtx_mode)); /* begins; the one before is over */
 }
@@ -829,6 +845,7 @@ int ofdm_dsp_lost(const ofdm_frontend_t *fe, ofdm_dsp_lost_t *out) {
     return fe->lost;
 }
 void ofdm_dsp_set_carrier_marks(ofdm_frontend_t *fe, int on) { if (fe) fe->carrier_marks = on != 0; }
+void ofdm_dsp_set_bc_defer(ofdm_frontend_t *fe, int on) { if (fe) fe->bc_defer = on != 0; }
 int  ofdm_dsp_bad_carriers(const ofdm_frontend_t *fe, uint32_t *looks, uint32_t *found) {
     if (!fe) return 0;
     if (looks) *looks = fe->bc.looks;
@@ -952,6 +969,8 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
         fe->have_odd     = 0;
         fe->n_cells      = 0;
         fe->rows_emitted = 0;
+        fe->bc_rows_done = 0;
+        fe->bc_mode      = NULL;
         fe->frame_sched  = 0;
         fe->seq_run      = 0;
         /* the sequences stay known for a while: the first one after the new lock counts */
@@ -1112,9 +1131,13 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
 
         if (fe->on_row && fe->rows_live && fe->seen_lock && !is_undecoded_mode(&fe->dl.osd)) {
             const size_t rc = ofdm_mode_row_cells(m);
+            fe->bc_mode = m;
             while (fe->rows_emitted < m->rows && fe->n_cells >= (size_t)(fe->rows_emitted + 1) * rc) {
                 fe->on_row(fe->row_ctx, fe->rows_emitted, fe->cells + (size_t)fe->rows_emitted * rc, rc, m);
-                if (fe->carrier_marks) fe_bc_row(fe, m, fe->rows_emitted);
+                if (fe->carrier_marks && !fe->bc_defer) {
+                    fe_bc_row(fe, m, fe->rows_emitted);
+                    fe->bc_rows_done = fe->rows_emitted + 1;
+                }
                 fe->rows_emitted++;
             }
         }
@@ -1187,6 +1210,9 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
             fe->held++;
         }
     }
+    /* A4: run deferred fe_bc_row scans in the inter-frame gap after row 89 is delivered */
+    if (!fe->in_frame && fe->bc_defer && fe->bc_rows_done < fe->rows_emitted)
+        fe_bc_flush(fe);
 }
 
 /* What the display asks of the receiver that runs (view.c's g_rx); there are no samples to push here */

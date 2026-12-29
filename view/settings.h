@@ -49,7 +49,7 @@ typedef struct {
     int lat_prio;   /* 1 = the receiving thread FIFO 40, the USB reader 41: above DJI's real-time threads (ultra default 1, dev.conf lat_prio=0) */
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
-    int screen_noclean, dec_split, conceal_fast, fw_k2_early; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */
+    int screen_noclean, dec_split, conceal_fast, fw_k2_early, bc_defer; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */
     int lost;       /* 1 = SIGNAL LOST on the last picture after 0.3 s, and only a whole picture ends it */
     int hold;       /* "On signal loss" (hold.h): seconds the last picture stays before the status page; 0 at once, -1 always */
     int panel_rows; /* with match: the panel reads its rows faster than they come (gl_timing_rows, default 1 in Race Mode) */

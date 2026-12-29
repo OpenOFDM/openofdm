@@ -51,6 +51,8 @@ void              ofdm_dsp_set_mode(ofdm_frontend_t *fe, int which);
  * the pictures, and their cells marked for "Hide broken blocks" (bad_carriers.h). How many places are bad now; looks and
  * looks that found any since the start. */
 void              ofdm_dsp_set_carrier_marks(ofdm_frontend_t *fe, int on);
+/* A4: defer fe_bc_row bad-carrier luma scans from active-row emission into the inter-frame gap (bit-exact bc state) */
+void              ofdm_dsp_set_bc_defer(ofdm_frontend_t *fe, int on);
 int               ofdm_dsp_bad_carriers(const ofdm_frontend_t *fe, uint32_t *looks, uint32_t *found);
 void              ofdm_dsp_status(const ofdm_frontend_t *fe, ofdm_status_t *out);
 const ofdm_osd_t *ofdm_dsp_osd(const ofdm_frontend_t *fe);

@@ -4874,6 +4874,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
         ofdm_dsp_set_fly_keep(fe, set.fly_keep);
         ofdm_dsp_set_mode(fe, __atomic_load_n(&g_video_mode, __ATOMIC_RELAXED));
         ofdm_dsp_set_carrier_marks(fe, set.carrier_marks);
+        ofdm_dsp_set_bc_defer(fe, set.bc_defer);
 #if TG_TUNE_LAYOUT == 2
         n3_back_t back = { 0 };         /* since the picture was lost, for the log */
 #endif
