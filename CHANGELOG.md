@@ -44,10 +44,18 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **BACK in the live picture goes back to the channel list** (N3 and Goggles 3, not tried on either), when the channel was
   picked there. From there BACK twice more returns to DJI.
 
-### Goggles N3: closer to the Goggles 3 (not tried on the goggles yet)
+### Goggles N3 display and receiver changes
 
 - **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
-- **Panel at camera rate, Panel follows the camera, sync offset and manual resync** work, by the panel's pixel clock only.
+- **Startup alignment for standard and 16-bit DSP.** With Early display at 60 fps, *Align on start* targets a
+  refresh 3.7 ms after the estimated picture start. The LCD keeps its native 60 Hz timing and may briefly go black.
+  Turn off *Follow camera* to test alignment alone.
+- **Clock correction after alignment.** The N3 viewer reuses the camera rate and phase feedback loop. It verifies
+  the pixel clock path before adjusting the PLL, limits correction to ±100 ppm and restores the native rate
+  on loss of lock. The log now shows phase, target error and applied correction.
+  In four [720p60 bench runs](docs/N3.md#camera-following-results), standard DSP aligned on the first attempt
+  each time. With following enabled, estimated USB-to-refresh delay averaged 3.46 ms.
+- **E3T, DSP race and DSP ultra** retain their existing panel timing controls and manual resync.
 - **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
 - **No black screen in the menus:** the goggles stay awake for at least 60 s after the last button press on an OpenOFDM page
   (N3 and Goggles 3).
