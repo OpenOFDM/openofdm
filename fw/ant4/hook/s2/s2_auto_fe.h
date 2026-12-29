@@ -677,8 +677,10 @@ static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int los
     if (fe->over_lock) { fe->over_lock--; return 0; }
     if (fe->over_chain && !--fe->over_chain) fe->over_lock = S2_AGC_OVER_LOCK;  /* the last step did not help */
     const int32_t g   = fe->agc_over_v2 ? s2_agc_max_gain(fe) : fe->agc_a2.gain_db;
-    /* Without real ADC clipping, floor at S2_AGC_LNA_HI_MIN (12 dB) so co-channel interference never walks gain down to -15 dB (#90.2). */
-    const int clipping = (fe->clip_mask != 0u) || fe->clip_pct[0] || fe->clip_pct[1] || fe->clip_pct[2] || fe->clip_pct[3];
+    /* Without sustained ADC clipping (>=5% or clip_mask), floor at S2_AGC_LNA_HI_MIN (9 dB) so co-channel interference or a 1% glitch never walks gain to -15 dB (#90.2, #131). */
+    const int clipping = (fe->clip_mask != 0u) ||
+                         (fe->clip_pct[0] >= 5u) || (fe->clip_pct[1] >= 5u) ||
+                         (fe->clip_pct[2] >= 5u) || (fe->clip_pct[3] >= 5u);
     const int32_t floor_g = (fe->agc_over_v2 && clipping) ? S2_AGC_MIN_DB : S2_AGC_LNA_HI_MIN;
     const int32_t min = (fe->agc_over_v2 && clipping) ? (S2_AGC_MIN_DB + 1)
                       : fe->over_chain ? (floor_g + (fe->agc_over_v2 ? 1 : 0))

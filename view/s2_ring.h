@@ -28,11 +28,11 @@ typedef struct {
     uint32_t  mask;     /* slots - 1 (slots must be power of two) */
     uint32_t  stride;   /* bytes per slot */
 
-    uint32_t  head    __attribute__((aligned(64))); /* producer-owned */
-    uint32_t  tail    __attribute__((aligned(64))); /* consumer-owned */
-    uint32_t  waiters __attribute__((aligned(64))); /* 1 while consumer is waiting */
-    uint32_t  closed;                               /* 1 when producer stopped/failed */
-    uint32_t  wake_seq;                             /* incremented by both push() and close() (#122) */
+    uint32_t  head     __attribute__((aligned(64))); /* producer-owned */
+    uint32_t  wake_seq;                              /* producer-owned: incremented by push() & close() (#122) */
+    uint32_t  closed;                                /* written once on close() */
+    uint32_t  tail     __attribute__((aligned(64))); /* consumer-owned */
+    uint32_t  waiters  __attribute__((aligned(64))); /* consumer-owned: isolated from producer writes */
 #if !S2_RING_USE_FUTEX
     pthread_mutex_t mu;
     pthread_cond_t  cv;

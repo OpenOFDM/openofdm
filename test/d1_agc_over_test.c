@@ -34,7 +34,14 @@ int main(void) {
     for (int step = 0; step < 10; step++) { fe.over_lock = 0u; run_win(&fe, 0.30f, 0); }
     assert(fe.agc_a0.gain_db == S2_AGC_LNA_HI_MIN && fe.agc_a1.gain_db == S2_AGC_LNA_HI_MIN);
 
-    fe.clip_mask = 0x0fu;
+    /* A 1% transient clip glitch must NOT drop floor_g below S2_AGC_LNA_HI_MIN (#131) */
+    fe.clip_pct[0] = 1u;
+    for (int step = 0; step < 5; step++) { fe.over_lock = 0u; run_win(&fe, 0.35f, 1); }
+    assert(fe.agc_a0.gain_db == S2_AGC_LNA_HI_MIN);
+    fe.clip_pct[0] = 0u;
+
+    /* Sustained >=5% clipping (or clip_mask != 0) unlocks full step-down to S2_AGC_MIN_DB (-15 dB) */
+    fe.clip_pct[0] = 5u;
     for (int step = 0; step < 10; step++) { fe.over_lock = 0u; run_win(&fe, 0.35f, 1); }
     assert(fe.agc_a0.gain_db == S2_AGC_MIN_DB && fe.agc_a1.gain_db == S2_AGC_MIN_DB);
 

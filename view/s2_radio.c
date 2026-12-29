@@ -1175,9 +1175,10 @@ int s2_radio_start(int two_ant, int auto_fe) {
     }
     if (g_s2.has_doubts)
         fprintf(stderr, "s2_radio: DEMOD_STREAM with the slicer's doubts (%u B, %u-sym chunks)\n", g_s2.chunk_sz, g_s2.chunk_syms);
+    const int agc_over_v2_ack = (rsp.v2 & S2_DEMOD_RSP2_AGC_OVER_V2) ? 1 : 0;
     fprintf(stderr,
             "s2_radio: DEMOD_STREAM started (%d-ant%s %u-sym/%uB track=%u slip=%d level=%d catchup=%d keep_shift=%d "
-            "skip_ahead=%d agc_peaks=%d dc_hole=%d%s)\n",
+            "skip_ahead=%d agc_peaks=%d agc_over_v2=%d dc_hole=%d%s)\n",
             n_ants, !g_s2_bits16 ? "" : (rsp.v2 & (1u << 2)) ? " 16-bit" : " 8-bit",     /* ant4w: S2_DEMOD_RSP2_DOOR2 */
             g_s2.chunk_syms, g_s2.chunk_sz, (rsp.v3 >> 27) & 0x1fu,
             (rsp.v3 & S2_DEMOD_RSP_SLIP) ? 1 : 0,
@@ -1186,8 +1187,12 @@ int s2_radio_start(int two_ant, int auto_fe) {
             (rsp.v3 & S2_DEMOD_RSP_KEEP_SHIFT) ? 1 : 0,
             (rsp.v2 & S2_DEMOD_RSP2_SKIP_AHEAD) ? 1 : 0,
             g_s2_opts.agc_peaks ? 1 : 0,
+            agc_over_v2_ack,
             (rsp.v2 & S2_DEMOD_RSP2_DC_HOLE) ? 1 : 0,
             (rsp.v3 & S2_DEMOD_RSP_GAIN_HOLD) ? " gain_hold=1" : "");
+    if (g_s2_opts.agc_over_v2 && !agc_over_v2_ack) {
+        fprintf(stderr, "s2_radio: WARNING agc_over_v2 requested, but loaded AP firmware ignored bit 11 (requires ap_ofdm4s8h_k2r.bin or rebuilt AP)\n");
+    }
 
     pthread_mutex_lock(&g_s2.mu);
     s2_ring_reset(&g_s2.rb);
