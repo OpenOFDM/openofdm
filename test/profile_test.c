@@ -59,7 +59,7 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine);
     CHECK(s.race == 1 && !s.direct && !s.pll_lock && !s.inline_row && s.early && s.match && s.lat_pin && s.lat_irq && !s.lat_prio);
     CHECK(s.panel_rows && s.pll_ahead == 250);
-    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
+    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && !s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     s = both("engine=DSP race\nearly=0\n", "profile=normal\n");
     CHECK(!s.early);                                    /* the menu's early (read before the profile) still wins */
     s = both("engine=DSP race\n", "profile=normal\ndirect=1\n");
@@ -68,7 +68,7 @@ int main(void) {
     /* long range: the 32-symbol engines, never the search page */
     s = both("engine=DSP (recommended)\n", "profile=long_range\n");
     CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine);
-    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && s.genlock_fast && !s.vfp_snap);
+    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && !s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP 16-bit (test)\n", "profile=long_range\n");
     CHECK(s.profile_engine && s.bits16 && s.fly_keep && s.hold == -1);
     s = both("", "profile=long_range\n");                /* no engine in the menu's file: DSP (recommended) */

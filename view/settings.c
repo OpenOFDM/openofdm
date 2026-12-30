@@ -109,7 +109,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->early = s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->lat_match = s->lat_prio = 0;
-        s->genlock_fast = 1;
+        s->genlock_fast = 0;    /* with a second buffer it locks about 14 ms late (bench, 30 Dec 2026) */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         break;
@@ -119,7 +119,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->fly_keep = s->soft_reacq = s->hide_odd = 1;
-        s->genlock_fast = 1;
+        s->genlock_fast = 0;    /* with a second buffer it locks about 14 ms late (bench, 30 Dec 2026) */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         s->lost = 0;
