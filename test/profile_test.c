@@ -45,12 +45,12 @@ int main(void) {
     CHECK(same(&s, &plain));
     CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
     CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && s.fw_k2_early);
-    CHECK(s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
+    CHECK(!s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     CHECK(plain.lr_snow == (TG_TUNE_LAYOUT == 2 ? 1 : 0) && !plain.agc_over_v2 && !plain.lr_grey_chroma && !plain.bc_defer);
     CHECK(!plain.screen_noclean && !plain.dec_split && !plain.conceal_fast && !plain.fw_k2_early && !plain.genlock_fast && !plain.vfp_snap);
     /* a key of its own wins over the profile, wherever it is in the file */
-    s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\ngenlock_fast=0\nfw_k2_early=0\n");
-    CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log && !s.genlock_fast && !s.fw_k2_early);
+    s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\ngenlock_fast=1\nfw_k2_early=0\n");
+    CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log && s.genlock_fast && !s.fw_k2_early);
     s = both("engine=DSP ultra\n", "profile=racing\nlat_prio=0\n");
     CHECK(!s.lat_prio && s.pll_ahead == 250);           /* without lat_prio the margin is 250 again */
 

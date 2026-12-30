@@ -98,7 +98,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->fw_k2_early = 1;
-        s->genlock_fast = 1;
+        s->genlock_fast = 0;    /* no first-light gain, and it took 56-57 s to settle (bench, 30 Dec 2026) */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         s->pll_pct = 95;
