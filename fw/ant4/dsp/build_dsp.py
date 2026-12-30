@@ -329,8 +329,19 @@ def build_dsp_rpc_container(
     asm.nop(2)
 
     # OP 13: Clean-room 128-bit HW DDMA IN (a0=ext_shareram, a1=dmem, a2=nbytes)
+    #   a3 != 0: only start it (async overlap); next DDMA or UNPACK_4ANT waits for it first.
     asm.label("do_ddma_in")
     _emit_reload_a0_a3(asm)
+    asm.cmp_eq_zero(3, pr=0)
+    asm.nop(2)
+    asm.br("ddma_in_whole", cc="pr0")
+    asm.nop(2)
+    asm.call_label("sub_ddma_in_start")
+    asm.nop(2)
+    asm.mov32_d(0, 0)
+    asm.br("cmd_done")
+    asm.nop(2)
+    asm.label("ddma_in_whole")
     asm.call_label("sub_ddma_in")
     asm.nop(2)
     asm.mov32_d(0, 0)
@@ -676,6 +687,8 @@ def build_dsp_rpc_container(
     # OP 26: Zero-transpose 4x8-bit -> dual 16-bit interleaved pair unpacker ({ANT0,ANT2} + {ANT1,ANT3})
     #   a0 = raw_4x8b_dmem (4B aligned, 8 KiB), a1 = pair02_dmem (8 KiB), a2 = pair13_dmem (8 KiB), a3 = shift (0..8)
     asm.label("do_ofdm_unpack_4ant")
+    asm.call_label("sub_ddma_wait")  # wait for any async OP_DDMA_IN(a3!=0) of this symbol
+    asm.nop(2)
     _emit_reload_a0_a3(asm)
     asm.call_label("sub_ofdm_unpack_4ant")
     asm.nop(2)
@@ -757,6 +770,8 @@ def build_dsp_rpc_container(
     # 7. Shared 100%-leaf clean-room subroutines (called 1 level deep, zero LR spills!)
     kern.emit_sub_ddma(asm, is_out=False, label="sub_ddma_in")
     kern.emit_sub_ddma(asm, is_out=True,  label="sub_ddma_out")
+    kern.emit_sub_ddma(asm, is_out=False, label="sub_ddma_in_start", wait=False)
+    kern.emit_sub_ddma_wait(asm, label="sub_ddma_wait")
     kern.emit_sub_conj(asm, label="sub_conj")
     kern.emit_sub_cmul_conj_3(asm, label="sub_cmul_conj_3")
     kern.emit_sub_vavg(asm, label="sub_vavg")
@@ -808,7 +823,8 @@ def build_dsp_rpc_container(
 
     if verify:
         verify_bootstrap(boot_words, container, stage_addr=stage_addr)
-        verify_dsp_rpc(words, poll_pc=asm.labels["poll_loop"], tbls=tbls, ofdm_2ant_blob=ofdm_2ant_blob)
+        verify_dsp_rpc(words, poll_pc=asm.labels["poll_loop"], tbls=tbls, ofdm_2ant_blob=ofdm_2ant_blob,
+                       do_unpack_pc=asm.labels["do_ofdm_unpack_4ant"])
         if doubt:
             verify_rot_slice_doubt_op(words, poll_pc=asm.labels["poll_loop"], tbls=tbls, ofdm_2ant_blob=ofdm_2ant_blob)
 
@@ -1044,6 +1060,7 @@ def verify_dsp_rpc(
     poll_pc: int,
     tbls: kern.FftTableLayout,
     ofdm_2ant_blob: bytes | None = None,
+    do_unpack_pc: int | None = None,
 ) -> None:
     """
     Timing-check and functionally verify EVERY clean-room RPC opcode (OP 1..19)
@@ -1452,6 +1469,87 @@ def verify_dsp_rpc(
                 bad_z += 1
         assert bad_z == 0, f"4-ant batch MRC4_COMBINE: {bad_z}/1024 mismatches!"
         print(f"[PASS] 4-ant OP_EXEC_BATCH (UNPACK->2xFFT2ANT->MRC4): {pkts4} pkts (~{pkts4/780.0:.2f} us @ 780 MHz), 0/1024 MRC4 mismatches!")
+
+    # 14. K2 Async DDMA_IN busy-model verification (positive overlap + negative missing-wait trap)
+    def _run_k2_sim(test_words: list[int], op_id: int, a0: int, a1: int, a2: int, a3: int,
+                    dmem: dict[int, int], ext_mem: dict[int, int], busy_pkts: int = 600) -> tuple[ceva_sim.CevaSim, int]:
+        sim_k = ceva_sim.CevaSim(
+            test_words, base_addr=0x000002C0, dmem=dmem, strict_timing=True,
+            cpm_regs={0x24: 0}, ddma_ext_mem=ext_mem, ddma_busy_pkts=busy_pkts,
+        )
+        sim_k.run(start_addr=0x000002D0, stop_at={poll_pc}, max_packets=500)
+        sim_k.write_u32(RPC_MBOX_A0_ADDR, a0)
+        sim_k.write_u32(RPC_MBOX_A1_ADDR, a1)
+        sim_k.write_u32(RPC_MBOX_A2_ADDR, a2)
+        sim_k.write_u32(RPC_MBOX_A3_ADDR, a3)
+        sim_k.write_u32(RPC_MBOX_STAT_ADDR, 0)
+        sim_k.write_u32(RPC_MBOX_CMD_ADDR, op_id)
+        pkt0 = sim_k.pkt
+        nxt = sim_k._exec_one(poll_idx, poll_pc)
+        sim_k.pkt += 1
+        sim_k.run(start_addr=0x000002C0 + nxt * 2, stop_at={poll_pc}, max_packets=50_000)
+        return sim_k, sim_k.pkt - pkt0
+
+    def _run_async_ddma_case(test_words: list[int], busy_pkts: int = 600) -> tuple[ceva_sim.CevaSim, int, bytes]:
+        ext_base = 0x73300000
+        dmem_raw = 0x32000
+        p02_out  = 0x2E000
+        p13_out  = 0x30000
+        ext_mem: dict[int, int] = {}
+        ref_bytes = bytearray(8192)
+        for k in range(8192):
+            v = ((k * 37 + 13) & 0x7F) - 64
+            ref_bytes[k] = v & 0xFF
+            ext_mem[ext_base + k] = v & 0xFF
+        dm: dict[int, int] = {}
+        for off in range(0, 8192, 4):
+            dm[dmem_raw + off] = 0xA5A5A5A5
+        cmds_k2 = [
+            (OP_DDMA_IN,          ext_base, dmem_raw, 8192, 1),
+            (OP_OFDM_UNPACK_4ANT, dmem_raw, p02_out,  p13_out, 4),
+        ]
+        for ci, entry in enumerate(cmds_k2):
+            for wi, val in enumerate(entry):
+                dm[0x2A800 + ci * 20 + wi * 4] = val
+        sim_k, pk = _run_k2_sim(test_words, OP_EXEC_BATCH, 0x2A800, len(cmds_k2), 0, 0, dm, ext_mem, busy_pkts)
+        return sim_k, pk, bytes(ref_bytes)
+
+    sim_ok, pk_ok, ref_b = _run_async_ddma_case(words, busy_pkts=600)
+    assert sim_ok.ddma_completed == 1, f"K2 async DDMA did not complete ({sim_ok.ddma_completed})"
+    assert pk_ok >= 600, f"K2 async DDMA did not wait for busy_pkts=600 (ran {pk_ok} pkts)"
+    bad_k2 = 0
+    for n in range(1024):
+        for out_a, a_lo, a_hi in ((0x2E000, 0, 2), (0x30000, 1, 3)):
+            for idx_a, ant in enumerate((a_lo, a_hi)):
+                gi, gq = struct.unpack("<2h", struct.pack("<I", sim_ok.read_u32(out_a + (2 * n + idx_a) * 4)))
+                ei = struct.unpack("<b", ref_b[n * 8 + ant * 2 : n * 8 + ant * 2 + 1])[0] << 4
+                eq = struct.unpack("<b", ref_b[n * 8 + ant * 2 + 1 : n * 8 + ant * 2 + 2])[0] << 4
+                if (gi, gq) != (ei, eq):
+                    bad_k2 += 1
+    assert bad_k2 == 0, f"K2 async DDMA positive test failed: {bad_k2} mismatches!"
+
+    sim_ov, pk_ov = _run_k2_sim(words, OP_DDMA_IN, 0x73300000, 0x32000, 8192, 1, {}, {0x73300000: 0x42}, 600)
+    assert pk_ov < 200 and sim_ov._ddma_pending is not None and (sim_ov.cpm[0x24] & (1 << 29)), (
+        f"K2 OP_DDMA_IN(a3=1) blocked instead of returning async! pk={pk_ov}, pending={sim_ov._ddma_pending}"
+    )
+
+    if do_unpack_pc is not None:
+        words_nowait = list(words)
+        u_idx = (do_unpack_pc - 0x000002C0) // 2
+        nop_w = 0x3CA0
+        words_nowait[u_idx] = nop_w
+        words_nowait[u_idx + 1] = nop_w
+        sim_neg, _, _ = _run_async_ddma_case(words_nowait, busy_pkts=600)
+        neg_bad = 0
+        for n in range(16):
+            gi, gq = struct.unpack("<2h", struct.pack("<I", sim_neg.read_u32(0x2E000 + 8 * n)))
+            ei = struct.unpack("<b", ref_b[n * 8 : n * 8 + 1])[0] << 4
+            eq = struct.unpack("<b", ref_b[n * 8 + 1 : n * 8 + 2])[0] << 4
+            if (gi, gq) != (ei, eq):
+                neg_bad += 1
+        assert neg_bad > 0, "K2 negative test FAILED: removing UNPACK wait should have read stale poison!"
+        print(f"[PASS] K2 Async DDMA busy model (600 pkts): async start returned in {pk_ov} pkts (busy=1), "
+              f"UNPACK waited ({pk_ok} pkts) & matched 0/4096 errors; negative no-wait test caught {neg_bad}/16 poison errors!")
 
 
 def main() -> int:

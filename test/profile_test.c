@@ -86,14 +86,14 @@ int main(void) {
     s = both("engine=DSP ultra\n", "profile=normal\n");
     CHECK(!s.profile_engine && s.direct);
 
-    /* ultra_16: menu "DSP ultra 16" and profile=ultra_16 */
+    /* ultra_16: menu "DSP ultra 16" and profile=ultra_16 (defaults to 0-restart overlapped fw_16_ultra=2 -> ap_ofdm4w4.bin) */
     s = both("engine=DSP ultra 16\n", "");
-    CHECK(s.race == 2 && s.bits16 && s.fw_16_ultra == 1 && ofdm_dsp4_bits16(&s));
+    CHECK(s.race == 2 && s.bits16 && s.fw_16_ultra == 2 && ofdm_dsp4_bits16(&s));
     CHECK(s.direct && s.pll_lock && s.inline_row && s.screen_noclean && s.dec_split && s.conceal_fast && s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP ultra\n", "profile=ultra_16\n");
-    CHECK(s.profile == OFDM_PROFILE_ULTRA_16 && s.profile_engine && s.race == 2 && s.bits16 && s.fw_16_ultra == 1 && ofdm_dsp4_bits16(&s));
-    s = both("engine=DSP ultra 16\n", "fw_16_ultra=2\n");
-    CHECK(s.fw_16_ultra == 2 && ofdm_dsp4_bits16(&s));
+    CHECK(s.profile == OFDM_PROFILE_ULTRA_16 && s.profile_engine && s.race == 2 && s.bits16 && s.fw_16_ultra == 2 && ofdm_dsp4_bits16(&s));
+    s = both("engine=DSP ultra 16\n", "fw_16_ultra=1\n");
+    CHECK(s.fw_16_ultra == 1 && ofdm_dsp4_bits16(&s));
     CHECK(!strcmp(ofdm_profile_name(OFDM_PROFILE_ULTRA_16), "ultra_16"));
     /* 16-bit A/B tuning switches (defaults off / dem_level=1; explicit dev.conf overrides) */
     CHECK(s.dem_level == 1 && !s.level_fix1 && !s.agc_freeze_lock && !s.agc_target_m4db && s.pll_pull_ppm == 0);

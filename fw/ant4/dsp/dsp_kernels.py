@@ -335,14 +335,40 @@ def build_clean_bootstrap(
 
 # ---- 2. Clean-Room Hardware DDMA & SIMD Vector Kernels ----------------------
 
-def emit_sub_ddma(asm: ca.CevaAsm, is_out: bool, label: str) -> None:
+def _emit_ddma_idle(asm: ca.CevaAsm, wlbl: str) -> None:
+    """Poll CPM 0x24 until the DDMA engine is idle (busy bit 29 = 0). Changes r1, g1, prs0 only."""
+    asm.label(wlbl)
+    asm.cpm_in(1, "g1")              # SC.in{dw,cpm} (r1), g1 (0xB3B8 0xA121)
+    asm.nop(6)                       # silicon: SC.in{dw,cpm} latency = 7 packets
+    asm.tsts_bit(1, 29, "prs0")
+    asm.nop(1)
+    asm.br_abs(wlbl, cc="prs0")
+    asm.nop(2)
+
+
+def emit_sub_ddma_wait(asm: ca.CevaAsm, label: str) -> None:
+    """Leaf: returns when a transfer that was only started (`emit_sub_ddma(wait=False)`) is complete."""
+    asm.label(label)
+    asm.mov12_r(0x024, "r1")         # CPM 0x24 = DDMA_CTL
+    asm.nop(2)
+    _emit_ddma_idle(asm, f"{label}_idle")
+    asm.ret()
+    asm.nop(2)
+
+
+def emit_sub_ddma(asm: ca.CevaAsm, is_out: bool, label: str, wait: bool = True) -> None:
     """
     Leaf 128-bit hardware DDMA subroutine.
       - IN  (`is_out=False`): a0 = ext_shareram, a1 = dmem, a2 = nbytes
       - OUT (`is_out=True`) : a0 = dmem, a1 = ext_shareram, a2 = nbytes
     Uses CPM 0x1C (EXT), 0x20 (INT), 0x24 (CTL = 0x1C000000 IN / 0x5C000000 OUT | nbytes).
+    Waits first for a transfer that is still running. `wait=False`: only starts its own, and returns.
     """
     asm.label(label)
+    asm.mov12_r(0x024, "r1")         # CPM 0x24 = DDMA_CTL
+    asm.nop(2)
+    _emit_ddma_idle(asm, f"{label}_idle")
+
     ext_a = 1 if is_out else 0
     int_a = 0 if is_out else 1
     ctl   = 0x5C000000 if is_out else 0x1C000000
@@ -367,14 +393,8 @@ def emit_sub_ddma(asm: ca.CevaAsm, is_out: bool, label: str) -> None:
     asm.cpm_out("g1", 1)
     asm.nop(12)                      # wait for DDMA engine to assert busy bit 29
 
-    wlbl = f"{label}_wait"
-    asm.label(wlbl)
-    asm.cpm_in(1, "g1")              # SC.in{dw,cpm} (r1), g1 (0xB3B8 0xA121)
-    asm.nop(6)                       # silicon: SC.in{dw,cpm} latency = 7 packets
-    asm.tsts_bit(1, 29, "prs0")
-    asm.nop(1)
-    asm.br_abs(wlbl, cc="prs0")
-    asm.nop(2)
+    if wait:
+        _emit_ddma_idle(asm, f"{label}_wait")
     asm.ret()
     asm.nop(2)
 

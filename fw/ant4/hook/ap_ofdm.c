@@ -147,6 +147,10 @@ static inline uint32_t midstream_ctl_finish(struct midstream_agc *agc)
 static inline void dsp_kick_async4(volatile struct s2_dsp_rpc_mbox *mb, uint32_t op,
                                    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
+#ifdef S2_ULTRA_EARLY
+    /* an early ROT_SLICE (ultra) may still be running: the mailbox takes one batch at a time */
+    for (uint32_t spins = 2000000u; mb->cmd_op != 0u && spins; spins--) cm7_dsb();
+#endif
     mb->a0     = a0;
     mb->a1     = a1;
     mb->a2     = a2;
@@ -764,8 +768,15 @@ static uint32_t g_dem_slot_stride; /* .bss: 0 -> DEM_TX_SLOT, or 0x1000u (4-sym 
 
 #ifdef S2_AP_DOUBT
 static uint32_t g_dem_doubt;    /* 1: 4 antennas, every ROT_SLICE also gives the symbol's doubts */
-/* 4 antennas: 8 + 2 + 4 x 9 + 1 + 14 = 61 commands a bank, + 1 for the doubts; cmds may run on into mrc_p (unused then) */
+#if defined(S2_ASYNC_DDMA) && defined(S2_AP_REFINE)
+#error "S2_ASYNC_DDMA (+3 DDMA_IN cmds) + S2_AP_REFINE (70 cmds) exceeds 70-cmd 0x580 batch buffer"
+#endif
+/* 4 antennas: 8 + (5 async / 2 sync) + 4 x 9 + 1 + 14 = 64 (async) / 61 (sync) cmds a bank, + 1 for the doubts; cmds run on into mrc_p (unused in 4-ant) */
+#ifdef S2_ASYNC_DDMA
+_Static_assert(0x580u / (uint32_t)sizeof(struct s2_dsp_batch_cmd) >= 64u + 1u, "a bank's commands do not fit");
+#else
 _Static_assert(0x580u / (uint32_t)sizeof(struct s2_dsp_batch_cmd) >= 61u + 1u, "a bank's commands do not fit");
+#endif
 
 /* Where symbol pkt_axi's doubts go: after its chunk's g_dem_chunk_syms packets, 112 B a symbol (a bank's 4 as DEM_BANK_DBT) */
 static inline uint32_t dem_dbt_axi(uint32_t pkt_axi)
@@ -1081,12 +1092,32 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
 #endif
 
     /* (b) Front-end: DDMA_IN -> [UNPACK/NCO] -> FFT -> GATHER_PRE -> DDMA_OUT */
+#ifdef S2_ASYNC_DDMA
+    const int async_4ant = (ants == 4u && (src_axi0 & 15u) == 0u && (len0 & 15u) == 0u && (src_axi1 & 15u) == 0u && n_syms >= 1u);
+    if (!async_4ant) {
+        if (len0 > 0u) dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0, DEM_DMEM_RAW, len0, 0u);
+        if (len1 > 0u) dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1, DEM_DMEM_RAW + len0, len1, 0u);
+    } else {
+        /* Kick symbol 0 raw 8 KiB fetch asynchronously (a3=1) before loop */
+        uint32_t s0_off = (cp_skip << 3) & ~15u;
+        uint32_t s0_end = (((cp_skip << 3) + 8192u) + 15u) & ~15u;
+        if (s0_end <= len0) {
+            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0 + s0_off, DEM_DMEM_RAW + s0_off, s0_end - s0_off, 1u);
+        } else if (s0_off >= len0) {
+            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1 + (s0_off - len0), DEM_DMEM_RAW + s0_off, s0_end - s0_off, 1u);
+        } else {
+            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0 + s0_off, DEM_DMEM_RAW + s0_off, len0 - s0_off, 0u);
+            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1, DEM_DMEM_RAW + len0, s0_end - len0, 1u);
+        }
+    }
+#else
     if (len0 > 0u) {
         dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0, DEM_DMEM_RAW, len0, 0u);
     }
     if (len1 > 0u) {
         dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1, DEM_DMEM_RAW + len0, len1, 0u);
     }
+#endif
 
     /* Update NCO vbase table when frequency changed */
     const int nco_on = (g_dsp_nco_step != 0u && (ants == 4u || ((stride & 7u) == 0u && (cp_skip & 7u) == 0u)));
@@ -1109,6 +1140,22 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
             uint32_t sym_byte = (f * stride + cp_skip) << 3;
             dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_UNPACK_4ANT,
                            DEM_DMEM_RAW + sym_byte, DEM_DMEM_UNPACK_02, DEM_DMEM_UNPACK_13, unpack_a3);
+#ifdef S2_ASYNC_DDMA
+            if (async_4ant && (f + 1u) < n_syms) {
+                /* Overlap symbol f+1 DDMA_IN with symbol f NCO + 2xFFT1024 + 4xGATHER! */
+                uint32_t n_byte = ((f + 1u) * stride + cp_skip) << 3;
+                uint32_t n_off = n_byte & ~15u;
+                uint32_t n_end = (n_byte + 8192u + 15u) & ~15u;
+                if (n_end <= len0) {
+                    dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0 + n_off, DEM_DMEM_RAW + n_off, n_end - n_off, 1u);
+                } else if (n_off >= len0) {
+                    dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1 + (n_off - len0), DEM_DMEM_RAW + n_off, n_end - n_off, 1u);
+                } else {
+                    dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi0 + n_off, DEM_DMEM_RAW + n_off, len0 - n_off, 0u);
+                    dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, src_axi1, DEM_DMEM_RAW + len0, n_end - len0, 1u);
+                }
+            }
+#endif
             if (nco_on) {
                 uint32_t phi_f    = g_dsp_nco_phase + cp_skip * g_dsp_nco_step;
                 float    ang0     = -(float)(int32_t)phi_f * (6.283185307f / 4294967296.0f);
@@ -1277,6 +1324,43 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
     cm7_dsb();
     dsp_kick_async4(mb, S2_DSP_OP_EXEC_BATCH, DEM_DMEM_BATCH, nc, DEM_SRAM_BATCH, DEM_DMEM_BATCH_SZ);
 }
+
+#ifdef S2_ULTRA_EARLY
+/* Ultra, sent a bank earlier: kick pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting. */
+static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
+{
+    struct s2_dem_bank_meta *bm = &g_dem_bank[b];
+    if (!bm->need_rot_slice) return 0;
+    struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
+    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x580u);
+    uint32_t nc = 0u;
+#ifdef S2_AP_REFINE
+    dem_batch_push_fix(cmds, &nc, bm, b);
+#endif
+#ifdef S2_AP_DOUBT
+    for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        rp[f] = bm->rot_p[f];
+        dem_batch_push_slice(cmds, &nc, &rp[f], b, f, bm->pkt_axi[f]);
+    }
+    if (g_dem_doubt) {
+        dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT, DEM_BANK_DBT(b), dem_dbt_axi(bm->pkt_axi[0]), 4u * S2_OFDM_DOUBT_BYTES, 0u);
+    }
+#else
+    for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        rp[f] = bm->rot_p[f];
+        dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_ROT_SLICE,
+                       DEM_DMEM_BATCH_ROT + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
+        dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
+                       DEM_BANK_NIB(b) + f * DEM_NIB_SYM_STRIDE,
+                       bm->pkt_axi[f] + 32u, 448u, 0u);
+    }
+#endif
+    bm->need_rot_slice = 0u;
+    cm7_dsb();
+    dsp_kick_async4(mb, S2_DSP_OP_EXEC_BATCH, DEM_DMEM_BATCH, nc, DEM_SRAM_BATCH, DEM_DMEM_BATCH_SZ);
+    return 1;
+}
+#endif
 
 /* Flush any pending ROT_SLICE on Bank `b` synchronously (used at end of DEMOD_BATCH or before USB TX) */
 static int s2_demod_flush_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
@@ -1723,6 +1807,10 @@ static int s2_demod_finish_bootstrap_bank(volatile struct s2_dsp_rpc_mbox *mb, u
 /* Drain pending bank + flush ROT_SLICE so no bank stays in flight; returns drained bank's slip! */
 static int32_t s2_demod_drain(volatile struct s2_dsp_rpc_mbox *mb, uint32_t pend_b, uint32_t ants)
 {
+#ifdef S2_ULTRA_EARLY
+    /* Wait for any in-flight early ROT_SLICE before writing DEM_SRAM_BATCH below! */
+    for (uint32_t spins = 2000000u; mb->cmd_op != 0u && spins; spins--) cm7_dsb();
+#endif
     float    c_tmp[4], g_tmp[4], bp_tmp[4];
     int      good_tmp[4];
     uint8_t  ph_tmp[4];
@@ -3530,6 +3618,9 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         uint32_t dma_slot     = 4u; /* 0..n_slots-1 while DWC3 TX DMA owns tx_buf[dma_slot], 4=idle */
         uint32_t prev_slot    = 4u; /* chunk k-1 slot (awaiting USB TX at b==1 for n_banks>=2, or ROT_SLICE for n_banks==1) */
         uint32_t prev2_slot   = 4u; /* chunk k-2 slot (awaiting USB TX at b==0 for n_banks==1 ultra 4-sym mode) */
+#ifdef S2_ULTRA_EARLY
+        uint32_t early_slot   = 4u; /* ultra: chunk k-1, its ROT_SLICE kicked early; to USB once the DSP is done */
+#endif
         uint32_t cur_slot     = 0u; /* active chunk k slot */
         uint32_t max_proc_us  = 0u;
         uint32_t total_us     = 0u;
@@ -3619,6 +3710,15 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     (void)s2_dwc3_poll(&g_usb);
                     midstream_ctl_poll(&agc);
                     if (!g_usb.configured) { stream_err = -10; break; }
+#ifdef S2_ULTRA_EARLY
+                    if (early_slot < n_slots && mb->cmd_op == 0u && !g_usb.ep1_in_busy) {
+                        cm7_dsb();
+                        if (s2_dwc3_bulk_tx_start(&g_usb, tx_buf[early_slot], tx_chunk_sz) != 0) { stream_err = -1; break; }
+                        dma_slot = early_slot;
+                        sent_chunks++;
+                        early_slot = 4u;
+                    }
+#endif
                     uint32_t wr_ptr = s2_rxdfe_write_ptr();
                     if (wr_ptr >= rx_ring_base && wr_ptr < rx_ring_base + rx_ring_len) {
                         uint32_t wr_samp = ((wr_ptr - rx_ring_base) >> 3) & ring_mask;
@@ -3697,6 +3797,27 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 
                 uint32_t prev_b  = cur_b ^ 1u;
                 uint32_t pkt_axi = tx_addr + (b * 4u) * (uint32_t)sizeof(struct s2_ofdm_sym_pkt);
+#ifdef S2_ULTRA_EARLY
+                if (early_slot < n_slots) {
+                    const int drc0 = dsp_wait_done_poll_usb(mb);
+                    if (drc0 != 0) { stream_err = drc0; break; }
+                    uint32_t t_u0 = cm7_cycles();
+                    while (g_usb.ep1_in_busy && g_usb.configured && (uint32_t)(cm7_cycles() - t_u0) < 120u * 416u) {
+                        (void)s2_dwc3_poll(&g_usb);
+                    }
+                    if (!g_usb.configured) { stream_err = -2; break; }
+                    if (!g_usb.ep1_in_busy) {
+                        cm7_dsb();
+                        if (s2_dwc3_bulk_tx_start(&g_usb, tx_buf[early_slot], tx_chunk_sz) != 0) { stream_err = -1; break; }
+                        dma_slot = early_slot;
+                        sent_chunks++;
+                    } else {
+                        usb_drops++;
+                        g_dem_skip_note |= S2_OFDM_SYM_FLAG_SKIP;
+                    }
+                    early_slot = 4u;
+                }
+#endif
                 uint32_t td0 = cm7_cycles();
                 s2_demod_kick_bank_async(mb, cur_b, src0, len0, src1, len1,
                                          4u, stride, cp_skip, ants, ant_word_off, do_shl3,
@@ -3734,7 +3855,15 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 
                 /* Kick async USB 3.0 TX as soon as the DSP finishes the final ROT_SLICE of a chunk:
                  * - n_banks >= 2 (8/32-sym): at b == 1 of chunk k >= 1, tx_buf[prev_slot] (k-1) is complete.
-                 * - n_banks == 1 (4-sym Ultra): at b == 0 of chunk k >= 2, tx_buf[prev2_slot] (k-2) is complete. */
+                 * - n_banks == 1 (4-sym Ultra): early ROT_SLICE on k-1 or tx_buf[prev2_slot] at b == 0 of k >= 2. */
+#ifdef S2_ULTRA_EARLY
+                if (ultra_chunk) {
+                    if (k >= 1u && prev_slot < n_slots) {
+                        if (s2_demod_kick_rot_slice(mb, prev_b)) early_slot = prev_slot;
+                    }
+                } else
+#endif
+                {
                 const uint32_t tx_ready_slot = ultra_chunk
                     ? ((k >= 2u && b == 0u) ? prev2_slot : 4u)
                     : ((k >= 1u && b == 1u) ? prev_slot  : 4u);
@@ -3763,6 +3892,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         usb_drops++;
                         g_dem_skip_note |= S2_OFDM_SYM_FLAG_SKIP;
                     }
+                }
                 }
 
                 cur_b ^= 1u;
@@ -3850,10 +3980,11 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     }
                 }
                 /* Pilot-driven phase-continuous CEVA-XC DSP NCO runs every chunk (< 1 us, zero SHARERAM reads!)
-                 * Require >= 4 good symbols in chunk AND valid CP coherence so noise/dropouts never walk NCO away! */
+                 * Require >= 4 good symbols in chunk AND active TRACK state + valid CP coherence so failed
+                 * ACQ scans (which write max-of-528-offsets peak into cp_coh_q10) never walk NCO away! */
                 if (!ring_lapped && g_ofdm_dem.locked && g_ofdm_dem.bad_streak == 0u &&
                     good_k >= (ultra_chunk ? 1u : fast_chunk ? 2u : 4u) && g_ofdm_dem.sym_in >= 32u &&
-                    (!do_auto_fe || fe.cp_coh_q10 >= cp_lock_thr)) {
+                    (!do_auto_fe || (fe.state == 2u && fe.cp_coh_q10 >= cp_lock_thr))) {
                     float cfo = g_ofdm_dem.cfo_hz;
                     if (s2_fabsf(cfo) >= 8.0f && s2_fabsf(cfo) <= 12000.0f) {
                         /* Damped closed-loop phase-continuous DSP NCO (0.08 per 32 syms across 4/8/32-sym chunks) */
@@ -3893,6 +4024,21 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #endif
                 /* SHARERAM RMS + CP coherence/early-late tick runs every 128 syms (5 ms) or on ring_lapped / jump! */
                 if (relock_found || ring_lapped || jump_reanchor || host_reacq || ((k & (4u * c_mul - 1u)) == 0u)) {
+#ifdef S2_ULTRA_EARLY
+                    /* Finish early ROT_SLICE + launch USB TX BEFORE s2_auto_fe_tick() reads SHARERAM:
+                     * avoids SHARERAM contention with DSP DDMA and cuts ~140 us off tick-bank USB latency! */
+                    if (early_slot < n_slots) {
+                        const int drc_fe = dsp_wait_done_poll_usb(mb);
+                        if (drc_fe != 0) { stream_err = drc_fe; break; }
+                        if (g_usb.configured && !g_usb.ep1_in_busy) {
+                            cm7_dsb();
+                            if (s2_dwc3_bulk_tx_start(&g_usb, tx_buf[early_slot], tx_chunk_sz) != 0) { stream_err = -1; break; }
+                            dma_slot = early_slot;
+                            sent_chunks++;
+                            early_slot = 4u;
+                        }
+                    }
+#endif
                     if (g_ap_cp_mrc_on) {
                         volatile struct s2_cp_mrc_ctrl *mc = s2_cp_mrc_ctrl_ap();
                         fe.cp_build_us = mc->last_build_cyc / 416u;
@@ -3919,12 +4065,14 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         no_good_chunks < max_no_good && low_cp_chunks < max_low_cp) {
                         uint32_t dummy_rd = rd_samp;
                         fe.allow_acq = 0u; /* Never waste CP-acq time while locked/coasting! */
-                        /* Bug #1 fix: the tick reads a 32-symbol window; with 8/4-symbol micro-chunks chunk_start_samp
-                         * put most of it ahead of live DMA (stale ring data -> low CP coherence, relock loop).
-                         * Look back 32 symbols from rd_samp, or 34 behind the writer if rd_samp is too close to it. */
-                        const uint32_t fe_tick_start = (((wr_s_fe - rd_samp) & ring_mask) <= 26u * stride)
-                            ? ((rd_samp - 32u * stride) & ring_mask)
-                            : (((wr_s_fe - 34u * stride) & ring_mask) & ~3u);
+                        /* #216(2) fix: always keep fe_tick_start strictly aligned to rd_samp mod stride (1056) AND
+                         * strictly inside the live [wr-60*stride, wr-2*stride] ring window for every lag 0..58 syms.
+                         * Previously, lag > 26*stride fell back to unaligned (wr_s_fe - 34*stride), destroying
+                         * cp_coh_q10 -> false lowcp restarts! */
+                        const uint32_t lag_fe   = (wr_s_fe - rd_samp) & ring_mask;
+                        const uint32_t lag_syms = lag_fe / stride;
+                        const uint32_t back_s   = (lag_syms < 34u) ? (34u - lag_syms) : 0u;
+                        const uint32_t fe_tick_start = (rd_samp - back_s * stride) & ring_mask;
                         (void)chunk_start_samp;
                         s2_auto_fe_tick(&fe, rx_ring_base, ring_mask, fe_tick_start, &dummy_rd, wr_s_fe,
                                         overruns, proc_us, sent_chunks + 1u);
@@ -4143,6 +4291,13 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         }
 
         /* Drain the final 1 (or 2 in ultra 4-sym mode) pending chunk(s) ONCE at end of stream */
+#ifdef S2_ULTRA_EARLY
+        if (early_slot < n_slots && stream_err == 0) {   /* that chunk is prev2_slot below */
+            const int drc_e = dsp_wait_done_poll_usb(mb);
+            if (drc_e != 0) stream_err = drc_e;
+            early_slot = 4u;
+        }
+#endif
         if (stream_err == 0 && chunks_done > 0u && prev_slot < n_slots) {
             uint32_t last_b = cur_b ^ 1u;
             int32_t slip_last = 0;

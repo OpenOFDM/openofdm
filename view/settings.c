@@ -130,7 +130,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->bits16 = 1;
-        s->fw_16_ultra = 1;
+        s->fw_16_ultra = 2; /* 0-restart overlapped 4-sym ap_ofdm4w4.bin (override fw_16_ultra=1 for early-send 4wu) */
         s->genlock_fast = 1;
         s->vfp_snap = 0;
         s->vfp_step = 32;
@@ -260,7 +260,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
         s->race = (u16 || !strcmp(v, ENGINE_MENU_ULTRA)) ? 2 : !strcmp(v, ENGINE_MENU_RACE) ? 1 : 0;
         if (u16) {
             s->bits16 = 1;
-            s->fw_16_ultra = 1;
+            s->fw_16_ultra = 2;
             s->screen_noclean = s->dec_split = s->conceal_fast = 1;
             s->genlock_fast = 1;
             s->vfp_snap = 0;

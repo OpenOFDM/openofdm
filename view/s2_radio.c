@@ -733,9 +733,11 @@ static int g_s2_lna = -1;
 
 void s2_radio_set_lna(int v) { g_s2_lna = v < 0 ? -1 : v == 1; }
 
-/* Before START, with lna = 1: on, with the factory trims for while one is bypassed (amt.bin, as s2_ucal_before) */
+/* Before START, with lna = 1 (or any 16-bit L1C run where LNA defaults on unless lna = 0): pass trims/mode */
 static void s2_lna_set(int freq_mhz) {
-    if (g_s2_lna != 1) return;
+    const int eff_lna = (g_s2_lna < 0 && g_s2_bits16) ? 1 : g_s2_lna;
+    if (eff_lna < 0) return;
+    if (eff_lna == 0 && !g_s2_bits16) return;
     int8_t byp[4] = { 0, 0, 0, 0 };
     int known = 0;
     if (!env_off("OFDM_NO_AMT_TRIM")) {
@@ -751,17 +753,24 @@ static void s2_lna_set(int freq_mhz) {
         known = amt_trim_parse_lna(f ? buf : NULL, got, freq_mhz, 1, byp);
     }
     struct s2_usb_rsp r;
-    const int ok = s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, 0u, amt_trim_pack(byp), 0u, &r, NULL, 0u) == 0 &&
+    const uint32_t mode_arg = (eff_lna == 0) ? 1u : 0u; /* 0 = LNA on (auto-bypass), 1 = LNA off (bypassed) */
+    const int ok = s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, mode_arg, amt_trim_pack(byp), 0u, &r, NULL, 0u) == 0 &&
                    r.status == 0u;
-    fprintf(stderr, "s2_radio: receive amplifiers: lna = 1 (on, bypassed from -1 dB, on again from +9 dB)%s, bypass trims%s "
-            "[%+d %+d %+d %+d] steps, gain at most 39 dB\n", ok ? "" : " NO ANSWER", known ? "" : " (not read, 0)",
-            byp[0], byp[1], byp[2], byp[3]);
+    if (eff_lna == 0) {
+        fprintf(stderr, "s2_radio: receive amplifiers: lna = 0 (bypassed)%s, bypass trims%s [%+d %+d %+d %+d] steps\n",
+                ok ? "" : " NO ANSWER", known ? "" : " (not read, 0)", byp[0], byp[1], byp[2], byp[3]);
+    } else {
+        fprintf(stderr, "s2_radio: receive amplifiers: lna = 1 (on, bypassed from -1 dB, on again from +9 dB)%s, bypass trims%s "
+                "[%+d %+d %+d %+d] steps, gain at most 39 dB\n", ok ? "" : " NO ANSWER", known ? "" : " (not read, 0)",
+                byp[0], byp[1], byp[2], byp[3]);
+    }
 }
 
 /* After START and at the end: Bank 1's pins (0x5200c814) and what they mean per antenna (DJI's patterns, fw/ant4/hook/l1c/
  * rfic.c s2_amt_lite_rf_fem_b1); with lna = 1 also how often each changed over */
 static void s2_lna_log(const char *when) {
-    if (g_s2_lna < 0) return;
+    const int eff_lna = (g_s2_lna < 0 && g_s2_bits16) ? 1 : g_s2_lna;
+    if (eff_lna < 0) return;
     struct s2_usb_rsp b1, r;
     if (s2_rpc(g_s2.fd, S2_USB_OP_READ32, 0x5200c814u, 0u, 0u, 0u, &b1, NULL, 0u) != 0 || b1.status != 0u) {
         fprintf(stderr, "s2_radio: receive amplifiers %s: unread\n", when);
@@ -776,11 +785,12 @@ static void s2_lna_log(const char *when) {
         o += snprintf(ants + o, sizeof ants - (size_t)o, " A%u %s", a, p == on[a] ? "on" : p == byp[a] ? "bypassed" : "?");
     }
     char moves[64] = "";
-    if (g_s2_lna == 1 && s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, 3u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u &&
-        s2_rpc(g_s2.fd, S2_USB_OP_READ32, S2_AMT_LITE_MAILBOX_GLOBAL + 0xccu, 0u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u)
+    const uint32_t lna_off = g_s2_bits16 ? 0xe0u : 0xccu;
+    if (eff_lna == 1 && s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, S2_AMT_LITE_LNA, 3u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u &&
+        s2_rpc(g_s2.fd, S2_USB_OP_READ32, S2_AMT_LITE_MAILBOX_GLOBAL + lna_off, 0u, 0u, 0u, &r, NULL, 0u) == 0 && r.status == 0u)
         snprintf(moves, sizeof moves, ", changed over A0 %u A1 %u A2 %u A3 %u", (r.v0 >> 8) & 63u, (r.v0 >> 14) & 63u,
                  (r.v0 >> 20) & 63u, r.v0 >> 26);
-    fprintf(stderr, "s2_radio: receive amplifiers %s (lna = %d): 5200c814=%02x:%s%s\n", when, g_s2_lna, b1.v0 & 0xffu, ants, moves);
+    fprintf(stderr, "s2_radio: receive amplifiers %s (lna = %d): 5200c814=%02x:%s%s\n", when, eff_lna, b1.v0 & 0xffu, ants, moves);
 }
 #endif
 

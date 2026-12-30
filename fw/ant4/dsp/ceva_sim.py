@@ -187,6 +187,8 @@ class CevaSim:
         check_vps0: bool = True,
         call_hooks: dict[int, Callable[["CevaSim"], None]] | None = None,
         cpm_regs: dict[int, int] | None = None,
+        ddma_ext_mem: dict[int, int] | None = None,
+        ddma_busy_pkts: int = 0,
     ) -> None:
         self.words = list(words)
         self.base_addr = base_addr
@@ -196,6 +198,10 @@ class CevaSim:
         self.check_vps0 = check_vps0
         self.call_hooks: dict[int, Callable[["CevaSim"], None]] = dict(call_hooks or {})
         self.cpm: dict[int, int] = dict(cpm_regs or {})
+        self.ddma_ext_mem: dict[int, int] = dict(ddma_ext_mem or {})
+        self.ddma_busy_pkts: int = ddma_busy_pkts
+        self._ddma_pending: tuple[int, int, int, bool, int] | None = None
+        self.ddma_completed: int = 0
 
         # Byte-addressed sparse memory (word-aligned helpers below)
         self.mem: dict[int, int] = {}
@@ -242,6 +248,38 @@ class CevaSim:
     # ---- Memory helpers ----
     def read_u8(self, addr: int) -> int:
         return self.mem.get(addr & M32, 0)
+
+    def _tick_ddma(self) -> None:
+        if self._ddma_pending is None:
+            return
+        ext, dmem, nbytes, is_out, done_pkt = self._ddma_pending
+        if self.pkt < done_pkt:
+            return
+        if is_out:
+            for k in range(nbytes):
+                self.ddma_ext_mem[(ext + k) & M32] = self.read_u8(dmem + k)
+        else:
+            for k in range(nbytes):
+                self.write_u8(dmem + k, self.ddma_ext_mem.get((ext + k) & M32, 0))
+        self.cpm[0x24] = self.cpm.get(0x24, 0) & ~(1 << 29)
+        self._ddma_pending = None
+        self.ddma_completed += 1
+
+    def _write_cpm(self, reg: int, val: int, pc: int) -> None:
+        self._tick_ddma()
+        reg_u = reg & M32
+        val_u = val & M32
+        if reg_u == 0x24 and self.ddma_busy_pkts > 0:
+            if self._ddma_pending is not None:
+                raise SimError(f"DDMA started at PC={pc:#x} while previous DDMA still busy (done_pkt={self._ddma_pending[4]}, pkt={self.pkt})")
+            ext = self.cpm.get(0x1C, 0) & M32
+            dmem = self.cpm.get(0x20, 0) & M32
+            nbytes = val_u & 0x00FFFFFF
+            is_out = bool(val_u & 0x40000000)
+            self._ddma_pending = (ext, dmem, nbytes, is_out, self.pkt + self.ddma_busy_pkts)
+            self.cpm[0x24] = val_u | (1 << 29)
+            return
+        self.cpm[reg_u] = val_u
 
     def write_u8(self, addr: int, val: int) -> None:
         self.mem[addr & M32] = val & 0xFF
@@ -348,6 +386,7 @@ class CevaSim:
         stops = stop_at or set()
 
         while idx < n and self.pkt < max_packets:
+            self._tick_ddma()
             pc = self.base_addr + idx * 2
             if pc in stops:
                 break
@@ -1003,12 +1042,13 @@ class CevaSim:
                 ptr = (w1 >> 5) & 7
                 self._check_read(f"sc{src}", pc, "generic")
                 self._check_read(f"sc{ptr}", pc, "generic")
-                self.cpm[self.sc[ptr]] = self.sc[src]
+                self._write_cpm(self.sc[ptr], self.sc[src], pc)
                 return i + 2
             if v_np == 0xB3B8:
                 dst = (((w1 >> 8) & 1) << 3) | (w1 & 7)
                 ptr = (w1 >> 5) & 7
                 self._check_read(f"sc{ptr}", pc, "generic")
+                self._tick_ddma()
                 self.sc[dst] = self.cpm.get(self.sc[ptr], 0) & M32
                 self._record_write(f"sc{dst}", pc, "cpm_in")
                 return i + 2

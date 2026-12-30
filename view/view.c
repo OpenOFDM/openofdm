@@ -6255,8 +6255,8 @@ static int viewer_main(int argc, char **argv) {
             s2_radio_set_chunk((wide && !wide_ultra) || TG_PANEL_FIXED ? 0 : set.race);
             s2_radio_set_ant_sides(TG_PANEL_FIXED || l1c_path != l1c_std ? -1 : set.side_ant);    /* Goggles 3, our L1C */
 #if TG_TUNE_LAYOUT != 2
-            /* dev.conf lna = 1: the external receive amplifiers on (issue #28); fw/ant4w's L1C has them on anyway */
-            s2_radio_set_lna(TG_PANEL_FIXED || wide || l1c_path != l1c_std ? -1 : set.lna == 1);
+            /* dev.conf lna = 0|1: external FEM LNAs (8-bit L1C defaults off -> 0 when unset; 16-bit L1C defaults on -> -1 when unset, 0/1 when explicit) */
+            s2_radio_set_lna(TG_PANEL_FIXED || l1c_path != l1c_std ? -1 : wide ? (set.lna >= 0 ? (set.lna == 1) : -1) : (set.lna == 1));
 #endif
             if (wide_ultra) fprintf(stderr, "open_ofdm (s2): 16-bit Door 2 %s (%d-symbol chunks, %s)\n",
                                     set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8,

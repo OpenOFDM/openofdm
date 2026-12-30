@@ -20,10 +20,13 @@ enum s2_amt_lite_command {
     S2_AMT_LITE_CONFIGURE = 3,       /* args: center kHz, Band 4 RX mask, signed gain dB */
     S2_AMT_LITE_START = 4,           /* args: 0, 0, 0 */
     S2_AMT_LITE_STOP = 5,            /* args: 0, 0, 0 */
-    S2_AMT_LITE_MEASURE_RC = 6,      /* args: RFIC port, signed reference trim, 0 */
+    S2_AMT_LITE_MEASURE_RC = 6,      /* args: RFIC port (0/1, or 2=both), signed reference trim, 0 */
     S2_AMT_LITE_SET_GAIN = 7,        /* args: ant_mask, signed gain_ant2_db, signed gain_ant3_db */
     S2_AMT_LITE_SET_NCO = 8,         /* args: nco_step, 0, 0 */
-    /* 20..23 are the N3's (ant4u/) */
+    S2_AMT_LITE_SET_RX_TRIM = 9,     /* args: packed 4 x int8 Band 4 LUT step trims (A0..A3), 0, 0 */
+    S2_AMT_LITE_CAL_DCOC = 10,       /* args: ant_mask (0=active), mode (0=cal, 1=reset 0x08), 0 */
+    /* 20..22 are the N3's (ant4u/) */
+    S2_AMT_LITE_LNA = 23,            /* args: 0=on (+bypass trims in a1), 1=off/bypassed, 3=query -> lna_state */
     S2_AMT_LITE_ANT_SIDES = 24,      /* ours. args: S2_ANT_SIDES_*, 0, 0. Kept until the image is loaded anew */
 };
 
@@ -97,11 +100,16 @@ struct s2_amt_lite_mailbox {
     uint32_t rxdfe_done_ant3;
     uint32_t dma_cursor;
     uint32_t rf_reg_check;
-    /* Reserve +0xa0..+0xcb (matching upstream Phase E3 cal layout in ant4u/) so Door 2 metadata starts at +0xcc. */
+    /* Phase E3 calibration extensions (+0xa0..+0xcb = 44 B, ABI-exact match with ant4/; Door 2 stays at +0xcc!) */
+    uint32_t rc_code_port[2];    /* +0xa0: per-port RC cal result (port0=RFIC0, port1=RFIC1) */
+    uint32_t rc_valid_mask;      /* +0xa8: bit0=RFIC0 valid, bit1=RFIC1 valid */
+    int8_t   rx_gain_trim[4];    /* +0xac: per-antenna Band 4 factory AMT LUT step trim */
+    uint8_t  dcoc_cal[4][4];     /* +0xb0: per-antenna RFIC B5/B6 analog DCOC regs [4e..51] */
+    uint32_t dcoc_valid_mask;    /* +0xc0: bit a = antenna a analog DCOC calibrated */
+    uint32_t dcoc_before_rms;    /* +0xc4: packed 4 x uint8 pre-cal |DC_I|+|DC_Q| residual */
+    uint32_t dcoc_after_rms;     /* +0xc8: packed 4 x uint8 post-cal |DC_I|+|DC_Q| residual */
 #if defined(S2_BOARD_N3)
-    uint32_t _pad_ext[12];       /* the N3's radio answers its test commands at +0xcc (fw/ant4u/), door 2 follows */
-#else
-    uint32_t _pad_ext[11];
+    uint32_t reserved_ext;       /* +0xcc: N3 test command reply; Door 2 follows at +0xd0 */
 #endif
     /* Door 2 (0x52110000) 4-antenna planar 16-bit Raw Time-Domain DMA metadata (append-only) */
     uint32_t door2_en;           /* +0xcc: 1 when Door 2 planar 16-bit DMA is active (default for 4-ant) */
@@ -109,16 +117,17 @@ struct s2_amt_lite_mailbox {
     uint32_t door2_lane_stride;  /* +0xd4: byte stride between adjacent antenna rings (0x40000 = 256 KiB) */
     uint32_t door2_ring_words;   /* +0xd8: 32-bit complex samples per antenna ring (0x10000 = 65,536) */
     uint32_t door2_wr0;          /* +0xdc: initial 0x521100e4 counter latched at Door 2 arm */
+    uint32_t lna_state;          /* +0xe0: S2_AMT_LITE_LNA state (bits 0..3 byp, bit 4 on, bits 8..31 moves) */
 };
 
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, req_seq) == 0x10u, "AMT Lite request layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rsp_seq) == 0x24u, "AMT Lite response layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, tune) == 0x38u, "AMT Lite tune layout");
+_Static_assert(offsetof(struct s2_amt_lite_mailbox, rc_code_port) == 0xa0u, "AMT Lite ext layout");
 #if !defined(S2_BOARD_N3)
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, door2_en) == 0xccu, "AMT Lite Door 2 layout");
-#endif
-#if !defined(S2_BOARD_N3)
-_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xe0u, "AMT Lite mailbox size");
+_Static_assert(offsetof(struct s2_amt_lite_mailbox, lna_state) == 0xe0u, "AMT Lite LNA state layout");
+_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xe4u, "AMT Lite mailbox size");
 #endif
 
 /* CONFIGURE's second argument: the Band 4 RX mask in bits 0..15, the LO's offset from the channel in signed kHz in bits

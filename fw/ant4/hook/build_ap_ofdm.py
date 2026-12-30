@@ -44,6 +44,24 @@ TARGETS = {
         "expect_sp": 0x2006E500,
         "vtor_base": 0x00000400,
     },
+    "ap-k2": {
+        "src": REPO / "hook" / "ap_ofdm.c",
+        "ld": REPO / "hook" / "ap_ofdm.ld",
+        "out": REPO / "follow" / "ap_ofdm_k2.bin",
+        "defs": ["-DS2_ASYNC_DDMA=1"],
+        "max_bytes": 196608,
+        "expect_sp": 0x2006E500,
+        "vtor_base": 0x00000400,
+    },
+    "ap-k2-early": {
+        "src": REPO / "hook" / "ap_ofdm.c",
+        "ld": REPO / "hook" / "ap_ofdm.ld",
+        "out": REPO.parent.parent / "assets" / "ap_ofdm4f2_k2e.bin",
+        "defs": ["-DS2_ASYNC_DDMA=1", "-DS2_ULTRA_EARLY=1"],
+        "max_bytes": 196608,
+        "expect_sp": 0x2006E500,
+        "vtor_base": 0x00000400,
+    },
     "cp": {
         "src": REPO / "hook" / "cp_ofdm.c",
         "ld": REPO / "hook" / "cp_ofdm.ld",
@@ -512,7 +530,7 @@ def stamp_build_info() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build or verify hard-float assets/{ap,cp}_ofdm.bin")
-    ap.add_argument("--target", choices=("ap", "ap-plain", "ap-refine", "ap-refine-log", "cp", "cp-fast", "ap-log", "cp-every2", "ap-steady",
+    ap.add_argument("--target", choices=("ap", "ap-k2", "ap-k2-early", "ap-plain", "ap-refine", "ap-refine-log", "cp", "cp-fast", "ap-log", "cp-every2", "ap-steady",
                                          "ap-doubt", "ap-steady-doubt",
                                          "ap-steady-log", "ap-steady-refine", "ap-steady-refine-log", "cp-steady", "ap-steady8",
                                          "ap-steady8-log", "ap-steady8-refine", "ap-steady8-refine-log", "cp-steady8", "all",
