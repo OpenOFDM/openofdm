@@ -5,6 +5,14 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **OSD layouts** (installed on the Goggles 3, not yet looked at with a picture, not flown; not on the N3): *OSD layout* in the settings has **Standard**, only the flight
+  controller's OSD, **Strip**, with the goggles' line as before (still the default), **Canopy**, the HUD of
+  [fpvOS](https://github.com/gehee/kestrel-gnd) by gehee, **Slim** and **Corners**. The last three have five colours, and take the battery,
+  flight and link figures out of Betaflight's OSD; its warnings stay.
+- **Arrange it yourself** on [openofdm.org](https://openofdm.org), goggles on USB: drag every element of Betaflight's OSD to another place, and every
+  figure of the layouts into another line, out of it, or away.
+- **The OSD page is short now**: layout, colours, size, and *More* for everything it had before.
+
 - **OpenOFDM stays on until you leave it** (tried on the Goggles 3 without a VTX, not flown, not on the N3): BACK in the picture no longer gives the radio back to DJI. The channel
   list opens over the picture, which goes on, a recording too; OK changes the channel without a new start of the radio, and BACK
   shows the picture again. To leave: *Back to DJI* in the list, or a DJI aircraft in Select Aircraft. A scan and Recordings

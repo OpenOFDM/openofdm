@@ -3,6 +3,8 @@
 #define _GNU_SOURCE
 #endif
 #include "hud.h"
+#include "hud_canopy.h"
+#include "ofdm_channels.h"
 #include "n3_snr.h"
 #include "screen.h"
 #include "rec_mode.h"
@@ -302,6 +304,126 @@ static uint64_t written(const char *path) {
     return (uint64_t)st.st_ino * 1000003u ^ ((uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec);
 }
 
+/* ---- the layouts of hud_canopy.h ---- */
+static int g_canopy = -1, g_layout;     /* atomic: hud_canopy_size(); osd.conf's layout, for hud_osd() */
+int hud_canopy_size(void) { return __atomic_load_n(&g_canopy, __ATOMIC_RELAXED); }
+static struct { pthread_mutex_t mu; ofdm_osd_t o; uint64_t at; } g_osd = { .mu = PTHREAD_MUTEX_INITIALIZER };
+void hud_osd(const ofdm_osd_t *o, uint64_t now) {
+    static uint64_t last;               /* only the receiving thread */
+    if (__atomic_load_n(&g_layout, __ATOMIC_RELAXED) < OSD_LAYOUT_CANOPY || (last && now - last < 100000u)) return;
+    if (pthread_mutex_trylock(&g_osd.mu) != 0) return;
+    last = now;
+    g_osd.o = *o;
+    g_osd.at = now;
+    pthread_mutex_unlock(&g_osd.mu);
+}
+
+static struct {
+    uint32_t        *px;                /* the card, HC_W x HC_CARD_H; NULL: not needed yet */
+    osd_look_t       look;
+    osd_telem_hold_t telem;
+    float            avg;               /* the cell over some 10 s */
+    uint64_t         avg_at, blade_at[2];
+    hc_view_t        shown;             /* as it is in px */
+    int              up, h;             /* px has a card, of that height */
+    unsigned         pills;             /* the pills in it, a number of what they say */
+} K;
+
+static void canopy_look(void) {
+    char path[300], t[OSD_CONF_MAX] = "";
+    const char *d = getenv("TG_DATA_DIR");
+    snprintf(path, sizeof path, "%s/%s", d && *d ? d : ".", OSD_CONF_FILE);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        const ssize_t n = read(fd, t, sizeof t - 1);
+        t[n > 0 ? n : 0] = 0;
+        close(fd);
+    }
+    osd_look_read(&K.look, t);
+    __atomic_store_n(&g_layout, K.look.layout, __ATOMIC_RELAXED);
+}
+
+static void canopy_view(const hud_in_t *in, const g3h_params_t *p, int evm10, int size, int rec, uint64_t now, hc_view_t *v) {
+    static ofdm_osd_t o;
+    pthread_mutex_lock(&g_osd.mu);
+    o = g_osd.o;
+    pthread_mutex_unlock(&g_osd.mu);
+    if (o.cols > 0 && osd_fc_bf(osd_fc_of(o.status, o.have_status))) osd_telem_step(&K.telem, &o, now);
+    const osd_telem_t *const t = &K.telem.t;
+    const int fresh = osd_telem_fresh(&K.telem, now);
+    if (!fresh || !bt_has(t, BT_CELL)) K.avg_at = 0;
+    else {
+        if (!K.avg_at || now - K.avg_at > 5000000u) K.avg = t->v[BT_CELL];
+        else K.avg += (1.0f - expf(-(float)(now - K.avg_at) * 1e-7f)) * (t->v[BT_CELL] - K.avg);
+        K.avg_at = now;
+    }
+    hc_in_t c = { .look = &K.look, .size = size, .t = fresh ? t : NULL, .cell_avg = K.avg_at ? K.avg : 0.0f,
+                  .locked = in->locked, .lost = in->lost || in->held, .evm10 = evm10, .signal_db = p->cvbs_ok ? p->sig_db : HUD_DB_NONE,
+                  .channel = in->channel, .tag = in->mode_tag, .batt_pct = in->batt_pct, .batt_charging = in->batt_charging,
+                  .armed = fresh ? in->armed : -1, .rec = rec, .turn = (unsigned)(now / 1200000u) };
+    for (int i = 0; i < OFDM_NUM_CH; i++) if (!strcmp(OFDM_CH[i].label, in->channel)) c.freq = OFDM_CH[i].freq_mhz;
+    for (int a = 0; a < G3H_ANTS; a++) {
+        if (!(p->shown >> a & 1u)) continue;
+        snprintf(c.ant[c.ants].name, sizeof c.ant[0].name, "%.3s", g3h_ant_name(p, a));
+        c.ant[c.ants].bars = p->bars[a];
+        c.ant[c.ants++].used = (int)(p->used >> a & 1u);
+    }
+    hc_view(v, &c);
+}
+
+/* The part x0..x1 of the card into the overlay, and only that is told to the UI, which copies no more than that */
+static void canopy_part(tg_popup_hdr *m, int x0, int x1) {
+    const uint32_t seq = __atomic_load_n(&m->seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&m->seq, seq + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    for (int y = 0; y < m->h; y++) memcpy(tg_popup_pixels(m) + (size_t)y * (size_t)m->w + x0, K.px + (size_t)y * HC_W + x0, (size_t)(x1 - x0) * 4u);
+    m->dx0 = x0; m->dy0 = 0; m->dx1 = x1; m->dy1 = m->h;
+    __atomic_store_n(&m->seq, seq + 2 ? seq + 2 : 2, __ATOMIC_RELEASE);
+}
+
+/* The layout on the screen, 0 if that is not possible. A blade is drawn when something on it changed, at most 4 times a
+ * second and one a round, so that neither this thread nor the UI has much to do at once. pills: the warnings' card */
+#define CANOPY_BLADE_US 250000u
+static int canopy_show(hud_out_t *out, const hc_view_t *v, const hud_card_t *pills, unsigned pills_are, uint64_t now) {
+    if (!K.px && !(K.px = (uint32_t *)calloc((size_t)HC_W * HC_CARD_H, 4u))) return 0;
+    const int h = hc_card_h(v->layout, v->scale), w = hc_side_w(v->scale);
+    const tg_popup_hdr *const m = out->map;
+    const int fresh = !K.up || !m || m->w != HC_W || m->h != h || m->y != HC_H - h || K.shown.layout != v->layout ||
+                      K.shown.colour != v->colour || K.shown.scale != v->scale || K.pills != pills_are;
+    if (fresh) {
+        memset(K.px, 0, (size_t)HC_W * HC_CARD_H * 4u);
+        hc_draw(K.px, h, v, 0);
+        hc_draw(K.px, h, v, 1);
+        /* the warnings between the blades, at the bottom */
+        for (int y = 0, y0 = h - 16 - pills->h; pills->valid && y0 >= 0 && y < pills->h; y++) for (int x = 0, x0 = (HC_W - pills->w) / 2; x < pills->w; x++) {
+            const uint32_t s = pills->px[(size_t)y * (size_t)pills->w + (size_t)x];
+            uint32_t *const d = K.px + (size_t)(y0 + y) * HC_W + (size_t)(x0 + x), ia = 255u - (s >> 24), was = *d;
+            uint32_t sum = 0;
+            if (!s) continue;
+            for (int sh = 0; sh < 32; sh += 8) sum |= ((s >> sh & 255u) + ((was >> sh & 255u) * ia + 127u) / 255u) << sh;
+            *d = sum;
+        }
+        const hud_card_t card = { .px = K.px, .x = 0, .y = HC_H - h, .w = HC_W, .h = h, .valid = 1, .rx = 0, .ry = HC_H - h, .rw = HC_W, .rh = h };       /* its own frame, never an older one */
+        if (hud_publish(out, &card) < 0) { K.up = 0; return 0; }
+        K.shown = *v; K.up = 1; K.h = h; K.pills = pills_are;
+        K.blade_at[0] = K.blade_at[1] = now;
+        return 1;
+    }
+    static int turn;
+    for (int i = 0; i < 2; i++) {
+        const int s = (turn + i) & 1;
+        if (!memcmp(&K.shown.side[s], &v->side[s], sizeof v->side[s]) || now - K.blade_at[s] < CANOPY_BLADE_US) continue;
+        if (pills->valid && (HC_W - pills->w) / 2 < w) { K.up = 0; return 1; }     /* they lie over it: all anew, next round */
+        hc_draw(K.px, h, v, s);
+        canopy_part(out->map, s ? HC_W - w : 0, s ? HC_W : w);
+        K.shown.side[s] = v->side[s];
+        K.blade_at[s] = now;
+        turn = s + 1;
+        break;
+    }
+    return 1;
+}
+
 static void *run(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "oo_hud");
@@ -322,6 +444,7 @@ static void *run(void *arg) {
     unsigned warned = 0;
     int held_s = 0;     /* SIGNAL LOST · N S: its last seconds, while it stays after the picture came back (warn_gone) */
     long card_mb = -2;
+    canopy_look();
     uint64_t cfg_was = 0, look_was = 0, sparkle_was = 0;
     for (unsigned tick = 0;; tick++) {
         const uint64_t cfg_now = written(R.config), look_now = written(ofdm_settings_look_path), sparkle_now = written(ofdm_settings_sparkle_path);
@@ -329,6 +452,7 @@ static void *run(void *arg) {
             cfg_was = cfg_now; look_was = look_now; sparkle_was = sparkle_now;
             ofdm_settings_read(R.config, &set);
             hud_ui_read(R.config);
+            canopy_look();
             if (R.on_settings) R.on_settings(&set);
         }
         int ll = 0;
@@ -342,6 +466,8 @@ static void *run(void *arg) {
         in.batt_pct = batt.pct;
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
+        const int canopy = OSD_BLADES(K.look.layout);
+        if (K.look.layout != OSD_LAYOUT_CLASSIC) p.side = G3H_SIDE_OFF;     /* no strip: the OSD alone, or its figures are on the blades */
         g3h_update_cache(&g_cache, &p);
         /* with DJI's recorder in the setting it is the one that counts: lossless alone is not the recording asked for */
         const int dji_wanted = set.recording == OFDM_REC_DJI || set.recording == OFDM_REC_BOTH, dji = word < 0 || word == REC_WAITS ? -1 : word == REC_RUNS;     /* (waits: for the panel, not stopped) */
@@ -365,11 +491,29 @@ static void *run(void *arg) {
         const int away = screen_is_away();
         if (in.held) held_s = in.held_s;
         const hud_card_t card = away ? (hud_card_t){ 0 } : warn_card_draw_held(&g_cache, w, toast, NULL, held_s)   /* no REC line: DJI's own counter runs */;
-        const int published = hud_publish(&out, &card) >= 0;
-        __atomic_store_n(&g_battery, !away && published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
+        int published;
+        if (canopy && !away) {
+            static hc_view_t v;                     /* (compared whole) */
+            const uint64_t now = mono_us();
+            unsigned are = 0;                       /* the pills' words as a number */
+            if (card.valid) {
+                are = 2166136261u;
+                for (const char *q = toast; *q; q++) are = (are ^ (uint8_t)*q) * 16777619u;
+                are = ((are ^ (w & ~(unsigned)WARN_SIGNAL)) * 16777619u ^ (unsigned)(w & WARN_HELD ? held_s : 0)) * 16777619u | 1u;
+            }
+            canopy_view(&in, &p, shown.evm10, set.hud_size, word == REC_RUNS || word == REC_CELLS, now, &v);
+            published = canopy_show(&out, &v, &card, are, now);
+        } else {
+            K.up = 0;
+            published = hud_publish(&out, &card) >= 0;
+        }
+        __atomic_store_n(&g_canopy, canopy && !away && published ? set.hud_size : -1, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_battery, !away && published && (g_cache.main_valid || K.look.layout == OSD_LAYOUT_CANOPY) && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit()) break;
     }
     __atomic_store_n(&g_battery, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_canopy, -1, __ATOMIC_RELAXED);
+    K.up = 0;
     hud_publish(&out, &(hud_card_t){ 0 });
     return NULL;
 }

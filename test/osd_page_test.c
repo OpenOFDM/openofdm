@@ -36,15 +36,16 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
 }
 
 /* ---- the files ---- */
-static char g_osd[8] = "1", g_font[40] = "Letters only";
+static char g_osd[8] = "1", g_font[40] = "Letters only", g_hud_set[16] = "Large";
 static int g_sets, g_atomic, g_refuse, g_card_in;
 static int card_in(const char *c) { (void)c; return g_card_in; }
-int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n) { (void)mod; return snprintf(out, n, "%s", !strcmp(key, "osd") ? g_osd : g_font); }
+int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n) { (void)mod; return snprintf(out, n, "%s", !strcmp(key, "osd") ? g_osd : !strcmp(key, "hud_size") ? g_hud_set : g_font); }
 int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char *const *values, int *reload, char *bad, size_t badn) {
     (void)mod; (void)reload; (void)bad; (void)badn;
     if (g_refuse) return -1;
     CHECK(count == 1);
     if (!strcmp(keys[0], "osd")) snprintf(g_osd, sizeof g_osd, "%s", values[0]);
+    else if (!strcmp(keys[0], "hud_size")) snprintf(g_hud_set, sizeof g_hud_set, "%s", values[0]);
     else { CHECK(!strcmp(keys[0], "osd_font")); snprintf(g_font, sizeof g_font, "%s", values[0]); }
     g_sets++;
     return 0;
@@ -69,7 +70,9 @@ int tgc_write_atomic(const char *path, const void *data, size_t len, mode_t mode
 void tgc_log(char level, const char *tag, const char *fmt, ...) { (void)level; (void)tag; (void)fmt; }
 
 static char g_dir[] = "osd_page_test.d", g_file[64];
-static int page(const char *keys) { const page_env_t e = { .data_dir = g_dir }; g_keys = keys; return osd_page((tg_ui *)(void *)g_px, &e); }
+static int whole(const char *keys) { const page_env_t e = { .data_dir = g_dir }; g_keys = keys; return osd_page((tg_ui *)(void *)g_px, &e); }
+/* Behind More, and out again */
+static int page(const char *keys) { static char k[128]; snprintf(k, sizeof k, "dddo%sb", keys); return whole(k); }
 static osd_look_t now(void) {           /* what the viewer reads */
     char t[OSD_CONF_MAX] = "";
     osd_look_t l;
@@ -136,8 +139,22 @@ int main(void) {
     CHECK(page("ddddddddox") == PAGE_EXIT && page("dddddddddorrrdddox") == PAGE_EXIT);
     l = now(); CHECK(l.areas == (2 | 1 << 8));
     /* reset: all of the file and the characters; on or off stays */
-    page("ddddddddddrlb"); CHECK(now().areas);
-    page("ddddddddddob"); l = now(); CHECK(!memcmp(&l, &normal, sizeof l) && !strcmp(g_font, "Betaflight font"));
+    page("dddddddddddrlb"); CHECK(now().areas);
+    page("dddddddddddob"); l = now(); CHECK(!memcmp(&l, &normal, sizeof l) && !strcmp(g_font, "Betaflight font"));
+
+    /* the layouts, the OSD alone before the strip; the two without blades have no colours, and their size is the OSD's */
+    whole("lb"); l = now(); CHECK(l.layout == OSD_LAYOUT_STANDARD && l.colour == 0 && l.size == OSD_SIZE_FULL);
+    whole("dlurb"); l = now(); CHECK(l.layout == OSD_LAYOUT_CLASSIC && l.size == 95 && l.colour == 0);
+    whole("rdldllb"); l = now(); CHECK(l.layout == OSD_LAYOUT_CANOPY && l.colour == OSD_COLOUR_VIOLET && l.size == 95 && !strcmp(g_hud_set, "Small"));
+    whole("ddrrrrrb"); CHECK(!strcmp(g_hud_set, "Extra large"));
+    page("ddddddddddrb"); l = now(); CHECK(l.layout == OSD_LAYOUT_CANOPY && l.bf == OSD_BF_ALL);
+    whole("rrb"); l = now(); CHECK(l.layout == OSD_LAYOUT_CORNERS); CHECK(whole("rx") == PAGE_EXIT); l = now(); CHECK(l.layout == OSD_LAYOUT_STANDARD);
+    /* what the website wrote stays when something else is changed here */
+    { FILE *f = fopen(g_file, "w"); fputs("layout=canopy\nleft=timer,cell|sag,cell|mah|goggles\nright=\nplace=cell:0.52,mode:-\n", f); fclose(f); }
+    whole("rb"); l = now();
+    CHECK(l.layout == OSD_LAYOUT_SLIM && l.slot[0][0] == HV_TIMER && l.slot[0][1] == HV_CELL && l.slot[0][3] == HV_SAG && l.slot[0][4] == HV_CELL && l.slot[0][5] == HV_MAH && l.slot[0][9] == HV_GOGGLES);
+    CHECK(!l.slot[1][0] && l.place[OP_CELL] == 53 && l.place[OP_MODE] == OP_HIDDEN && !l.place[OP_PACK]);
+    page("dddddddddddob"); l = now(); CHECK(!memcmp(&l, &normal, sizeof l));
 
     /* fonts of the data folder (put there over the cable): also without a card; a name in both places once */
     snprintf(p, sizeof p, "%s/%s", g_dir, OSD_DATA_FONTS); mkdir(p, 0755);

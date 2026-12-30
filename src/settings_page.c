@@ -57,7 +57,7 @@ static const srow_t RADIO[] = {
 };
 static const srow_t OSDHUD[] = {
     { "osd",      "OSD", "What your flight controller draws: battery, timer, warnings.", 0, 0 },
-    { NULL,       "OSD size, place, elements", "Move and resize the OSD, choose its characters, hide parts of it.", OSD, GO_OSD },
+    { NULL,       "OSD layout", "What lies over the picture: your OSD alone, with the strip, or one of the HUD layouts. All of it can be dragged into place on openofdm.org.", 0, GO_OSD },
     { "hud_side", "HUD", "The goggles' own line: antennas, channel, signal, video mode, battery.", 0, 0 },
     { "hud_vpos", "HUD position", "With HUD in the center: at which edge it is.", HUD, 0 },
     { "hud_size", "HUD size", "How large the HUD is.", HUD, 0 },

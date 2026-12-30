@@ -90,6 +90,13 @@ The calibration steps in view/s2_radio.c that only "DSP 4 antennas (upstream)" u
 view/s2_radio.c of 1d34efe (unchanged in 67d9f44); the parts of view/ofdm_rx_dsp.c that only this engine uses
 (ofdm_dsp_set_upstream) follow view/ofdm_frontend.c of 67d9f44.
 
+The HUD layouts Canopy, Slim and Corners (view/hud_canopy.h) and the reading of Betaflight's figures out of its OSD
+(view/osd_telem.h) are after the canopy HUD of fpvOS by gehee: https://github.com/gehee/kestrel-gnd, commit 2e71eae,
+GPL-3.0 (licenses/LICENSE-GPL-3.0.txt), written anew in C and changed in December 2026. These two files are under
+GPL-3.0; section 13 of both licences allows them to be combined with the rest. Their lettering, view/hud_font.h (made by
+tools/make_hud_font.py), is Chakra Petch SemiBold, Copyright 2018 The Chakra Petch Project Authors, SIL Open Font License 1.1
+(licenses/OFL-1.1-ChakraPetch.txt).
+
 The letters of the colour OSD font, assets/osd.bmp (made by tools/make_osd_colour_font.py), are drawn from Atkinson
 Hyperlegible, Copyright 2020 Braille Institute of America, Inc., SIL Open Font License 1.1
 (licenses/OFL-1.1-AtkinsonHyperlegible.txt). Its icons are drawn for this mod.

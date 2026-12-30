@@ -63,6 +63,13 @@ void hud_toast(const char *text);
 int  hud_ui_advanced(void);
 void hud_ui_read(const char *config);
 
+/* The flight controller's OSD as it came, for a layout that shows its figures (hud_canopy.h). From the receiving thread: it never
+ * waits, copies at most every 100 ms and nothing with the classic layout */
+void hud_osd(const ofdm_osd_t *o, uint64_t now);
+/* The HUD size (0..3) while a layout of hud_canopy.h is on the screen, -1 while none is: only then may the OSD leave out what
+ * the layout shows. Any thread */
+int  hud_canopy_size(void);
+
 void hud_start(hud_sample_fn sample, const char *config, hud_settings_fn on_settings);
 void hud_stop(void);
 

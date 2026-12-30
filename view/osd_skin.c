@@ -18,7 +18,7 @@
 #define FC_WAIT  20u                    /* looks: so long the VTX has to name the flight controller (it does so with each picture) */
 #define CARD_EVERY 20u                  /* looks: a font that is not there is looked for again every 2 s */
 
-static const osd_skin_t k_plain = { .look = { .size = OSD_SIZE_FULL, .bright = 100, .outline = 1 } };   /* OSD_LOOK_DEFAULT, the plain letters */
+static const osd_skin_t k_plain = { .look = { .size = OSD_SIZE_FULL, .bright = 100, .outline = 1, .slot = { HV_LEFT, HV_RIGHT } } };   /* OSD_LOOK_DEFAULT, the plain letters */
 
 static struct {
     int               started;

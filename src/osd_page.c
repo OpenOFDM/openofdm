@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * osd_page.c — the page "OSD" of the channel list: the flight controller's OSD, its characters and font, size, place,
- * brightness, and what of it is not shown, with a sample drawn by the viewer's own code (view/osd_draw.h).
+ * osd_page.c — the page "OSD": which layout lies over the picture, its colours and size, with a sample drawn by the viewer's own
+ * code (view/osd_draw.h, view/hud_canopy.h). Behind More: the OSD's characters and font, place, brightness, what is not shown.
  *
  * OSD on or off and its characters are the mod's settings `osd` and `osd_font`; all else is data/open_ofdm/osd.conf
  * (view/osd_look.h), which the viewer looks at once a second.
@@ -19,6 +19,8 @@
 #include "paths.h"
 #include "../view/osd_card.h"
 #include "../view/osd_draw.h"
+#include "../view/hud_canopy.h"
+#include "../view/g3_analog_hud.h"
 
 static const char *const CHARS[] = { OSD_FONT_LABELS };
 #define NCHARS (OSD_FONT_COLOUR + 1)
@@ -26,6 +28,7 @@ static const char *const CHARS[] = { OSD_FONT_LABELS };
 static const char *const EL_LABEL[OSD_EL_COUNT] = { "Satellites", "GPS position", "Altitude", "Home distance", "Home arrow", "Speed",
     "Distance flown", "Battery voltage", "Current", "mAh used", "Timers", "Link quality", "RSSI" };
 #define FONTS_MAX 64
+static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large" };       /* mod.json's hud_size */
 
 typedef struct {
     int         on, chars;
@@ -40,6 +43,7 @@ typedef struct {
     char        src_is[OSD_NAME_MAX + 8];   /* what src was made for */
     char        note[96], bad[96];      /* the font it is drawn with; one that was refused, and why */
     const char *back;                   /* where BACK goes, in a word */
+    int         hud_side, hud_vpos, hud_size;       /* the settings HUD, HUD position, HUD size: as G3H_* */
     int         crop_x, crop_y;         /* the part that is shown in full size */
 } op_t;
 
@@ -47,9 +51,25 @@ static const char *g_card = OSD_CARD;
 static int (*g_card_there)(const char *) = osd_card_there;      /* host tests put theirs */
 static uint8_t g_luma[TG_UI_W * TG_UI_H];
 static uint8_t g_chroma[TG_UI_W * TG_UI_H / 2];
+static uint32_t g_hud[HC_W * HC_CARD_H];       /* the HUD's layout over the sample, g_hud_h lines at the bottom */
+static int g_hud_h;
+static g3h_cache_t g_strip;                    /* or its strip, where main_valid */
+_Static_assert(HC_W == TG_UI_W && HC_H == TG_UI_H, "the sample is as large as the screen");
+
+static uint32_t osd_argb(int x, int y);
+/* The sample's dot with the HUD over it */
+static uint32_t sample_argb(int x, int y) {
+    const int sx = x - g_strip.main_x, sy = y - g_strip.main_y;
+    const uint32_t under = osd_argb(x, y), over = y >= TG_UI_H - g_hud_h ? g_hud[(size_t)(y - TG_UI_H + g_hud_h) * HC_W + (size_t)x] :
+        g_strip.main_valid && sx >= 0 && sy >= 0 && sx < g_strip.main_w && sy < g_strip.main_h ? g_strip.main_px[sy * g_strip.main_w + sx] : 0, ia = 255u - (over >> 24);
+    uint32_t out = 0xff000000u;
+    if (!over) return under;
+    for (int sh = 0; sh < 24; sh += 8) out |= ((over >> sh & 255u) + ((under >> sh & 255u) * ia + 127u) / 255u) << sh;
+    return out;
+}
 
 /* The sample's dot at x, y as the screen wants it (BT.601 limited, as osd_font.h's colours; grey as it always was) */
-static uint32_t sample_argb(int x, int y) {
+static uint32_t osd_argb(int x, int y) {
     const int l = g_luma[(size_t)y * TG_UI_W + (size_t)x];
     const uint8_t *const c = g_chroma + (size_t)(y / 2) * TG_UI_W + (size_t)(x & ~1);
     const int u = c[0] - 128, v = c[1] - 128;
@@ -96,6 +116,12 @@ static void op_load(op_t *p, const page_env_t *env) {
     if (tgc_cfg_get(mod_id(), "osd", v, sizeof v) >= 0) p->on = strcmp(v, "0") != 0;
     if (tgc_cfg_get(mod_id(), "osd_font", v, sizeof v) >= 0)
         for (int i = 0; i < NCHARS; i++) if (!strcmp(v, CHARS[i])) p->chars = i;
+    static const char *const SIDE[] = { "Off", "Left", "Right", "Center" }, *const VPOS[] = { "Bottom", "Middle", "Top" };
+    p->hud_size = G3H_SIZE_MEDIUM; p->hud_side = G3H_SIDE_CENTER; p->hud_vpos = G3H_VPOS_TOP;
+    if (tgc_cfg_get(mod_id(), "hud_side", v, sizeof v) >= 0) for (int i = 0; i < 4; i++) if (!strcmp(v, SIDE[i])) p->hud_side = i;
+    if (tgc_cfg_get(mod_id(), "hud_vpos", v, sizeof v) >= 0) for (int i = 0; i < 3; i++) if (!strcmp(v, VPOS[i])) p->hud_vpos = i;
+    if (tgc_cfg_get(mod_id(), "hud_size", v, sizeof v) >= 0)
+        for (int i = 0; i < 4; i++) if (!strcmp(v, HUD_SIZE[i])) p->hud_size = i;
     fonts_list(p);
 }
 
@@ -129,9 +155,13 @@ static void op_done(op_t *p) {
 }
 
 /* ---- the rows ---- */
-enum { R_ON, R_CHARS, R_FONT, R_SIZE, R_X, R_Y, R_BRIGHT, R_OUTLINE, R_ELEMENTS, R_AREAS, R_RESET, ROWS };
+enum { R_ON, R_CHARS, R_FONT, R_SIZE, R_X, R_Y, R_BRIGHT, R_OUTLINE, R_ELEMENTS, R_AREAS, R_BF, R_RESET, ROWS };
 static const char *const LABEL[ROWS] = { "OSD", "Characters", "Font file", "Size", "Horizontal offset", "Vertical offset", "Brightness", "Black edge",
-                                         "Hide elements", "Hide areas", "Reset OSD" };
+                                         "Hide elements", "Hide areas", "Beside the HUD", "Reset OSD" };
+
+static const char *const LAYOUT_NAME[OSD_LAYOUTS] = { "Strip", "Standard", "Canopy", "Slim", "Corners" };
+static const char *const COLOUR_NAME[OSD_COLOURS] = { "Kestrel", "Ember", "Ice", "Mono", "Violet" };
+static const char *const BF_NAME[OSD_BFS] = { "The rest", "All of it", "Nothing" };
 
 /* The sizes in the order LEFT and RIGHT go through them: HDZero's, then percent */
 static int size_step(int size, int dir) {
@@ -164,6 +194,7 @@ static void op_step(op_t *p, int row, int dir) {
     case R_Y:       l->y = within(l->y + dir * 10, -OSD_Y_MAX, OSD_Y_MAX); break;
     case R_BRIGHT:  l->bright = within(l->bright + dir * 5, OSD_BRIGHT_MIN, 100); break;
     case R_OUTLINE: l->outline = !l->outline; break;
+    case R_BF:      l->bf = (l->bf + dir + OSD_BFS) % OSD_BFS; break;
     default: return;
     }
     op_store(p);
@@ -172,7 +203,8 @@ static void op_step(op_t *p, int row, int dir) {
 static void row_text(const op_t *p, int r, char *out, size_t n) {
     const osd_look_t *l = &p->look;
     out[0] = 0;
-    if (r == R_ON) snprintf(out, n, "%s", p->on ? "On" : "Off");
+    if (r == R_BF) snprintf(out, n, "%s", BF_NAME[l->bf]);
+    else if (r == R_ON) snprintf(out, n, "%s", p->on ? "On" : "Off");
     else if (r == R_CHARS) snprintf(out, n, "%s", CHARS[p->chars]);
     else if (r == R_FONT) snprintf(out, n, "%s", l->font[0] ? l->font : "Flight controller");
     else if (r == R_SIZE) { if (l->size == OSD_SIZE_HDZERO) snprintf(out, n, "As HDZero"); else snprintf(out, n, l->size == OSD_SIZE_FULL ? "Full" : "%d %%", l->size); }
@@ -233,6 +265,33 @@ static void sample_font(op_t *p) {
     if (osd_src_builtin(&p->src, p->chars, 0) < 0) p->src_is[0] = 0;
 }
 
+/* The HUD's layout with the sample's figures */
+static void sample_hud(const op_t *p, const ofdm_osd_t *o) {
+    static hc_view_t v;
+    osd_telem_t t;
+    osd_telem_read(o, &t, NULL);
+    const hc_in_t in = { .look = &p->look, .size = p->hud_size, .t = &t, .cell_avg = 3.95f, .locked = 1,
+                         .evm10 = -205, .signal_db = -58, .channel = "R1", .tag = "720P", .freq = 5658, .ants = 4,
+                         .ant = { { "A2", 3, 1 }, { "A3", 4, 1 }, { "R0", 4, 1 }, { "R1", 2, 1 } }, .batt_pct = 72, .armed = 1, .rec = 1, .turn = 1 };
+    hc_view(&v, &in);
+    g_hud_h = hc_card_h(v.layout, v.scale);
+    memset(g_hud, 0, (size_t)HC_W * (size_t)g_hud_h * 4u);
+    hc_draw(g_hud, g_hud_h, &v, 0);
+    hc_draw(g_hud, g_hud_h, &v, 1);
+}
+
+/* The strip with the same figures; not there with another layout, or with HUD off */
+static void sample_strip(const op_t *p) {
+    g3h_params_t s;
+    memset(&s, 0, sizeof s);                    /* (compared whole) */
+    s.side = p->look.layout == OSD_LAYOUT_CLASSIC ? p->hud_side : G3H_SIDE_OFF;
+    s.vpos = p->hud_vpos; s.size = p->hud_size; s.shown = s.used = 15; s.quality = 3; s.cvbs_ok = 1; s.all = 1; s.all_bars = 4;
+    s.bars[G3H_A2] = 3; s.bars[G3H_A3] = 4; s.bars[G3H_R0] = 4; s.bars[G3H_R1] = 2;
+    snprintf(s.channel, sizeof s.channel, "R1"); snprintf(s.tag, sizeof s.tag, "720P");
+    s.sig_db = -58; s.batt_pct = 72;
+    g3h_update_cache(&g_strip, &s);
+}
+
 /* The whole picture with the OSD, w wide; or, large, the part of it that p->crop_* say, as large as in the goggles */
 static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
     const int h = w * 9 / 16;
@@ -241,6 +300,13 @@ static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
     for (int y = 0; y < TG_UI_H; y++) memset(g_luma + (size_t)y * TG_UI_W, y < 480 ? 150 - y / 12 : 60 + (y - 480) / 12, TG_UI_W);
     memset(g_chroma, 128, sizeof g_chroma);
     p->crop_x = 0; p->crop_y = TG_UI_H - h;
+    g_hud_h = 0;
+    sample_strip(p);
+    if (OSD_BLADES(p->look.layout)) {
+        static ofdm_osd_t o;
+        sample_grid(&o);
+        sample_hud(p, &o);
+    }
     if (p->on) {
         ofdm_osd_t o;
         sample_grid(&o);
@@ -255,6 +321,7 @@ static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
         }
         p->skin.look = p->look;
         osd_prepare(&o, 1, &p->look);
+        hc_make_room(&o, &p->look, p->hud_size, TG_UI_W, TG_UI_H);
         osd_draw_rows(g_luma, TG_UI_W, TG_UI_W, TG_UI_H, &o, &p->skin, 0, TG_UI_H, 1);
         osd_colour_rows(g_chroma, TG_UI_W, TG_UI_W, TG_UI_H, &o, &p->skin, 0, TG_UI_H);
     }
@@ -275,10 +342,10 @@ static void draw_sample(tg_ui *ui, op_t *p, int x0, int y0, int w, int large) {
 }
 
 /* ---- the screens ---- */
-static void draw_page(tg_ui *ui, op_t *p, int sel, int large) {
+static void draw_more(tg_ui *ui, op_t *p, int sel, int large) {
     const int w = CH_POPUP ? 640 : 880, gap = 8, rh = (K_END - K_TOP + gap) / ROWS, h = rh - gap, pad = CH_POPUP ? 20 : 28;
     const int sx = K_X + w + (CH_POPUP ? 36 : 56), sw = K_X + K_W - sx;
-    kit_page(ui, "OSD", "");
+    kit_page(ui, "OSD: more", "");
     for (int r = 0; r < ROWS; r++) {
         const int y = K_TOP + r * rh, on = r == sel, ty = kit_mid(ui, TG_FONT_STRONG, y, h), right = K_X + w - pad;
         char v[OSD_NAME_MAX];
@@ -287,7 +354,7 @@ static void draw_page(tg_ui *ui, op_t *p, int sel, int large) {
         tg_ui_text(ui, TG_FONT_STRONG, K_X + pad, ty, LABEL[r], on ? K_TEXT : K_MUTED);
         if (r == R_RESET) continue;
         if (r == R_ON || r == R_OUTLINE) { kit_switch(ui, right, y, h, r == R_ON ? p->on : p->look.outline); continue; }
-        if (r != R_ELEMENTS && r != R_AREAS) { kit_choice(ui, K_X + pad + (CH_POPUP ? 200 : 260), right, y, h, v, on, r == R_FONT && p->chars != OSD_FONT_FILE ? K_OFF : K_TEXT); continue; }
+        if (r != R_ELEMENTS && r != R_AREAS) { kit_choice(ui, K_X + pad + (CH_POPUP ? 200 : 260), right, y, h, v, on, (r == R_FONT && p->chars != OSD_FONT_FILE) || (r == R_BF && !OSD_BLADES(p->look.layout)) ? K_OFF : K_TEXT); continue; }
         kit_right(ui, TG_FONT_STRONG, right - 40, ty, v, K_TEXT);
         kit_tri(ui, right - 12, y + h / 2, 13, KIT_RIGHT, on ? K_ACCENT : K_OFF);
     }
@@ -302,7 +369,7 @@ static void draw_page(tg_ui *ui, op_t *p, int sel, int large) {
     }
     char keys[96];
     snprintf(keys, sizeof keys, "%s|BACK|%s", sel == R_RESET ? "OK|Reset" : sel == R_ELEMENTS || sel == R_AREAS ? "OK|Choose" :
-             sel == R_ON || sel == R_OUTLINE ? "OK|On or off" : large ? "<>|Change|OK|Zoom out" : "<>|Change|OK|Zoom in", p->back);
+             sel == R_ON || sel == R_OUTLINE ? "OK|On or off" : large ? "<>|Change|OK|Zoom out" : "<>|Change|OK|Zoom in", "OSD");
     kit_keys(ui, keys);
     tg_ui_present(ui);
 }
@@ -342,32 +409,107 @@ static int hide_page(tg_ui *ui, op_t *p, int areas) {
     }
 }
 
-int osd_page(tg_ui *ui, const page_env_t *env) {
-    static op_t p;                      /* large */
-    int sel = 0, ret = PAGE_LIST, large = 0;
-    op_load(&p, env);
-    p.back = page_back(env);
-    draw_page(ui, &p, sel, large);
+/* Everything there is to set by hand, one below the other. PAGE_LIST: back */
+static int more_page(tg_ui *ui, op_t *p) {
+    int sel = 0, large = 0;
+    draw_more(ui, p, sel, large);
     for (;;) {
         const int k = kit_key(ui, -1);
-        if (k == TG_UI_EXIT) { ret = PAGE_EXIT; break; }
-        if (k == TG_UI_BACK) break;
+        if (k == TG_UI_EXIT) return PAGE_EXIT;
+        if (k == TG_UI_BACK) return PAGE_LIST;
         if (k == TG_UI_NONE) continue;
         if (k == TG_UI_UP && sel > 0) sel--;
         else if (k == TG_UI_DOWN && sel < ROWS - 1) sel++;
         else if (k == TG_UI_OK || k == TG_UI_RIGHT || k == TG_UI_LEFT) {
             if ((sel == R_ELEMENTS || sel == R_AREAS) && k != TG_UI_LEFT) {
-                if (hide_page(ui, &p, sel == R_AREAS) == PAGE_EXIT) { ret = PAGE_EXIT; break; }
+                if (hide_page(ui, p, sel == R_AREAS) == PAGE_EXIT) return PAGE_EXIT;
             } else if (sel == R_RESET) {
                 if (k == TG_UI_OK) {                         /* osd.conf's, and the characters; on or off stays */
-                    p.look = OSD_LOOK_DEFAULT;
-                    op_store(&p);
-                    if (p.chars != CHARS_NORMAL) op_setting(&p, "osd_font", CHARS[p.chars = CHARS_NORMAL]);
+                    p->look = OSD_LOOK_DEFAULT;
+                    op_store(p);
+                    if (p->chars != CHARS_NORMAL) op_setting(p, "osd_font", CHARS[p->chars = CHARS_NORMAL]);
                 }
             } else if (k == TG_UI_OK && sel != R_ON && sel != R_OUTLINE) large = !large;
-            else op_step(&p, sel, k == TG_UI_LEFT ? -1 : 1);
+            else op_step(p, sel, k == TG_UI_LEFT ? -1 : 1);
         }
-        draw_page(ui, &p, sel, large);
+        draw_more(ui, p, sel, large);
+    }
+}
+
+/* The page itself: which layout, its colours, how large, and a large sample. The rest is under More, and on openofdm.org */
+enum { M_LAYOUT, M_COLOUR, M_SIZE, M_MORE, LINES };
+static void draw_page(tg_ui *ui, op_t *p, int sel) {
+    static const char *const NAME[LINES] = { "Layout", "Colours", "Size", "More" };
+    static const char *const ABOUT[OSD_LAYOUTS] = { "Your flight controller's OSD, and the goggles' strip with antennas, channel and signal.", "Your flight controller's OSD and nothing else.",
+        "Two blades in the lower corners: battery and flight on the left, the links on the right.", "The canopy without its rows of text, lower.",
+        "Only figures and bars in the corners, without a ground." };
+    const osd_look_t *const l = &p->look;
+    const int w = CH_POPUP ? 500 : 720, sx = K_X + w + 40, sw = (K_X + K_W - sx) & ~1, h = 88, step = h + 10, pad = 24, blades = OSD_BLADES(l->layout);
+    kit_page(ui, "OSD", p->failed ? "Could not be stored" : "");
+    for (int i = 0; i < LINES; i++) {
+        const int y = K_TOP + i * step, on = i == sel, off = i == M_COLOUR && !blades, right = K_X + w - pad;
+        char v[OSD_NAME_MAX] = "";
+        if (i == M_LAYOUT) snprintf(v, sizeof v, "%s", LAYOUT_NAME[l->layout]);
+        else if (i == M_COLOUR) snprintf(v, sizeof v, "%s", COLOUR_NAME[l->colour]);
+        else if (i == M_SIZE && blades) snprintf(v, sizeof v, "%s", HUD_SIZE[p->hud_size]);
+        else if (i == M_SIZE) row_text(p, R_SIZE, v, sizeof v);
+        kit_row(ui, K_X, y, w, h, on, off ? 0 : K_PANEL);
+        kit_text(ui, TG_FONT_STRONG, K_X + pad, kit_mid(ui, TG_FONT_STRONG, y, h), w, NAME[i], off ? K_OFF : on ? K_TEXT : K_MUTED);
+        if (i == M_MORE) kit_tri(ui, right - 12, y + h / 2, 13, KIT_RIGHT, on ? K_ACCENT : K_OFF);
+        else if (!off) kit_choice(ui, K_X + pad + (CH_POPUP ? 130 : 200), right, y, h, v, on, K_TEXT);
+    }
+    int y = kit_wrap(ui, TG_FONT_BODY, K_X, K_TOP + LINES * step + 14, w, 4, ABOUT[l->layout], K_TEXT) + 16;
+    kit_wrap(ui, TG_FONT_BODY, K_X, y, w, 3, "Drag everything to where you want it: openofdm.org, with the goggles on USB.", K_MUTED);
+    draw_sample(ui, p, sx, K_TOP, sw, 0);
+    y = K_TOP + sw * 9 / 16 + 24;
+    if (blades) for (int i = 0; i < OSD_COLOURS; i++) {             /* the themes, side by side */
+        const int cw = sw / OSD_COLOURS, x = sx + i * cw, on = i == l->colour;
+        const uint32_t c[3] = { HC_THEME[i].ground, HC_THEME[i].data, HC_THEME[i].accent };
+        tg_ui_rect(ui, x, y, cw - 12, 56, K_R, on ? K_ACCENT : K_LINE);
+        for (int k = 0; k < 3; k++) kit_fill(ui, x + 6 + k * ((cw - 24) / 3), y + 6, (cw - 24) / 3, 44, 0xff000000u | c[k]);
+        kit_centre(ui, TG_FONT_BODY, x, cw - 12, y + 64, COLOUR_NAME[i], on ? K_TEXT : K_MUTED);
+    }
+    if (blades) y += 124;
+    kit_wrap(ui, TG_FONT_BODY, sx, y, sw, 3, !p->on ? "The OSD is off: More, first row." : blades ? "A sample. Its figures come from Betaflight's OSD: only what you have on there." : "A sample, not your quad's OSD.", p->on ? K_MUTED : K_WARN);
+    char keys[64];
+    snprintf(keys, sizeof keys, "%s|BACK|%s", sel == M_MORE ? "OK|Open" : "<>|Change", p->back);
+    kit_keys(ui, keys);
+    tg_ui_present(ui);
+}
+
+int osd_page(tg_ui *ui, const page_env_t *env) {
+    static op_t p;                      /* large */
+    int sel = 0, ret = PAGE_LIST;
+    op_load(&p, env);
+    p.back = page_back(env);
+    draw_page(ui, &p, sel);
+    for (;;) {
+        osd_look_t *const l = &p.look;
+        const int k = kit_key(ui, -1), d = k == TG_UI_LEFT ? -1 : 1;
+        if (k == TG_UI_EXIT) { ret = PAGE_EXIT; break; }
+        if (k == TG_UI_BACK) break;
+        if (k == TG_UI_NONE) continue;
+        if (k == TG_UI_UP && sel > 0) sel -= sel == M_SIZE && !OSD_BLADES(l->layout) ? 2 : 1;       /* without blades there are no colours */
+        else if (k == TG_UI_DOWN && sel < LINES - 1) sel += sel == M_LAYOUT && !OSD_BLADES(l->layout) ? 2 : 1;
+        else if (sel == M_MORE && (k == TG_UI_OK || k == TG_UI_RIGHT)) {
+            if (more_page(ui, &p) == PAGE_EXIT) { ret = PAGE_EXIT; break; }
+        } else if (sel != M_MORE && (k == TG_UI_OK || k == TG_UI_LEFT || k == TG_UI_RIGHT)) {
+            p.failed = 0;
+            if (sel == M_SIZE && OSD_BLADES(l->layout)) {
+                const int to = within(p.hud_size + d, 0, 3);
+                if (to != p.hud_size) op_setting(&p, "hud_size", HUD_SIZE[p.hud_size = to]);
+            } else if (sel == M_SIZE) op_step(&p, R_SIZE, d);
+            else {
+                if (sel == M_LAYOUT) {                      /* in the order they are told: the OSD alone first */
+                    static const uint8_t ORDER[OSD_LAYOUTS] = { OSD_LAYOUT_STANDARD, OSD_LAYOUT_CLASSIC, OSD_LAYOUT_CANOPY, OSD_LAYOUT_SLIM, OSD_LAYOUT_CORNERS };
+                    int at = 0;
+                    while (ORDER[at] != l->layout) at++;
+                    l->layout = ORDER[(at + d + OSD_LAYOUTS) % OSD_LAYOUTS];
+                } else l->colour = (l->colour + d + OSD_COLOURS) % OSD_COLOURS;
+                op_store(&p);
+            }
+        }
+        draw_page(ui, &p, sel);
     }
     op_done(&p);
     return ret;

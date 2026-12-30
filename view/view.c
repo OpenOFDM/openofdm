@@ -83,6 +83,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "ofdm_nv12_qa.h"
 #include "panel_first.h"
 #include "hud.h"
+#include "hud_canopy.h"
 #include "later.h"
 #include "osd_card.h"
 #include "osd_skin.h"
@@ -1259,6 +1260,8 @@ static void pic_osd_tint(void *ctx, uint8_t *uv, int stride, int top, int n) {
 static void pic_osd_take(pic_osd_t *o, const ofdm_osd_t *osd) {
     o->osd = *osd;
     osd_prepare(&o->osd, __atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED), &o->skin->look);
+    const int size = hud_canopy_size();
+    if (size >= 0 && osd_fc_bf(osd_fc_of(osd->status, osd->have_status))) hc_make_room(&o->osd, &o->skin->look, size, o->w, o->h);
 }
 
 static void finish_picture_rows(live_ctx_t *ctx, screen_buf_t *b, const ofdm_mode_t *mode,
@@ -4434,6 +4437,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 if (ast.locked && ast.frames) {
                     const uint64_t ol0 = now_us();
                     osd_to_log(g_rx->osd(fe), now);
+                    hud_osd(g_rx->osd(fe), now);
                     if (now_us() - ol0 > osdlog_us) osdlog_us = now_us() - ol0;
                     const int down = osd_disarmed(g_rx->osd(fe));
                     if (down || __atomic_load_n(&g_ground, __ATOMIC_RELAXED) >= 0) __atomic_store_n(&g_ground, down, __ATOMIC_RELAXED);
@@ -5285,6 +5289,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     hud_update_state(hud_level, hud_gain, 2, st.locked, st.mode, st.evm_db, ch_idx);
                     if (st.locked && st.frames) {
                         osd_to_log(ofdm_dsp_osd(fe), now);
+                        hud_osd(ofdm_dsp_osd(fe), now);
                         const int down = osd_disarmed(ofdm_dsp_osd(fe));
                         if (down || __atomic_load_n(&g_ground, __ATOMIC_RELAXED) >= 0) __atomic_store_n(&g_ground, down, __ATOMIC_RELAXED);
                         __atomic_store_n(&g_armed, armed_step(&armed, ofdm_dsp_osd(fe), freq_mhz, now), __ATOMIC_RELAXED);

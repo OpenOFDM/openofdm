@@ -46,7 +46,7 @@ such a page is open. Not tried on the goggles yet.
 | OSD & HUD | **OSD** | On | The flight controller's MSP DisplayPort OSD | Flown |
 | OSD & HUD | **HUD** | `Center` | Antenna, channel, signal, mode, battery | Flown |
 | OSD & HUD | **HUD position**, **HUD size** | `Top`, `Medium` | Where and how large the HUD is | Flown |
-| OSD & HUD | **OSD size, place, elements** | | Opens [the OSD page](#the-osd-page) | |
+| OSD & HUD | **OSD layout** | `Strip` | Opens [the OSD page](#the-osd-page) | |
 | Recording | **Record** (Recording) | `Lossless (60 fps)` | What the Record button and the radio switch start. `Off`: nothing. `DJI (30 fps)`: the goggles' own recorder, small files. `Lossless (60 fps)`: every received picture as it is, 620 MB a minute (540p90: all 90 a second, about 550 MB), folder `OpenOFDM`; [`tools/cells2video.py`](../tools/README.md#cells2videopy-lossless-recordings-to-mp4-the-easy-way) makes videos of it. `AVI` (N3 only): the picture as shown, at the video mode's rate, up to 450 MB a minute, plays on a computer as it is. `Both`: the two side by side; DJI's recording often breaks up then | DJI flown, Lossless on the computer |
 | Recording | **Start** (Start recording) | `Switch or button` | The Record button, and the sign `&0`..`&9` of the flight controller's OSD (Betaflight: AUX value, see [below](#record-with-a-switch-on-your-radio)), always. A switch that is already on when the channel opens starts the recording too. `Automatic`: also starts once by itself at the first picture of each opening; the button or the switch stop it. Goggles 3, `Switch or button`: the joystick held in for 2 s starts or stops it too, and a short press opens the picture bar instead of DJI's menu | Switch flown; OK held not tried on the goggles |
 | Recording | **Watch recordings** | | Opens the page Recordings: watch, export a video (N3: MOV), delete | |
@@ -190,7 +190,7 @@ are used. For another font copy your own to the folder `OpenOFDM/fonts` on the S
 
 ![The OSD page](media/readme/osd.png)
 
-**Settings → OSD & HUD → OSD size, place, elements** has all of the OSD's settings, with a sample of what they
+**Settings → OSD & HUD → OSD layout** has the layout, its colours and its size; **More** has all of the OSD's other settings. Both have a sample of what they
 do: on or off, characters, font file, size, place, brightness, the black edge, and which elements and areas are hidden.
 LEFT and RIGHT change a value; it is stored at once. The sample is a drawn Betaflight OSD, not your quad's.
 
@@ -206,7 +206,32 @@ it within about a second:
 | `bright` | `40`..`100` (`100`) | How bright the characters are, in percent |
 | `outline` | `1`, `0` | `0`: without the black edge round the characters |
 | `hide` | names with commas between, none | Elements that are not shown: `satellites`, `position` (latitude and longitude), `altitude`, `home` (distance), `arrow` (way home), `speed`, `distance` (flown), `battery`, `current`, `mah`, `timer`, `link`, `rssi`. Known by Betaflight's symbols, so not with INAV or ArduPilot |
+| `layout` | `classic`, `standard`, `canopy`, `slim`, `corners` | The [layout](#osd-layouts); `classic` is Strip |
+| `colour` | `kestrel`, `ember`, `ice`, `mono`, `violet` | The colours of the last three |
+| `bf` | `rest`, `all`, `off` | The flight controller's OSD beside them: without what the layout shows itself, whole, or not at all (then without its warnings too) |
 | `hide_areas` | digits `1`..`9`, none | Ninths of the OSD that are not shown at all, warnings neither: `1` top left, `3` top right, `9` bottom right. With any flight controller |
+
+| `place` | `name:row.column` or `name:-`, commas between | Betaflight's elements at a place of your own, counted from 0 on the flight controller's grid, or not shown. The names are `cell` and those of `hide`, with `latitude` and `longitude` for `position` |
+| `left`, `right` | five lists with `\|` between | What the two blades show: figures, upper bar, lower bar, first row, second row. As released: `cell,current\|cell,sag\|mode,pack,mah,satellites\|goggles` |
+
+### OSD layouts
+
+**Standard** is the flight controller's OSD and nothing else, **Strip** has the goggles' line with it. The other three replace that
+line by two blades in the lower corners. Installed on the Goggles 3, not yet tried with a picture, not flown.
+
+On [openofdm.org/settings](https://openofdm.org/settings) (OSD layout) you drag everything to where you want it, with the goggles on USB. As released:
+
+- **Canopy**: ground, rails, bars and two rows of text, as in fpvOS. **Slim**: without the rows. **Corners**: only figures and bars.
+- **Left**: a cell's voltage (or the pack's), current, a bar for the cell (3.3 to 4.2 V) and one for how far it sags under its average
+  of about 10 seconds, mode, mAh, satellites, the goggles' battery; REC and the flight time in the rail.
+- **Right**: speed, the signal in dB, distance home, bars for the RC link and for the picture's quality (amber and red when it breaks
+  up), channel, mode, altitude and the antennas.
+- The aircraft's figures are read out of **Betaflight's OSD**: what is not switched on there is not shown. Put *Average cell voltage* on it
+  for the bars. With INAV or ArduPilot only the links and the goggles' battery are shown, and their OSD is not changed.
+- What a layout shows is taken out of the OSD in the goggles, and what else stands in the lower corners moves up. The page after a
+  flight stays whole. Recordings: DJI's recorder has the screen as you see it; `.cells`, the player and the export keep the whole OSD.
+- The setting **HUD size** counts for the layouts too; **HUD** and **HUD position** only for the strip.
+- Two elements at one place: the later one takes the next free line. The page after a flight is not rearranged.
 
 What is hidden is missing in the goggles and in what they record from the screen (DJI's recorder). Lossless recordings
 (`.cells`) keep the OSD as it was received, and the record switch works as before.

@@ -1,0 +1,2 @@
+The OSD layouts of openofdm.org work with this version: layout, colour, bf, left, right and place in osd.conf.
+The page looks for this file.
