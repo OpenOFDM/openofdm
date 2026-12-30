@@ -70,6 +70,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio, g_lat_pmqos;  /* Ultra: dev.conf la
 #include "ofdm_blocks.h"
 #include "ofdm_channels.h"
 #include "rec_switch.h"
+#include "rec_ctl.h"
 #include "rxlog.h"
 #include "ofdm_pair.h"
 #include "osd_log.h"
@@ -153,11 +154,20 @@ static int buttons_taken(void) {
     return held;
 }
 
-static int g_rec_key = -1;                                /* N3: the OK key's record toggle (key thread; -1 not pressed yet), in the status file's record= */
+static pthread_mutex_t g_rec_mu = PTHREAD_MUTEX_INITIALIZER; /* guards g_rec_ctl between key_thread and main loop */
+static rec_ctl_t g_rec_ctl = REC_CTL_INIT;                /* OSD record switch + N3 OK key (last action wins, rec_ctl.h) */
 static int g_rec_dirty;                                   /* the key changed it: the status file now */
 static int g_rec_hold;                                    /* G3, Switch or button (Start recording): OK held REC_HOLD_US starts or stops it */
 #define REC_HOLD_US 2000000u
 static const char *run_path(char *out, size_t n, const char *name);
+/* 1: recorder running or waiting, 0: idle, -1: recorder file not present (standalone viewer) */
+static int rec_word_running(void) {
+    char rec[300];
+    run_path(rec, sizeof rec, RECORDER_FILE);
+    if (access(rec, F_OK) != 0) return -1;
+    const int was = word_read(rec);
+    return was == REC_RUNS || was == REC_WAITS || was == REC_CELLS;
+}
 /* The recorder is the UI's (src/record.c): it takes the file away and does what its Record button would */
 static void rec_hold_fire(void) {
     char press[300], rec[300];
@@ -266,8 +276,10 @@ static void *key_thread(void *arg) {
                 if (ev[i].code == TG_KEY_BACK_CODE) { g_back = 1; g_stop = 1; break; }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
                 if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE) {      /* in the IQ recorder OK is its own */
-                    const int now_on = __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) != 1;
-                    __atomic_store_n(&g_rec_key, now_on, __ATOMIC_RELAXED);
+                    const int running = rec_word_running();
+                    pthread_mutex_lock(&g_rec_mu);
+                    const int now_on = rec_ctl_key(&g_rec_ctl, running);
+                    pthread_mutex_unlock(&g_rec_mu);
                     __atomic_store_n(&g_rec_dirty, 1, __ATOMIC_RELAXED);
                     fprintf(stderr, "open_ofdm: OK key: record %s\n", now_on ? "start" : "stop");
                 }
@@ -398,7 +410,6 @@ static void cam_stop(void) {
 
 /* ---- Status file for tinkerglass console Home ---- */
 static int g_rec_by_osd;                                  /* the setting: anybody's picture could carry the sign */
-static rec_switch_t g_rec_switch = { -1, -1, 0 };          /* main thread: the pilot's record switch (entry.c reads it) */
 
 /* Where the flight controller writes, for the log, and not what (osd_log.h): 5 s into the picture, then every 10 s, a few times each session */
 static void osd_to_log(const ofdm_osd_t *o, uint64_t now) {
@@ -419,9 +430,12 @@ static void write_home_status(const char *tone, const char *value, const char *d
     char path[256], body[512], self[64];
     snprintf(path, sizeof path, "%s/status", run_dir);
     tg_status_self(self, sizeof self);
+    pthread_mutex_lock(&g_rec_mu);
+    const int rec_out = rec_ctl_out(&g_rec_ctl);
+    pthread_mutex_unlock(&g_rec_mu);
     snprintf(body, sizeof body,
              "%stone=%s\nvalue=%s\ndetail=%s\nshort=%s\nlevel=%d\npill=signal %s - %d\nhud_battery=%d\nrecord=%d\nrefresh=%d\n",
-             self, tone, value, detail, short_word, level, tone, level, hud_battery_known(), (__atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) >= 0 ? __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) : g_rec_switch.is), screen_refresh());
+             self, tone, value, detail, short_word, level, tone, level, hud_battery_known(), rec_out, screen_refresh());
     if (g_later.running) later(LATER_STATUS, path, body);
     else tg_status_store(path, body);
 }
@@ -543,6 +557,7 @@ static int est_dbm(uint32_t peak, int gain_db) {
 
 /* Lock-free snapshot read every 200 ms by the HUD overlay thread (single writer: run_live loop). */
 static uint64_t g_hud_word;   /* peak (0..15) | (gain+128)<<16 | ant<<24 | locked<<26 | mode_id<<28 (3 bits, hud_mode_id) */
+static uint64_t g_last_mode;  /* freq_mhz (0..23) | band<<24 | mode_id<<28: last locked mode for status_mode() (#dlb) */
 static int      g_hud_evm10;
 static int      g_hud_ch_idx = -1;
 #if TG_TUNE_LAYOUT == 2
@@ -745,17 +760,45 @@ static const char *hud_mode_tag(int id) {     /* four letters: 540p60 and 540p90
     return !n ? "OFDM" : !strncmp(n, "1080", 4) ? "1080" : !strncmp(n, "540", 3) ? "540P" : "720P";
 }
 
+static int rec_ctl_tick(int locked, const ofdm_osd_t *osd) {
+    const int sw_on = __atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED);
+    const int sw_read = (sw_on && locked && osd) ? rec_switch_read(osd) : -1;
+    const int running = rec_word_running();
+    int dirty = __atomic_exchange_n(&g_rec_dirty, 0, __ATOMIC_RELAXED);
+    int sw_changed = 0, sw_is = -1, self_stopped = 0, hud_sw = -1;
+    pthread_mutex_lock(&g_rec_mu);
+    if (rec_ctl_sync(&g_rec_ctl, running)) { self_stopped = 1; dirty = 1; }
+    if (rec_ctl_switch(&g_rec_ctl, sw_on, sw_read, 3, &sw_changed)) dirty = 1;
+    sw_is = g_rec_ctl.sw.is;
+    hud_sw = rec_ctl_hud_sw(&g_rec_ctl);
+    pthread_mutex_unlock(&g_rec_mu);
+    if (sw_changed) fprintf(stderr, "open_ofdm: record switch %s\n", sw_is ? "on" : "off");
+    if (self_stopped) fprintf(stderr, "open_ofdm: recording ended by itself, OK key reset\n");
+    __atomic_store_n(&g_hud_rec_sw, hud_sw, __ATOMIC_RELAXED);
+    return dirty;
+}
+
 static void hud_update_state(uint32_t peak, int gain_db, int ant, int locked, const ofdm_mode_t *mode,
                              double evm_db, int ch_idx) {
     const uint32_t pk = peak > 0xffffu ? 0xffffu : peak;
     int g = gain_db + 128;
     if (g < 0) g = 0;
     if (g > 255) g = 255;
+    const int mid = hud_mode_id(mode);
     const uint64_t w = (uint64_t)pk
                      | ((uint64_t)(uint32_t)g << 16)
                      | ((uint64_t)((unsigned)ant & 3u) << 24)
                      | ((uint64_t)(locked ? 1u : 0u) << 26)
-                     | ((uint64_t)(unsigned)hud_mode_id(mode) << 28);
+                     | ((uint64_t)(unsigned)mid << 28);
+    if (locked && mid > 0) {
+        const live_ctx_t *l = __atomic_load_n(&g_live, __ATOMIC_ACQUIRE);
+        if (l && l->freq_mhz > 0) {
+            const uint64_t lm = ((uint64_t)(uint32_t)l->freq_mhz & 0xffffffu)
+                              | (((uint64_t)(unsigned)mode->band & 0xfu) << 24)
+                              | (((uint64_t)(unsigned)mid & 0xfu) << 28);
+            __atomic_store_n(&g_last_mode, lm, __ATOMIC_RELEASE);
+        }
+    }
     __atomic_store_n(&g_hud_evm10, (int)lrint(evm_db * 10.0), __ATOMIC_RELAXED);
     __atomic_store_n(&g_hud_ch_idx, ch_idx, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hud_word, w, __ATOMIC_RELEASE);
@@ -930,14 +973,17 @@ static const char *hint_no_picture(char *out, size_t n, int freq_mhz) {
     return out;
 }
 
-/* The picture's mode for the status page: the one received, else the one chosen in Video mode, else the band's usual one */
+/* The picture's mode for the status page: the one received, else the one chosen in Video mode,
+ * else the last locked mode on this channel+band, else the band's usual one */
 static const char *status_mode(const live_ctx_t *ctx) {
-    static const char *const CHOSEN[] = { NULL, "720p60", "1080p30", "540p90", "540p90 crop", "540p60" };
     const uint64_t w = __atomic_load_n(&g_hud_word, __ATOMIC_ACQUIRE);
     const char *m = (w >> 26) & 1u ? hud_mode_name((int)((w >> 28) & 7u)) : NULL;   /* "540p90", not the band's 540p60 */
-    const int vm = __atomic_load_n(&g_video_mode, __ATOMIC_RELAXED);
-    if (!m && vm > 0 && vm < 6 && (ctx->band == OFDM_BAND_NARROW ? vm == 5 : vm < 5)) m = CHOSEN[vm];
-    return m ? m : ctx->band == OFDM_BAND_NARROW ? "540p60" : "720p60";
+    const uint64_t lm = __atomic_load_n(&g_last_mode, __ATOMIC_ACQUIRE);
+    const char *last = ((int)(lm & 0xffffffu) == ctx->freq_mhz &&
+                        (ofdm_band_t)((lm >> 24) & 0xfu) == ctx->band)
+                     ? hud_mode_name((int)((lm >> 28) & 0xfu)) : NULL;
+    return ofdm_status_mode_pick(m, __atomic_load_n(&g_video_mode, __ATOMIC_RELAXED),
+                                 ctx->band == OFDM_BAND_NARROW, last);
 }
 
 static int tone_of(hud_color_t c) { return c.v > 200 ? PAGE_BAD : c.v > 150 ? PAGE_WAIT : c.v < 60 ? PAGE_GOOD : PAGE_NORMAL; }
@@ -3596,6 +3642,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     __atomic_store_n(&g_match, set.match, __ATOMIC_RELAXED);
     __atomic_store_n(&g_rows, set.panel_rows, __ATOMIC_RELAXED);
     __atomic_store_n(&g_panel_90, !TG_PANEL_FIXED && set.panel_90, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_video_mode, set.video_mode, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set.direct, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pll_lock, set.pll_lock, __ATOMIC_RELAXED);
     gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct; gl_match_in = set.lat_match && set.pll_lock;
@@ -4544,7 +4591,6 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                     aevm_rs[ant] = aevm_rs[ant] * 0.97f + ast.evm_db;       /* the recent, for the choice: about 30 reads */
                     aevm_rn[ant] = aevm_rn[ant] * 0.97f + 1.0f;
                 }
-                if (__atomic_exchange_n(&g_rec_dirty, 0, __ATOMIC_RELAXED)) last_log = 0;
                 if (ast.locked && ast.frames >= BAND_FRAMES) band_memo_seen(&memo, freq_mhz, band);
                 if (ast.locked && ast.frames) {
                     const uint64_t ol0 = now_us();
@@ -4554,12 +4600,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                     if (down || __atomic_load_n(&g_ground, __ATOMIC_RELAXED) >= 0) __atomic_store_n(&g_ground, down, __ATOMIC_RELAXED);
                     __atomic_store_n(&g_armed, armed_step(&armed, g_rx->osd(fe), freq_mhz, now), __ATOMIC_RELAXED);
                 }
-                if (!__atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED)) g_rec_switch = (rec_switch_t){ -1, -1, 0 };
-                else if (ast.locked && rec_switch_step(&g_rec_switch, rec_switch_read(g_rx->osd(fe)), 3)) {
-                    fprintf(stderr, "open_ofdm: record switch %s\n", g_rec_switch.is ? "on" : "off");
-                    last_log = 0;       /* the status file now, not in 2 s */
-                }
-                __atomic_store_n(&g_hud_rec_sw, g_rec_switch.is, __ATOMIC_RELAXED);
+                if (rec_ctl_tick(ast.locked, g_rx->osd(fe))) last_log = 0;       /* the status file now, not in 2 s */
             }
             if (agc_flown_path(rx_id == OFDM_RX_FLOWN, TG_CAPS_WIDE)) {   /* N3 uses the shared AGC path; the Flown policy applies on wide-capability builds. */
                 if (!have_ast && agc_flown_asks(last_peak, now - last_agc)) {
@@ -5064,6 +5105,8 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                 set.profile_engine ? "applied" : "NOT applied: it is made for ", set.profile_engine ? "" : ofdm_profile_engine(set.profile));
     s2_radio_set_stop(&g_stop);
 
+    const int can_narrow_dsp = !(files->ants == 4 && files->wide_only);
+    if (band_sel < 0 && set.video_mode == 5) band = OFDM_BAND_NARROW; /* Video mode = 540p60 starts on 17 MS/s */
     live_ctx_t lctx = { .freq_mhz = freq_mhz, .band = band };
     pthread_mutex_init(&lctx.screen_mu, NULL);
     keys_start();
@@ -5081,9 +5124,6 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     hud_start(hud_sample, cfg_path, on_hud_settings);
     osd_skin_start(getenv("TG_DATA_DIR"));
 
-    const int can_narrow_dsp = !(files->ants == 4 && files->wide_only);
-    if (band_sel < 0 && set.video_mode == 5) band = OFDM_BAND_NARROW; /* Video mode = 540p60 starts on 17 MS/s */
-    lctx.band = band;
     const char *eng = files->ants == 4 ? "DSP 4 ant." : "DSP";
     char detail[96];
     snprintf(detail, sizeof detail, "%s %d MHz (%s %s)", ofdm_ch_label(freq_mhz), freq_mhz, ofdm_band_name(band), eng);
@@ -5467,12 +5507,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                         if (down || __atomic_load_n(&g_ground, __ATOMIC_RELAXED) >= 0) __atomic_store_n(&g_ground, down, __ATOMIC_RELAXED);
                         __atomic_store_n(&g_armed, armed_step(&armed, ofdm_dsp_osd(fe), freq_mhz, now), __ATOMIC_RELAXED);
                     }
-                    if (!__atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED)) g_rec_switch = (rec_switch_t){ -1, -1, 0 };
-                    else if (st.locked && rec_switch_step(&g_rec_switch, rec_switch_read(ofdm_dsp_osd(fe)), 3)) {
-                        fprintf(stderr, "open_ofdm: record switch %s\n", g_rec_switch.is ? "on" : "off");
-                        last_log = 0;       /* the status file now, not in 2 s */
-                    }
-                    __atomic_store_n(&g_hud_rec_sw, g_rec_switch.is, __ATOMIC_RELAXED);
+                    if (rec_ctl_tick(st.locked, ofdm_dsp_osd(fe))) last_log = 0;       /* the status file now, not in 2 s */
                 }
 
                 const uint64_t last_f = __atomic_load_n(&lctx.last_frame_us, __ATOMIC_ACQUIRE);
