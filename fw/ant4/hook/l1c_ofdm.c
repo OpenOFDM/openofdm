@@ -6,6 +6,7 @@
 #include "s2/s2_build_info.h"
 #include "s2/s2_l1c_amt.h"
 #include "s2/s2_l1c_amt_lite.h"
+#include "s2/s2_vbi_probe.h"
 #include "l1c/rfic.h"
 #include "l1c/rxdfe.h"
 #include "l1c/rfic.c"
@@ -25,6 +26,7 @@ static const char g_l1c_build_tag[] = "S2BUILD:" S2_BUILD_ID;
 
 __attribute__((section(".mailbox")))
 static volatile struct s2_amt_lite_mailbox mailbox;
+static struct s2_vbi_probe_state g_vbi_probe;
 
 static void clear_bytes(volatile uint8_t *data, size_t size)
 {
@@ -224,6 +226,15 @@ static uint32_t dispatch(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
             return st;
         }
         mailbox.state = S2_AMT_LITE_RUNNING;
+        {
+            uint32_t init_s = s2_amt_lite_rf_sides();
+            if (init_s == S2_ANT_SIDES_AS_WAS) init_s = s2_vbi_probe_pins_to_sides(S2_REG32(0x5200c818u) & 3u);
+            s2_vbi_probe_reset(&g_vbi_probe, init_s);
+            mailbox.probe_stats       = 0u;
+            mailbox.probe_sides       = init_s & 3u;
+            mailbox.probe_last_cur[0] = mailbox.probe_last_cur[1] = 0u;
+            mailbox.probe_last_alt[0] = mailbox.probe_last_alt[1] = 0u;
+        }
         return S2_AMT_LITE_OK;
     }
     case S2_AMT_LITE_STOP:
@@ -252,7 +263,40 @@ static uint32_t dispatch(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
     case S2_AMT_LITE_ANT_SIDES:
         if (a0 > S2_ANT_SIDES_AS_WAS || a1 != 0u || a2 != 0u) return S2_AMT_LITE_BAD_ARGUMENT;
         s2_amt_lite_rf_set_sides(a0, mailbox.state == S2_AMT_LITE_RUNNING);
+        if (a0 <= 3u) g_vbi_probe.sides = a0;
         return S2_AMT_LITE_OK;
+    case S2_AMT_LITE_PROBE_SIDES: {
+        if (a0 > S2_VBI_PROBE_MODE_RACING || a1 != 0u || a2 != 0u) return S2_AMT_LITE_BAD_ARGUMENT;
+        if (a0 != S2_VBI_PROBE_MODE_OFF && mailbox.state == S2_AMT_LITE_RUNNING &&
+            (mailbox.tune.ant_mask & 0x0cu) == 0x0cu) {
+            if (!g_vbi_probe.init) {
+                uint32_t init_s = s2_amt_lite_rf_sides();
+                if (init_s == S2_ANT_SIDES_AS_WAS) init_s = s2_vbi_probe_pins_to_sides(S2_REG32(0x5200c818u) & 3u);
+                s2_vbi_probe_reset(&g_vbi_probe, init_s);
+            }
+            if (s2_vbi_probe_tick(&g_vbi_probe, a0)) {
+                const uint32_t orig_sides = g_vbi_probe.sides & 3u;
+                uint32_t cur_pwr[2], cur_clips[2], alt_pwr[2], alt_clips[2];
+                if (s2_amt_lite_rxdfe_measure_side_pwr(0u, cur_pwr, cur_clips)) {
+                    s2_amt_lite_rf_set_sides(orig_sides ^ 3u, 1);
+                    if (s2_amt_lite_rxdfe_measure_side_pwr(640u, alt_pwr, alt_clips)) {
+                        const uint32_t next_sides = s2_vbi_probe_decide(&g_vbi_probe, a0,
+                                                                        cur_pwr, cur_clips, alt_pwr, alt_clips);
+                        s2_amt_lite_rf_set_sides(next_sides, 1);
+                    } else {
+                        s2_amt_lite_rf_set_sides(orig_sides, 1);
+                    }
+                }
+            }
+        }
+        mailbox.probe_stats       = ((g_vbi_probe.switches & 0xffffu) << 16) | (g_vbi_probe.probes & 0xffffu);
+        mailbox.probe_sides       = (g_vbi_probe.sides & 3u) | (g_vbi_probe.vbi_ticks << 8);
+        mailbox.probe_last_cur[0] = g_vbi_probe.last_cur[0];
+        mailbox.probe_last_cur[1] = g_vbi_probe.last_cur[1];
+        mailbox.probe_last_alt[0] = g_vbi_probe.last_alt[0];
+        mailbox.probe_last_alt[1] = g_vbi_probe.last_alt[1];
+        return S2_AMT_LITE_OK;
+    }
     default:
         return S2_AMT_LITE_BAD_COMMAND;
     }

@@ -106,7 +106,11 @@ int main(void) {
     s = both("engine=DSP ultra\nmute_2g4=1\n", "profile=racing\n");
     CHECK(!s.mute_2g4);                                 /* dev.conf-only key ignored in open_ofdm.conf */
     s = both("engine=DSP ultra\n", "profile=racing\nmute_2g4=1\n");
-    CHECK(s.mute_2g4 == 1);
+    CHECK(s.mute_2g4 == 1 && s.vbi_probe == 0);
+    s = both("engine=DSP ultra\nvbi_probe=1\n", "profile=racing\n");
+    CHECK(s.vbi_probe == 0);                            /* dev.conf-only key ignored in open_ofdm.conf */
+    s = both("engine=DSP ultra\n", "profile=racing\nvbi_probe=2\n");
+    CHECK(s.vbi_probe == 2);
 
     /* an unknown name: no profile */
     s = both("engine=DSP ultra\n", "profile=fast\n");

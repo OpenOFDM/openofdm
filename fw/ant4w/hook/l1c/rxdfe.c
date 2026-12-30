@@ -603,6 +603,82 @@ int s2_amt_lite_rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t m
     return 1;
 }
 
+/* Fast ~12-36 us ANT2/ANT3 signal-power & clip reader for VBI 6-antenna SPDT probing (#qqn / F-001). */
+int s2_amt_lite_rxdfe_measure_side_pwr(uint32_t wait_samps, uint32_t pwr_out[2], uint32_t clip_out[2])
+{
+    pwr_out[0] = pwr_out[1] = 0u;
+    clip_out[0] = clip_out[1] = 0u;
+    if ((g_active_mask & 0x0cu) != 0x0cu) return 0;
+
+    const uint32_t n_samps = 128u;
+    if (g_door2_en) {
+        uint32_t w0 = S2_REG32(DOOR2_WR_CNT);
+        uint32_t w1 = w0;
+        if (wait_samps > 0u) {
+            uint32_t advanced = 0u;
+            for (uint32_t iter = 0u; iter < 500u; iter++) {
+                s2_amt_lite_rxdfe_poll((uint32_t *)0, (uint32_t *)0, &w1);
+                for (volatile uint32_t d = 0u; d < 32u; d++) cm7_nop();
+                if ((uint32_t)(w1 - w0) >= wait_samps) { advanced = 1u; break; }
+            }
+            if (!advanced) return 0;
+        }
+        const uint32_t rmask = DOOR2_RING_WORDS - 1u;
+        const uint32_t wr_s  = (w1 - g_door2_wr0) & rmask;
+        const uint32_t base_s = (wr_s - n_samps - 32u) & rmask;
+        for (unsigned s = 0u; s < 2u; s++) {
+            const uint32_t lbase = DOOR2_RING_BASE + (2u + s) * DOOR2_LANE_STRIDE;
+            uint32_t psum = 0u, cl = 0u, idx = base_s;
+            for (uint32_t k = 0u; k < n_samps; k++) {
+                const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(lbase + (idx << 2));
+                int32_t iv = p[0], qv = p[1];
+                int32_t is = iv >> 4, qs = qv >> 4;
+                psum += (uint32_t)(is * is + qs * qs);
+                if (iv >= 29000 || iv <= -29000 || qv >= 29000 || qv <= -29000) cl++;
+                idx = (idx + 1u) & rmask;
+            }
+            pwr_out[s]  = psum >> 7;
+            clip_out[s] = cl;
+        }
+        return 1;
+    }
+
+    uint32_t cur0 = S2_REG32(DUMP_DMA_BASE + 0x5cu);
+    uint32_t cur1 = cur0;
+    if (cur0 < IQ_RING_ADDR || cur0 >= IQ_RING_ADDR + IQ_RING_LEN) return 0;
+    if (wait_samps > 0u) {
+        const uint32_t need_bytes = wait_samps * 8u;
+        uint32_t advanced = 0u;
+        for (uint32_t iter = 0u; iter < 400u; iter++) {
+            s2_amt_lite_rxdfe_poll((uint32_t *)0, (uint32_t *)0, &cur1);
+            for (volatile uint32_t d = 0u; d < 32u; d++) cm7_nop();
+            if (cur1 >= IQ_RING_ADDR && cur1 < IQ_RING_ADDR + IQ_RING_LEN) {
+                uint32_t diff = (cur1 - cur0) & (IQ_RING_LEN - 1u);
+                if (diff >= need_bytes) { advanced = 1u; break; }
+            }
+        }
+        if (!advanced) return 0;
+    }
+    const uint32_t ring_mask = IQ_RING_LEN - 1u;
+    uint32_t off = ((cur1 - IQ_RING_ADDR) - n_samps * 8u) & ring_mask;
+    off &= ~7u;
+    uint32_t p2 = 0u, p3 = 0u, c2 = 0u, c3 = 0u;
+    for (uint32_t k = 0u; k < n_samps; k++) {
+        const volatile int8_t *p = (const volatile int8_t *)(uintptr_t)(IQ_RING_ADDR + off);
+        int32_t i2 = p[4], q2 = p[5], i3 = p[6], q3 = p[7];
+        p2 += (uint32_t)(i2 * i2 + q2 * q2);
+        p3 += (uint32_t)(i3 * i3 + q3 * q3);
+        if (i2 >= 120 || i2 <= -120 || q2 >= 120 || q2 <= -120) c2++;
+        if (i3 >= 120 || i3 <= -120 || q3 >= 120 || q3 <= -120) c3++;
+        off = (off + 8u) & ring_mask;
+    }
+    pwr_out[0] = p2 >> 7;
+    pwr_out[1] = p3 >> 7;
+    clip_out[0] = c2;
+    clip_out[1] = c3;
+    return 1;
+}
+
 void s2_amt_lite_rxdfe_stop(void)
 {
     g_active_mask = 0u;

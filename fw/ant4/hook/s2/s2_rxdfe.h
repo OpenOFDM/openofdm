@@ -111,6 +111,8 @@ struct s2_l1c_async_q {
     uint32_t nco_step;
     uint32_t sides_pend;
     uint32_t sides_val;
+    uint32_t probe_pend;
+    uint32_t probe_mode;
     uint32_t vbi_gate_en;    /* auto-enabled when host sends VBI pulses; auto-clears if silent */
     uint32_t vbi_defer;      /* countdown (FE ticks) holding non-urgent gain for next VBI */
     uint32_t vbi_miss;       /* FE ticks since last VBI pulse */
@@ -131,7 +133,7 @@ static inline void s2_l1c_async_reset(struct s2_l1c_async_q *q, uint32_t enable)
 static inline int s2_l1c_async_poll(struct s2_l1c_async_q *q)
 {
     if (!q->enabled) return 0;
-    if (!(q->nco_pend | q->sides_pend | q->g0_pend | q->g1_pend | q->ga_pend)) return 0;
+    if (!(q->nco_pend | q->sides_pend | q->probe_pend | q->g0_pend | q->g1_pend | q->ga_pend)) return 0;
     if (!s2_amt_lite_is_idle()) return 0;
 
     if (q->nco_pend) {
@@ -145,6 +147,14 @@ static inline int s2_l1c_async_poll(struct s2_l1c_async_q *q)
     if (q->sides_pend) {
         if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_ANT_SIDES, q->sides_val, 0u, 0u) == 0) {
             q->sides_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+        return 0;
+    }
+    if (q->probe_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_PROBE_SIDES, q->probe_mode, 0u, 0u) == 0) {
+            q->probe_pend = 0u;
             q->posts++;
             return 1;
         }
@@ -218,6 +228,14 @@ static inline void s2_l1c_async_enqueue_sides(struct s2_l1c_async_q *q, uint32_t
     (void)s2_l1c_async_poll(q);
 }
 
+static inline void s2_l1c_async_enqueue_probe(struct s2_l1c_async_q *q, uint32_t mode)
+{
+    if (q->probe_pend) q->coalesced++;
+    q->probe_mode = mode;
+    q->probe_pend = 1u;
+    (void)s2_l1c_async_poll(q);
+}
+
 static inline void s2_l1c_async_vbi_pulse(struct s2_l1c_async_q *q)
 {
     q->vbi_gate_en = 1u;
@@ -254,7 +272,7 @@ static inline void s2_l1c_async_drain(struct s2_l1c_async_q *q, uint32_t max_spi
             if (!s2_l1c_async_poll(q)) break;
         }
     }
-    q->g0_pend = q->g1_pend = q->ga_pend = q->nco_pend = q->sides_pend = 0u;
+    q->g0_pend = q->g1_pend = q->ga_pend = q->nco_pend = q->sides_pend = q->probe_pend = 0u;
     q->enabled = 0u;
 }
 

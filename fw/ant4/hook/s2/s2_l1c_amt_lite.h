@@ -32,6 +32,7 @@ enum s2_amt_lite_command {
      * bits 8.., 14.., 20.., 26.. how often each antenna changed over since START (at most 63) */
     S2_AMT_LITE_LNA = 23,
     S2_AMT_LITE_ANT_SIDES = 24,      /* ours. args: S2_ANT_SIDES_*, 0, 0. Kept until the image is loaded anew */
+    S2_AMT_LITE_PROBE_SIDES = 25,    /* #qqn: VBI 6-ant SPDT probe (a0=0 query, 1=Normal, 2=Racing), 0, 0 */
 };
 
 /* The Goggles 3 have six antennas for four receivers: ANT2 (left) and ANT3 (right) each have a switch between a fold-out
@@ -112,14 +113,20 @@ struct s2_amt_lite_mailbox {
     uint32_t dcoc_valid_mask;    /* +0xc0: bit a = antenna a analog DCOC calibrated */
     uint32_t dcoc_before_rms;    /* +0xc4: packed 4 x uint8 pre-cal |DC_I|+|DC_Q| residual */
     uint32_t dcoc_after_rms;     /* +0xc8: packed 4 x uint8 post-cal |DC_I|+|DC_Q| residual */
-    uint32_t reserved_ext;       /* +0xcc: pad to 0xd0 */
+    uint32_t reserved_ext;       /* +0xcc: pad to 0xd0 / S2_AMT_LITE_LNA state */
+    /* #qqn VBI 6-antenna probe telemetry (append-only after +0xd0) */
+    uint32_t probe_stats;        /* +0xd0: (switches << 16) | (probes & 0xffff) */
+    uint32_t probe_sides;        /* +0xd4: active S2_ANT_SIDES_* mask (0..3) + (vbi_ticks << 8) */
+    uint32_t probe_last_cur[2];  /* +0xd8: last baseline power [ANT2, ANT3] */
+    uint32_t probe_last_alt[2];  /* +0xe0: last alternate power [ANT2, ANT3] */
 };
 
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, req_seq) == 0x10u, "AMT Lite request layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rsp_seq) == 0x24u, "AMT Lite response layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, tune) == 0x38u, "AMT Lite tune layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, rc_code_port) == 0xa0u, "AMT Lite ext layout");
-_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xd0u, "AMT Lite mailbox size");
+_Static_assert(offsetof(struct s2_amt_lite_mailbox, probe_stats) == 0xd0u, "AMT Lite probe layout");
+_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xe8u, "AMT Lite mailbox size");
 
 /* CONFIGURE's second argument: the Band 4 RX mask in bits 0..14, optional S2_AMT_LITE_CFG_NARROW (17 MS/s) in bit 15,
  * and the LO's offset from the channel in signed kHz in bits 16..31 (earlynerd's L1C of 67d9f44 in ant4u/ takes 0..500

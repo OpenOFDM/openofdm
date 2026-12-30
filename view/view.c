@@ -1021,6 +1021,7 @@ typedef struct {
     uint32_t      n_pic, n_inline, us_tail, us_tail_max, us_push, us_cpu, n_early, n_late, n_sync;
     int           gap;                                         /* a picture just ended, the next one's rows are 17 symbols
                                                                 * (0.66 ms) away: the time for the two seconds' line */
+    int           vbi_probe_arg;                               /* 0=off, 0x81=Normal/LR, 0x82=Racing VBI 6-ant probe (#qqn) */
     int64_t       us_sync;                                     /* whole picture received -> the sync that shows it */
     uint32_t      n_row, us_row, us_row_max;                   /* a row of cells here -> drawn */
     uint32_t      n_came, us_came, us_shown, us_shown_max;     /* the USB block that a picture begins with came in -> the picture's
@@ -2443,7 +2444,9 @@ static void link_line(pic_worker_t *w, const link_evm_t *now, link_evm_t *was, c
 static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode);
 static void on_live_frame(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
     on_live_frame_do(vctx, cells, n_cells, mode);
-    ((pic_worker_t *)vctx)->gap = 1;
+    pic_worker_t *w = (pic_worker_t *)vctx;
+    w->gap = 1;
+    if (w->vbi_probe_arg) (void)s2_radio_ant_sides_vbi(w->vbi_probe_arg);
 }
 static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, const ofdm_mode_t *mode) {
     pic_worker_t *w = (pic_worker_t *)vctx;
@@ -5153,6 +5156,10 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
             memset(&pic, 0, sizeof pic);
             pthread_mutex_init(&pic.mu, NULL);
             pic.lctx = &lctx;
+#if TG_TUNE_LAYOUT != 2
+            if (!TG_PANEL_FIXED && files->ants == 4 && set.vbi_probe > 0)
+                pic.vbi_probe_arg = (set.vbi_probe == 2) ? 0x82 : 0x81;
+#endif
             ps_init(&pic.ps);
             inline_pic_init(&pic.inl);
             pthread_t pic_th;

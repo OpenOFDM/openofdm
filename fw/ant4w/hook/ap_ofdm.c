@@ -137,6 +137,9 @@ static inline void midstream_ctl_poll(struct midstream_agc *agc)
                     if (mc.a0 <= S2_ANT_SIDES_AS_WAS) {
                         s2_l1c_async_enqueue_sides(&g_s2_l1c_q, mc.a0);
                         s2_l1c_async_vbi_pulse(&g_s2_l1c_q);
+                    } else if (mc.a0 == 0x81u || mc.a0 == 0x82u) {
+                        s2_l1c_async_enqueue_probe(&g_s2_l1c_q, mc.a0 & 0x0fu);
+                        s2_l1c_async_vbi_pulse(&g_s2_l1c_q);
                     } else if (mc.a0 == 0xffu) {
                         s2_l1c_async_vbi_pulse(&g_s2_l1c_q);
                     }
@@ -2123,6 +2126,11 @@ static void amt_lite_mbox_call(const struct s2_usb_cmd *cmd, struct s2_usb_rsp *
         rsp->v1 = mb->dcoc_valid_mask;
         rsp->v2 = mb->dcoc_before_rms;
         rsp->v3 = mb->dcoc_after_rms;
+    } else if (cmd->a0 == S2_AMT_LITE_PROBE_SIDES) {
+        rsp->v0 = mb->probe_stats;
+        rsp->v1 = mb->probe_sides;
+        rsp->v2 = ((mb->probe_last_cur[0] & 0xffffu) << 16) | (mb->probe_last_cur[1] & 0xffffu);
+        rsp->v3 = ((mb->probe_last_alt[0] & 0xffffu) << 16) | (mb->probe_last_alt[1] & 0xffffu);
     } else if (cmd->a0 == S2_AMT_LITE_SET_RX_TRIM) {
         rsp->v1 = mb->tune.lo_khz;
         rsp->v2 = (uint32_t)(uint8_t)mb->rx_gain_trim[0] | ((uint32_t)(uint8_t)mb->rx_gain_trim[1] << 8) |

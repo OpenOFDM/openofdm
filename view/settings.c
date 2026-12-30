@@ -174,7 +174,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 0;   /* ultra: on, before dev.conf is read */
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
-    s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = s->bc_defer = s->fw_k2_relock = s->agc_over_v2 = s->lr_grey_chroma = s->ultra2 = s->mute_2g4 = 0;
+    s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = s->bc_defer = s->fw_k2_relock = s->agc_over_v2 = s->lr_grey_chroma = s->ultra2 = s->mute_2g4 = s->vbi_probe = 0;
     s->fw_16_ultra = 0;
     s->genlock_fast = s->vfp_snap = 0;
     s->vfp_step = 32;
@@ -337,6 +337,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("fw_k2_early", fw_k2_early);
     FLAG("ultra2", ultra2);
     FLAG("mute_2g4", mute_2g4);
+    if (get(&c, "vbi_probe", v, sizeof v)) { const int k = atoi(v); s->vbi_probe = (k >= 0 && k <= 2) ? k : 0; }
     if (get(&c, "fw_16_ultra", v, sizeof v)) { const int k = atoi(v); s->fw_16_ultra = (k >= 0 && k <= 2) ? k : 0; }
     FLAG("bc_defer", bc_defer);
     FLAG("fw_k2_relock", fw_k2_relock);

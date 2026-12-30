@@ -123,7 +123,8 @@ int main(void) {
     CHECK(offsetof(struct s2_amt_lite_mailbox, door2_en)        == 0xccu);
     CHECK(offsetof(struct s2_amt_lite_mailbox, door2_ring_base) == 0xd0u);
     CHECK(offsetof(struct s2_amt_lite_mailbox, lna_state)       == 0xe0u);
-    CHECK(sizeof(struct s2_amt_lite_mailbox)                    == 0xe4u);
+    CHECK(offsetof(struct s2_amt_lite_mailbox, probe_stats)     == 0xe4u);
+    CHECK(sizeof(struct s2_amt_lite_mailbox)                    == 0xfcu);
 
     /* 2. Default LNA=1 on 16-bit Door 2 + factory per-antenna RX gain trims */
     for (unsigned i = 0; i < 26u; i++) *mock(0x400050d0u + 4u * i) = 0x100u + i;

@@ -547,25 +547,37 @@ static void fe_mode_changed(ofdm_frontend_t *fe) {
 
 /* What a symbol's signs say: the mean of the two halves' |correlation| with SEQ_FILL, SEQ_SYNC */
 static void fe_seq_ref(const uint8_t *restrict q, float out[2]) __attribute__((unused));
-/* The same, 16 carriers a step (bit-exact with fe_seq_ref, test/seq_bc_test.c) */
-static int seq_same(const uint8_t *restrict q, const uint8_t *restrict t, int from, int to) {
-    int same = 0, i = from;
+/* Fused 1-pass dual-accumulator NEON correlation for SEQ_FILL + SEQ_SYNC (bit-exact with fe_seq_ref,
+ * test/seq_bc_test.c): shares q&d across both sequences and drops redundant &1 since g_seq_d,g_seq_t in {0,1}. */
+static void seq_same_dual(const uint8_t *restrict q, int from, int to, int out[2]) {
+    int s0 = 0, s1 = 0, i = from;
+    const uint8_t *restrict t0 = g_seq_t[0];
+    const uint8_t *restrict t1 = g_seq_t[1];
 #if defined(__aarch64__)
-    uint8x16_t acc = vdupq_n_u8(0);
-    const uint8x16_t one = vdupq_n_u8(1);
-    for (; i + 16 <= to; i += 16)       /* at most 28 steps a half: no u8 lane overflows */
-        acc = vaddq_u8(acc, vandq_u8(veorq_u8(vandq_u8(vld1q_u8(q + i), vld1q_u8(g_seq_d + i)), vld1q_u8(t + i)), one));
-    same = (int)vaddlvq_u8(acc);
+    uint8x16_t a0 = vdupq_n_u8(0), a1 = vdupq_n_u8(0);
+    for (; i + 16 <= to; i += 16) {     /* at most 28 steps a half: no u8 lane overflows */
+        const uint8x16_t qd = vandq_u8(vld1q_u8(q + i), vld1q_u8(g_seq_d + i));
+        a0 = vaddq_u8(a0, veorq_u8(qd, vld1q_u8(t0 + i)));
+        a1 = vaddq_u8(a1, veorq_u8(qd, vld1q_u8(t1 + i)));
+    }
+    s0 = (int)vaddlvq_u8(a0);
+    s1 = (int)vaddlvq_u8(a1);
 #endif
-    for (; i < to; i++) same += ((q[i] & g_seq_d[i]) ^ t[i]) & 1;
-    return same;
+    for (; i < to; i++) {
+        const uint8_t qd = q[i] & g_seq_d[i];
+        s0 += qd ^ t0[i];
+        s1 += qd ^ t1[i];
+    }
+    out[0] = s0;
+    out[1] = s1;
 }
 static void fe_seq(const uint8_t *restrict q, float out[2]) {
     q += B0;
-    for (int k = 0; k < 2; k++) {
-        const int a = seq_same(q, g_seq_t[k], 0, OFDM_EQ_NB / 2), b = seq_same(q, g_seq_t[k], OFDM_EQ_NB / 2, OFDM_EQ_NB);
-        out[k] = (float)(abs(2 * a - g_seq_n[0]) + abs(2 * b - g_seq_n[1])) / (float)g_lay.n_all_data;
-    }
+    int a[2], b[2];
+    seq_same_dual(q, 0, OFDM_EQ_NB / 2, a);
+    seq_same_dual(q, OFDM_EQ_NB / 2, OFDM_EQ_NB, b);
+    out[0] = (float)(abs(2 * a[0] - g_seq_n[0]) + abs(2 * b[0] - g_seq_n[1])) / (float)g_lay.n_all_data;
+    out[1] = (float)(abs(2 * a[1] - g_seq_n[0]) + abs(2 * b[1] - g_seq_n[1])) / (float)g_lay.n_all_data;
 }
 static void fe_seq_ref(const uint8_t *restrict q, float out[2]) {
     for (int k = 0; k < 2; k++) {
@@ -1011,11 +1023,111 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
     fe->acq_pil  = fe->locked ? 0.95f : 0.0f;
     fe->acq_hole = fe->locked ? 0.02f : 0.0f;
 
-    /* Unpack 889 4-bit 16-QAM nibbles into fe->eq_qcode[B0..END_BIN-1] and compute exact
-     * full-carrier inner-ring share over all ~744 data carriers (ARM64 NEON 32-carrier/iter fast path). */
+    /* Unpack 889 4-bit 16-QAM nibbles into fe->eq_qcode[B0..END_BIN-1], compute exact full-carrier
+     * inner-ring / axes share over all ~744 data carriers, and on AArch64 fuse SEQ_FILL/SEQ_SYNC
+     * correlation into the same single pass while z.val[] & all_data[] are already in NEON regs
+     * (Ticket #qqn: saves ~669 Cortex-A55 cycles/sym and eliminates fe_seq stack spills, bit-exact). */
     uint32_t in_cnt = 0u, ax_cnt = 0u;
+    float seq_q[2] = { 0.0f, 0.0f };
+    int seq_fused = 0;
     int j = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__)
+    {
+        const uint8x16_t m0f = vdupq_n_u8(0x0fu), m0c = vdupq_n_u8(0x0cu);
+        const uint8x16_t m00 = vdupq_n_u8(0x00u), m04 = vdupq_n_u8(0x04u);
+        uint8x16_t in_v = m00, ax_v = m00;
+        if (fe->seq_on) {
+            static const uint8_t HALF0_MASK[16] = { 1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0 }; /* 432..443 */
+            static const uint8_t HALF1_MASK[16] = { 0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1 }; /* 444..447 */
+            uint8x16_t s0a = m00, s1a = m00, s0b = m00, s1b = m00;
+            const uint8_t *restrict t0 = g_seq_t[0];
+            const uint8_t *restrict t1 = g_seq_t[1];
+            /* Half 0: j = 0..415 (13 x 32 = 416 carriers < 444) */
+            for (; j < 416; j += 32) {
+                const uint8x16_t raw = vld1q_u8(nib + (j >> 1));
+                const uint8x16x2_t z = vzipq_u8(vandq_u8(raw, m0f), vshrq_n_u8(raw, 4));
+                vst1q_u8(fe->eq_qcode + B0 + j, z.val[0]);
+                vst1q_u8(fe->eq_qcode + B0 + j + 16, z.val[1]);
+                const uint8x16_t d0 = vld1q_u8(g_lay.all_data + B0 + j);
+                const uint8x16_t d1 = vld1q_u8(g_lay.all_data + B0 + j + 16);
+                const uint8x16_t r0 = vandq_u8(z.val[0], m0c), r1 = vandq_u8(z.val[1], m0c);
+                in_v = vaddq_u8(in_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m00)), vandq_u8(d1, vceqq_u8(r1, m00))));
+                ax_v = vaddq_u8(ax_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m04)), vandq_u8(d1, vceqq_u8(r1, m04))));
+                const uint8x16_t qd0 = vandq_u8(z.val[0], d0), qd1 = vandq_u8(z.val[1], d1);
+                s0a = vaddq_u8(s0a, vaddq_u8(veorq_u8(qd0, vld1q_u8(t0 + j)), veorq_u8(qd1, vld1q_u8(t0 + j + 16))));
+                s1a = vaddq_u8(s1a, vaddq_u8(veorq_u8(qd0, vld1q_u8(t1 + j)), veorq_u8(qd1, vld1q_u8(t1 + j + 16))));
+            }
+            /* Straddle block j = 416..447 (416..443 in half 0, 444..447 in half 1) */
+            {
+                const uint8x16_t raw = vld1q_u8(nib + (416 >> 1));
+                const uint8x16x2_t z = vzipq_u8(vandq_u8(raw, m0f), vshrq_n_u8(raw, 4));
+                vst1q_u8(fe->eq_qcode + B0 + 416, z.val[0]);
+                vst1q_u8(fe->eq_qcode + B0 + 432, z.val[1]);
+                const uint8x16_t d0 = vld1q_u8(g_lay.all_data + B0 + 416);
+                const uint8x16_t d1 = vld1q_u8(g_lay.all_data + B0 + 432);
+                const uint8x16_t r0 = vandq_u8(z.val[0], m0c), r1 = vandq_u8(z.val[1], m0c);
+                in_v = vaddq_u8(in_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m00)), vandq_u8(d1, vceqq_u8(r1, m00))));
+                ax_v = vaddq_u8(ax_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m04)), vandq_u8(d1, vceqq_u8(r1, m04))));
+                const uint8x16_t qd0 = vandq_u8(z.val[0], d0), qd1 = vandq_u8(z.val[1], d1);
+                const uint8x16_t x01 = veorq_u8(qd1, vld1q_u8(t0 + 432));
+                const uint8x16_t x11 = veorq_u8(qd1, vld1q_u8(t1 + 432));
+                const uint8x16_t mh0 = vld1q_u8(HALF0_MASK), mh1 = vld1q_u8(HALF1_MASK);
+                s0a = vaddq_u8(s0a, vaddq_u8(veorq_u8(qd0, vld1q_u8(t0 + 416)), vandq_u8(x01, mh0)));
+                s1a = vaddq_u8(s1a, vaddq_u8(veorq_u8(qd0, vld1q_u8(t1 + 416)), vandq_u8(x11, mh0)));
+                s0b = vandq_u8(x01, mh1);
+                s1b = vandq_u8(x11, mh1);
+                j = 448;
+            }
+            /* Half 1: j = 448..863 (13 x 32 = 416 carriers >= 444) */
+            for (; j + 32 <= OFDM_EQ_NB; j += 32) {
+                const uint8x16_t raw = vld1q_u8(nib + (j >> 1));
+                const uint8x16x2_t z = vzipq_u8(vandq_u8(raw, m0f), vshrq_n_u8(raw, 4));
+                vst1q_u8(fe->eq_qcode + B0 + j, z.val[0]);
+                vst1q_u8(fe->eq_qcode + B0 + j + 16, z.val[1]);
+                const uint8x16_t d0 = vld1q_u8(g_lay.all_data + B0 + j);
+                const uint8x16_t d1 = vld1q_u8(g_lay.all_data + B0 + j + 16);
+                const uint8x16_t r0 = vandq_u8(z.val[0], m0c), r1 = vandq_u8(z.val[1], m0c);
+                in_v = vaddq_u8(in_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m00)), vandq_u8(d1, vceqq_u8(r1, m00))));
+                ax_v = vaddq_u8(ax_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m04)), vandq_u8(d1, vceqq_u8(r1, m04))));
+                const uint8x16_t qd0 = vandq_u8(z.val[0], d0), qd1 = vandq_u8(z.val[1], d1);
+                s0b = vaddq_u8(s0b, vaddq_u8(veorq_u8(qd0, vld1q_u8(t0 + j)), veorq_u8(qd1, vld1q_u8(t0 + j + 16))));
+                s1b = vaddq_u8(s1b, vaddq_u8(veorq_u8(qd0, vld1q_u8(t1 + j)), veorq_u8(qd1, vld1q_u8(t1 + j + 16))));
+            }
+            in_cnt = vaddlvq_u8(in_v);
+            ax_cnt = vaddlvq_u8(ax_v);
+            int a0 = (int)vaddlvq_u8(s0a), a1 = (int)vaddlvq_u8(s1a);
+            int b0 = (int)vaddlvq_u8(s0b), b1 = (int)vaddlvq_u8(s1b);
+            for (; j < OFDM_EQ_NB; j++) {
+                const uint8_t b = (j & 1) ? (uint8_t)(nib[j >> 1] >> 4) : (uint8_t)(nib[j >> 1] & 0x0fu);
+                const int idx = B0 + j;
+                const uint8_t d = g_lay.all_data[idx];
+                fe->eq_qcode[idx] = b;
+                if (d && (b & 0x0cu) == 0u) in_cnt++;
+                ax_cnt += d & ((b & 0x0cu) == 4u);
+                const uint8_t qd = b & d;
+                b0 += qd ^ t0[j];
+                b1 += qd ^ t1[j];
+            }
+            seq_q[0] = (float)(abs(2 * a0 - g_seq_n[0]) + abs(2 * b0 - g_seq_n[1])) / (float)g_lay.n_all_data;
+            seq_q[1] = (float)(abs(2 * a1 - g_seq_n[0]) + abs(2 * b1 - g_seq_n[1])) / (float)g_lay.n_all_data;
+            seq_fused = 1;
+        } else {
+            for (; j + 32 <= OFDM_EQ_NB; j += 32) {
+                const uint8x16_t raw = vld1q_u8(nib + (j >> 1));
+                const uint8x16x2_t z = vzipq_u8(vandq_u8(raw, m0f), vshrq_n_u8(raw, 4));
+                vst1q_u8(fe->eq_qcode + B0 + j, z.val[0]);
+                vst1q_u8(fe->eq_qcode + B0 + j + 16, z.val[1]);
+                const uint8x16_t d0 = vld1q_u8(g_lay.all_data + B0 + j);
+                const uint8x16_t d1 = vld1q_u8(g_lay.all_data + B0 + j + 16);
+                const uint8x16_t r0 = vandq_u8(z.val[0], m0c), r1 = vandq_u8(z.val[1], m0c);
+                in_v = vaddq_u8(in_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m00)), vandq_u8(d1, vceqq_u8(r1, m00))));
+                ax_v = vaddq_u8(ax_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m04)), vandq_u8(d1, vceqq_u8(r1, m04))));
+            }
+            in_cnt = vaddlvq_u8(in_v);
+            ax_cnt = vaddlvq_u8(ax_v);
+        }
+    }
+#elif defined(__ARM_NEON)
     {
         const uint8x16_t m0f = vdupq_n_u8(0x0fu), m0c = vdupq_n_u8(0x0cu);
         const uint8x16_t m00 = vdupq_n_u8(0x00u), m04 = vdupq_n_u8(0x04u);
@@ -1031,14 +1143,9 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
             in_v = vaddq_u8(in_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m00)), vandq_u8(d1, vceqq_u8(r1, m00))));
             ax_v = vaddq_u8(ax_v, vaddq_u8(vandq_u8(d0, vceqq_u8(r0, m04)), vandq_u8(d1, vceqq_u8(r1, m04))));
         }
-#if defined(__aarch64__)
-        in_cnt = vaddlvq_u8(in_v);
-        ax_cnt = vaddlvq_u8(ax_v);
-#else
         uint8_t ib[16], ab[16];
         vst1q_u8(ib, in_v); vst1q_u8(ab, ax_v);
         for (int k = 0; k < 16; k++) { in_cnt += ib[k]; ax_cnt += ab[k]; }
-#endif
     }
 #endif
     for (; j < OFDM_EQ_NB; j++) {
@@ -1069,10 +1176,9 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
     int picture = sk_picture(&fe->kinds, s, sh), fill = 0, sync = 0;
     const float axes = (float)ax_cnt / (float)g_lay.n_all_data;
     if (fe->seq_on) {
-        float q[2];
-        fe_seq(fe->eq_qcode, q);
-        fill = q[SEQ_FILL] > SEQ_MATCH;
-        sync = q[SEQ_SYNC] > SEQ_MATCH;
+        if (!seq_fused) fe_seq(fe->eq_qcode, seq_q);
+        fill = seq_q[SEQ_FILL] > SEQ_MATCH;
+        sync = seq_q[SEQ_SYNC] > SEQ_MATCH;
         fe->seq_run = fill ? fe->seq_run + 1 : 0;
         if (sync) fe->sync_at = s + 1u;
         if (fe->seq_run == 12 && fe->sync_at == s - 11u) fe->seq_left = fe->snow_mode ? SEQ_KEEP_SNOW : SEQ_KEEP_BASE;

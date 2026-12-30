@@ -6,8 +6,8 @@
 #define S2_BUILD_REPO   "OpenOFDM/openofdm"
 #define S2_BUILD_VER    "0.2.4"
 #define S2_BUILD_BRANCH "genlock-14"
-#define S2_BUILD_GIT    "59fcc8c"
-#define S2_BUILD_SRC    "8cae0863"
+#define S2_BUILD_GIT    "3529774"
+#define S2_BUILD_SRC    "94d3cc41"
 #define S2_BUILD_ID     S2_BUILD_REPO "@" S2_BUILD_GIT " src=" S2_BUILD_SRC " (" S2_BUILD_BRANCH " v" S2_BUILD_VER ")"
 
 #endif /* S2_BUILD_INFO_H */

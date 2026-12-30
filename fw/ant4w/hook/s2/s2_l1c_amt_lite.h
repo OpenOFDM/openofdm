@@ -28,6 +28,7 @@ enum s2_amt_lite_command {
     /* 20..22 are the N3's (ant4u/) */
     S2_AMT_LITE_LNA = 23,            /* args: 0=on (+bypass trims in a1), 1=off/bypassed, 3=query -> lna_state */
     S2_AMT_LITE_ANT_SIDES = 24,      /* ours. args: S2_ANT_SIDES_*, 0, 0. Kept until the image is loaded anew */
+    S2_AMT_LITE_PROBE_SIDES = 25,    /* #qqn: VBI 6-ant SPDT probe (a0=0 query, 1=Normal, 2=Racing), 0, 0 */
 };
 
 /* The Goggles 3 have six antennas for four receivers: ANT2 (left) and ANT3 (right) each have a switch between a fold-out
@@ -118,6 +119,11 @@ struct s2_amt_lite_mailbox {
     uint32_t door2_ring_words;   /* +0xd8: 32-bit complex samples per antenna ring (0x10000 = 65,536) */
     uint32_t door2_wr0;          /* +0xdc: initial 0x521100e4 counter latched at Door 2 arm */
     uint32_t lna_state;          /* +0xe0: S2_AMT_LITE_LNA state (bits 0..3 byp, bit 4 on, bits 8..31 moves) */
+    /* #qqn VBI 6-antenna probe telemetry (append-only after +0xe4) */
+    uint32_t probe_stats;        /* +0xe4: (switches << 16) | (probes & 0xffff) */
+    uint32_t probe_sides;        /* +0xe8: active S2_ANT_SIDES_* mask (0..3) + (vbi_ticks << 8) */
+    uint32_t probe_last_cur[2];  /* +0xec: last baseline power [ANT2, ANT3] */
+    uint32_t probe_last_alt[2];  /* +0xf4: last alternate power [ANT2, ANT3] */
 };
 
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, req_seq) == 0x10u, "AMT Lite request layout");
@@ -127,7 +133,8 @@ _Static_assert(offsetof(struct s2_amt_lite_mailbox, rc_code_port) == 0xa0u, "AMT
 #if !defined(S2_BOARD_N3)
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, door2_en) == 0xccu, "AMT Lite Door 2 layout");
 _Static_assert(offsetof(struct s2_amt_lite_mailbox, lna_state) == 0xe0u, "AMT Lite LNA state layout");
-_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xe4u, "AMT Lite mailbox size");
+_Static_assert(offsetof(struct s2_amt_lite_mailbox, probe_stats) == 0xe4u, "AMT Lite probe layout");
+_Static_assert(sizeof(struct s2_amt_lite_mailbox) == 0xfcu, "AMT Lite mailbox size");
 #endif
 
 /* CONFIGURE's second argument: the Band 4 RX mask in bits 0..15, the LO's offset from the channel in signed kHz in bits

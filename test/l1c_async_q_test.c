@@ -141,13 +141,18 @@ int main(void) {
     for (int t = 0; t < 5; t++) s2_l1c_async_tick(&g_s2_l1c_q);
     CHECK(g_s2_l1c_q.vbi_gate_en == 0u);
 
-    /* 4. ANT_SIDES_LIVE + VBI pulse priority over gain */
+    /* 4. ANT_SIDES_LIVE + VBI probe priority over gain */
     s2_l1c_async_enqueue_gain(&g_s2_l1c_q, 0x03u, 28, 28, 1); /* occupies L1C */
     s2_l1c_async_enqueue_gain(&g_s2_l1c_q, 0x0cu, 14, 14, 1);
+    s2_l1c_async_enqueue_probe(&g_s2_l1c_q, 1u);
+    s2_l1c_async_enqueue_probe(&g_s2_l1c_q, 2u); /* coalesces to mode 2 */
     s2_l1c_async_enqueue_sides(&g_s2_l1c_q, 2u);
     CHECK(l1c_step() == 1);
     CHECK(s2_l1c_async_poll(&g_s2_l1c_q) == 1);
     CHECK(mock_mb.req_op == S2_AMT_LITE_ANT_SIDES && mock_mb.req_args[0] == 2u);
+    CHECK(l1c_step() == 1);
+    CHECK(s2_l1c_async_poll(&g_s2_l1c_q) == 1);
+    CHECK(mock_mb.req_op == S2_AMT_LITE_PROBE_SIDES && mock_mb.req_args[0] == 2u);
     CHECK(l1c_step() == 1);
     CHECK(s2_l1c_async_poll(&g_s2_l1c_q) == 1);
     CHECK(mock_mb.req_op == S2_AMT_LITE_SET_GAIN && mock_mb.req_args[0] == 0x0cu);

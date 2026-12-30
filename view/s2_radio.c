@@ -996,7 +996,9 @@ static void s2_cmd_worker_stop(void) {
 }
 
 int s2_radio_ant_sides_vbi(int sides) {
-    if (g_s2.fd < 0 || !g_s2.streaming || sides < 0 || sides > 4) return -1;
+    if (g_s2.fd < 0 || !g_s2.streaming) return -1;
+    const int valid = (sides >= 0 && sides <= 4) || sides == 0x81 || sides == 0x82 || sides == 0xff;
+    if (!valid) return -1;
     pthread_mutex_lock(&g_s2.cmd_mu);
     g_s2.cmd_sides_val = sides;
     g_s2.cmd_sides_pending = 1;
@@ -1308,6 +1310,21 @@ int s2_radio_csi_snap(struct s2_csi_snap *out) {
     return -1;
 }
 
+static void s2_vbi_probe_log(void) {
+    struct s2_usb_rsp r;
+    if (s2_rpc(g_s2.fd, S2_USB_OP_AMT_LITE, 25u /* S2_AMT_LITE_PROBE_SIDES */, 0u, 0u, 0u, &r, NULL, 0u) != 0 ||
+        r.status != 0u) return;
+    const uint32_t probes   = r.v0 & 0xffffu;
+    const uint32_t switches = r.v0 >> 16;
+    const uint32_t sides    = r.v1 & 3u;
+    const uint32_t ticks    = r.v1 >> 8;
+    if (probes == 0u && ticks == 0u) return;
+    fprintf(stderr, "s2_radio: vbi_probe ticks=%u probes=%u switches=%u sides=left:%s,right:%s cur=%u/%u alt=%u/%u\n",
+            ticks, probes, switches,
+            (sides & 1u) ? "forehead" : "fold-out", (sides & 2u) ? "forehead" : "fold-out",
+            r.v2 >> 16, r.v2 & 0xffffu, r.v3 >> 16, r.v3 & 0xffffu);
+}
+
 void s2_radio_stop(void) {
     if (!g_s2.streaming) return;
     g_s2.stop_req = 1;
@@ -1338,7 +1355,10 @@ void s2_radio_stop(void) {
 #if TG_TUNE_LAYOUT == 2
         if (g_s2.amt_lite) s2_n3_lna_log("at the end");
 #else
-        if (g_s2.amt_lite) s2_lna_log("at the end");
+        if (g_s2.amt_lite) {
+            s2_lna_log("at the end");
+            s2_vbi_probe_log();
+        }
 #endif
     }
 }
