@@ -1159,9 +1159,11 @@ int s2_radio_start(int two_ant, int auto_fe) {
 #else
     } else {
         int top = g_s2_opts.agc_max_db > 0 && g_s2_opts.agc_max_db < 45 ? g_s2_opts.agc_max_db : 0;
-        /* lna = 1, as the N3's: with the amplifiers on, the noise alone is taken for an overload from 40 dB up */
-        if (g_s2_lna == 1 && (top == 0 || top > 39)) top = 39;
-        /* the same bits without S2_DEMOD_GAIN_HOLD: the AGC's top (fw/ant4/ images; the others never read them then) */
+        /* lna = 1 (explicit on 8-bit, or default on 16-bit unless lna=0): with external FEM LNAs on,
+         * cap AGC top at <= 39 dB (user dev.conf agc_max=10..39 can lower it further for compression A/B) */
+        const int eff_lna = (g_s2_lna < 0 && g_s2_bits16) ? 1 : g_s2_lna;
+        if (eff_lna == 1 && (top == 0 || top > 39)) top = 39;
+        /* the same bits without S2_DEMOD_GAIN_HOLD: the AGC's top (fw/ant4/ & fw/ant4w/ images) */
         if (top) a3 |= ((uint32_t)(uint8_t)(int8_t)top) << S2_DEMOD_HOLD_SHIFT;
     }
 #endif

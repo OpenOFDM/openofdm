@@ -1129,7 +1129,7 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
                            DEM_DMEM_BATCH_ROT + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
             dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
                            DEM_BANK_NIB(b) + f * DEM_NIB_SYM_STRIDE,
-                           bm->pkt_axi[f] + 32u, 448u, 0u);
+                           bm->pkt_axi[f] + 32u, 448u, (f + 1u < bm->n_syms) ? 1u : 0u);
         }
 #endif
         bm->need_rot_slice = 0u;
@@ -1199,6 +1199,8 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
         g_dsp_nco_vbase_step = g_dsp_nco_step;
     }
 
+    const int do_mrc_now = (!DEM_DELAYED && run_mrc && g_dem_gtbls_uploaded && g_ofdm_dem.weights_valid) ? 1 : 0;
+    const uint32_t gpre_dst = DEM_SRAM_GPRE(gs) + (bm->gpre_sub ? (2u * gpre_stride) : 0u);
     if (ants == 4u) {
         const uint32_t unpack_sh = do_shl3 ? 4u : 3u;
         const uint32_t unpack_a3 = g_dem_dc_on ? (DEM_DMEM_BATCH_DC | unpack_sh) : unpack_sh;
@@ -1248,9 +1250,10 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
             }
         }
         if (g_dem_gtbls_uploaded) {
-            const uint32_t gpre_dst = DEM_SRAM_GPRE(gs) + (bm->gpre_sub ? (2u * gpre_stride) : 0u);
-            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
-                           DEM_BANK_GPRE(b), gpre_dst, n_syms * gpre_stride, 0u);
+            if (!do_mrc_now) {
+                dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
+                               DEM_BANK_GPRE(b), gpre_dst, n_syms * gpre_stride, 0u);
+            }
         } else {
             /* Dump 8 FFTs (32 KiB in WBUF[0..1]) across ALL 4 antennas (2 syms x 4 ants) for notch-proof detect_shift */
             const uint32_t lock_syms = (n_syms >= 2u) ? 2u : n_syms;
@@ -1318,8 +1321,10 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
                                    DEM_DMEM_Y(f, 1u), gdst + DEM_GPRE_ANT_OFF, gcnt, gtbl);
                 }
             }
-            dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
-                           DEM_BANK_GPRE(b), DEM_SRAM_GPRE(gs), n_syms * gpre_stride, 0u);
+            if (!do_mrc_now) {
+                dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
+                               DEM_BANK_GPRE(b), DEM_SRAM_GPRE(gs), n_syms * gpre_stride, 0u);
+            }
         } else {
             const uint32_t lock_ants = (ants >= 2u && n_syms <= 4u) ? 2u : 1u;
             for (uint32_t f = 0u; f < n_syms; f++) {
@@ -1334,7 +1339,7 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
     }
 
     /* (c) Speculative MRC_COMBINE + GATHER_POST(68) in the SAME batch when weights are already valid! */
-    if (!DEM_DELAYED && run_mrc && g_dem_gtbls_uploaded && g_ofdm_dem.weights_valid) {
+    if (do_mrc_now) {
         if (g_dem_w_dirty) {
             uint32_t w_bytes = (ants == 4u) ? 16384u : 8192u; /* 1-ant also loads zeroed W1 for MRC_COMBINE */
             dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_IN, DEM_SRAM_W(g_dem_w_slot), DEM_DMEM_W0, w_bytes, 0u);
@@ -1343,6 +1348,10 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
             g_dem_w_sc_ratio = 1.0f;
             s2_dem_weights_loaded();
         }
+        /* #67h: kick 9,728 B GPRE DDMA_OUT asynchronously so it overlaps completely with MRC4 + GATHER_POST!
+         * Final sync DDMA_OUT(GPST, a3=0) waits for DDMA idle before EXEC_BATCH returns (zero hazard). */
+        dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
+                       DEM_BANK_GPRE(b), (ants == 4u) ? gpre_dst : DEM_SRAM_GPRE(gs), n_syms * gpre_stride, 1u);
         const int32_t behind = g_dem_acc - g_dem_wd_acc;
         if (g_ofdm_dem.slip && (behind >= 2 || behind <= -2)) {
             const int32_t s = (behind > 0) ? 2 : -2;
@@ -1393,14 +1402,17 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
 }
 
 #ifdef S2_ULTRA_EARLY
-/* Ultra, sent a bank earlier: kick pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting. */
+/* Ultra, sent a bank earlier: kick pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting.
+ * #67h: overlaps per-symbol DDMA_OUT(448 B, a3=1) with the next symbol's ROT_SLICE and compacts Batch 2 to 384 B! */
 static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
 {
     struct s2_dem_bank_meta *bm = &g_dem_bank[b];
     if (!bm->need_rot_slice) return 0;
     struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
-    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x580u);
     uint32_t nc = 0u;
+#if defined(S2_AP_REFINE) || defined(S2_AP_DOUBT)
+    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x580u);
+    uint32_t batch_sz = DEM_DMEM_BATCH_SZ;
 #ifdef S2_AP_REFINE
     dem_batch_push_fix(cmds, &nc, bm, b);
 #endif
@@ -1419,12 +1431,26 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
                        DEM_DMEM_BATCH_ROT + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
         dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
                        DEM_BANK_NIB(b) + f * DEM_NIB_SYM_STRIDE,
-                       bm->pkt_axi[f] + 32u, 448u, 0u);
+                       bm->pkt_axi[f] + 32u, 448u, (f + 1u < bm->n_syms) ? 1u : 0u);
+    }
+#endif
+#else
+    _Static_assert(8u * sizeof(struct s2_dsp_batch_cmd) <= 0x100u, "compact Batch 2 cmds fit in 256 B");
+    _Static_assert(4u * sizeof(struct s2_ofdm_rot_slice_params) <= 0x80u, "compact Batch 2 rot_p fits in 128 B");
+    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x100u);
+    uint32_t batch_sz = 0x180u;
+    for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        rp[f] = bm->rot_p[f];
+        dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_ROT_SLICE,
+                       (DEM_DMEM_BATCH + 0x100u) + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
+        dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
+                       DEM_BANK_NIB(b) + f * DEM_NIB_SYM_STRIDE,
+                       bm->pkt_axi[f] + 32u, 448u, (f + 1u < bm->n_syms) ? 1u : 0u);
     }
 #endif
     bm->need_rot_slice = 0u;
     cm7_dsb();
-    dsp_kick_async4(mb, S2_DSP_OP_EXEC_BATCH, DEM_DMEM_BATCH, nc, DEM_SRAM_BATCH, DEM_DMEM_BATCH_SZ);
+    dsp_kick_async4(mb, S2_DSP_OP_EXEC_BATCH, DEM_DMEM_BATCH, nc, DEM_SRAM_BATCH, batch_sz);
     return 1;
 }
 #endif
@@ -3511,7 +3537,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         if (hold_db > S2_DEMOD_HOLD_MAX) hold_db = S2_DEMOD_HOLD_MAX;
         {
             const int32_t top = (int32_t)(int8_t)((c->a3 >> S2_DEMOD_HOLD_SHIFT) & 0xffu);
-            g_s2_agc_cut_db = (!hold && top >= 20 && top < S2_AGC_MAX_DB) ? S2_AGC_MAX_DB - top : 0;
+            g_s2_agc_cut_db = (!hold && top >= 10 && top < S2_AGC_MAX_DB) ? S2_AGC_MAX_DB - top : 0;
         }
         if (num_chunks > 0xfffffffeu) num_chunks = 0xfffffffeu;
         if (stride < 1024u || stride > 1152u || (stride & 3u) != 0u || cp_skip + 1024u > stride) {

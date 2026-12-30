@@ -348,9 +348,19 @@ def build_dsp_rpc_container(
     asm.br("cmd_done")
     asm.nop(2)
 
-    # OP 14: Clean-room 128-bit HW DDMA OUT (a0=dmem, a1=ext_shareram, a2=nbytes)
+    # OP 14: Clean-room 128-bit HW DDMA OUT (a0=dmem, a1=ext_shareram, a2=nbytes, a3=0 sync / a3!=0 async start)
     asm.label("do_ddma_out")
     _emit_reload_a0_a3(asm)
+    asm.cmp_eq_zero(3, pr=0)
+    asm.nop(2)
+    asm.br("ddma_out_whole", cc="pr0")
+    asm.nop(2)
+    asm.call_label("sub_ddma_out_start")
+    asm.nop(2)
+    asm.mov32_d(0, 0)
+    asm.br("cmd_done")
+    asm.nop(2)
+    asm.label("ddma_out_whole")
     asm.call_label("sub_ddma_out")
     asm.nop(2)
     asm.mov32_d(0, 0)
@@ -771,6 +781,7 @@ def build_dsp_rpc_container(
     kern.emit_sub_ddma(asm, is_out=False, label="sub_ddma_in")
     kern.emit_sub_ddma(asm, is_out=True,  label="sub_ddma_out")
     kern.emit_sub_ddma(asm, is_out=False, label="sub_ddma_in_start", wait=False)
+    kern.emit_sub_ddma(asm, is_out=True,  label="sub_ddma_out_start", wait=False)
     kern.emit_sub_ddma_wait(asm, label="sub_ddma_wait")
     kern.emit_sub_conj(asm, label="sub_conj")
     kern.emit_sub_cmul_conj_3(asm, label="sub_cmul_conj_3")
@@ -1550,6 +1561,34 @@ def verify_dsp_rpc(
         assert neg_bad > 0, "K2 negative test FAILED: removing UNPACK wait should have read stale poison!"
         print(f"[PASS] K2 Async DDMA busy model (600 pkts): async start returned in {pk_ov} pkts (busy=1), "
               f"UNPACK waited ({pk_ok} pkts) & matched 0/4096 errors; negative no-wait test caught {neg_bad}/16 poison errors!")
+
+    # 15. Ticket #67h: Async OP_DDMA_OUT(a3=1) busy model (returns immediately with busy=1, chained sync waits & commits!)
+    dm_out: dict[int, int] = {}
+    for w_i in range(112):  # 448 B slot 0 + 448 B slot 1
+        dm_out[0x22000 + w_i * 4] = (0xA5000000 + w_i) & 0xFFFFFFFF
+        dm_out[0x22200 + w_i * 4] = (0x5A000000 + w_i) & 0xFFFFFFFF
+    sim_oa, pk_oa = _run_k2_sim(words, OP_DDMA_OUT, 0x22000, 0x73300020, 448, 1, dm_out, {}, 600)
+    assert pk_oa < 200 and sim_oa._ddma_pending is not None and (sim_oa.cpm[0x24] & (1 << 29)), (
+        f"Async OP_DDMA_OUT(a3=1) blocked instead of returning async! pk={pk_oa}"
+    )
+    cmds_out = [
+        (OP_DDMA_OUT, 0x22000, 0x73300020, 448, 1),
+        (OP_DDMA_OUT, 0x22200, 0x73300200, 448, 0),
+    ]
+    dm_ob = dict(dm_out)
+    for ci, (op, a0, a1, a2, a3) in enumerate(cmds_out):
+        base = 0x2A800 + ci * 20
+        for wi, val in enumerate((op, a0, a1, a2, a3)):
+            dm_ob[base + wi * 4] = val & 0xFFFFFFFF
+    sim_ob, pk_ob = _run_k2_sim(words, OP_EXEC_BATCH, 0x2A800, len(cmds_out), 0, 0, dm_ob, {}, 600)
+    assert pk_ob >= 1200 and sim_ob._ddma_pending is None, f"Chained async->sync DDMA_OUT failed: pk={pk_ob}"
+    for w_i in range(112):
+        b0 = bytes(sim_ob.ddma_ext_mem.get(0x73300020 + w_i * 4 + k, 0) for k in range(4))
+        b1 = bytes(sim_ob.ddma_ext_mem.get(0x73300200 + w_i * 4 + k, 0) for k in range(4))
+        assert struct.unpack("<I", b0)[0] == ((0xA5000000 + w_i) & 0xFFFFFFFF)
+        assert struct.unpack("<I", b1)[0] == ((0x5A000000 + w_i) & 0xFFFFFFFF)
+    print(f"[PASS] #67h Async DDMA_OUT busy model (600 pkts): async start returned in {pk_oa} pkts (busy=1), "
+          f"chained async->sync batch committed 896/896 B cleanly in {pk_ob} pkts!")
 
 
 def main() -> int:
