@@ -18,6 +18,7 @@ typedef struct {
     const char *analog_dir;             /* NULL: not looked at */
     const char *battery_log;            /* TG_PATH_BLACKBOX_LOG */
     const char *thermal;                /* /sys/class/thermal */
+    const char *sensors;                /* a folder with temp0, temp1, ... where thermal has none (Goggles 3), or NULL */
     const char *dcim;                   /* DJI's recordings */
     const char *out;                    /* the folder the video goes to */
     int         settle_ms;              /* between two looks at DJI's newest file at the beginning */

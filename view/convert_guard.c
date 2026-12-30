@@ -27,23 +27,31 @@ static void battery(guard_t *g) {
     if (g->battery_log && !hud_battery_read(g->battery_log, &g->battery, &g->charging, &at)) g->battery = -1;
 }
 
+static void sensor(guard_t *g, const char *path) {
+    int t = 0;
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    if (fscanf(f, "%d", &t) == 1) {
+        if (t >= 1000 || t <= -1000) t /= 1000;                /* thousandths on most sensors */
+        if (t > 0 && t < 150 && t > g->degrees) g->degrees = t;
+    }
+    fclose(f);
+}
 static void degrees(guard_t *g) {
     g->degrees = -1;
     DIR *d = g->thermal ? opendir(g->thermal) : NULL;
     for (struct dirent *e; d && (e = readdir(d));) {
         char p[300];
-        int t = 0;
         if (strncmp(e->d_name, "thermal_zone", 12)) continue;
         snprintf(p, sizeof p, "%s/%s/temp", g->thermal, e->d_name);
-        FILE *f = fopen(p, "re");
-        if (!f) continue;
-        if (fscanf(f, "%d", &t) == 1) {
-            if (t >= 1000 || t <= -1000) t /= 1000;            /* thousandths on most sensors */
-            if (t > 0 && t < 150 && t > g->degrees) g->degrees = t;
-        }
-        fclose(f);
+        sensor(g, p);
     }
     if (d) closedir(d);
+    if (g->sensors && g->degrees < 0) for (int k = 0; k < 8; k++) {
+        char p[300];
+        snprintf(p, sizeof p, "%s/temp%d", g->sensors, k);
+        sensor(g, p);
+    }
     if (g->degrees >= GUARD_HOT) g->hot = 1;
     else if (g->degrees < GUARD_COOL) g->hot = 0;
 }

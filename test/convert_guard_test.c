@@ -51,6 +51,16 @@ static void guards(void) {
     text("thermal/thermal_zone0/temp", "81000\n"); CHECK(says(guard_still(&g, &wait), NULL) && wait && g.degrees == 81);
     text("thermal/thermal_zone0/temp", "75000\n"); CHECK(says(guard_still(&g, &wait), NULL) && wait);
     text("thermal/thermal_zone0/temp", "71000\n"); CHECK(says(guard_still(&g, &wait), NULL) && !wait);
+    /* no thermal zones (Goggles 3): the other sensors; with zones they are not asked */
+    text("DCIM/temp0", "50000\n"); text("DCIM/temp4", "82000\n");
+    g.sensors = g.dcim;
+    CHECK(says(guard_still(&g, &wait), NULL) && !wait && g.degrees == 71);
+    const char *const zones = g.thermal;
+    g.thermal = D;
+    CHECK(says(guard_still(&g, &wait), NULL) && wait && g.degrees == 82);
+    text("DCIM/temp4", "60000\n"); CHECK(says(guard_still(&g, &wait), NULL) && !wait && g.degrees == 60);
+    g.thermal = zones; g.sensors = NULL;
+    unlink(at("DCIM/temp0")); unlink(at("DCIM/temp4"));
     /* the viewer's lock */
     text("view.lock", "");
     CHECK(says(guard_begin(&g, 1000), NULL));

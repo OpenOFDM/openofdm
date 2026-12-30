@@ -351,6 +351,42 @@ static void colours(void) {
     if (e > 3) { printf("FAIL scaling: off by %.1f\n", e); fails++; }
 }
 
+/* The fast lines give what the plain ones give, at every width there is and at odd ends, and touch nothing behind */
+static void fast_lines(void) {
+    static uint8_t in[1440 + 16], a[1920 + 16], b[1920 + 16], u[1920 + 16];
+    static const int WS[] = { 720, 960, 1440, 6, 48, 54, 102 };
+    for (int k = 0; k < 2100; k++) {
+        const int w = WS[k % 7], dw = cells_scale_w(w);
+        for (size_t i = 0; i < sizeof in; i++) in[i] = k % 3 ? (uint8_t)rand() : (uint8_t)(rand() & 1 ? 255 : 0);
+        for (size_t i = 0; i < sizeof u; i++) u[i] = k % 5 ? (uint8_t)rand() : (uint8_t)(rand() & 1 ? 255 : 0);
+        memset(a, 77, sizeof a); memset(b, 77, sizeof b);
+        cells_scale_y_c(in + 4, w, a); cells_scale_y(in + 4, w, b);
+        CHECK(!memcmp(a, b, sizeof a));
+        cells_709_y_c(a, u, dw); cells_709_y(b, u, dw);
+        CHECK(!memcmp(a, b, sizeof a));
+        cells_scale_uv_c(in + 4, w, a); cells_scale_uv(in + 4, w, b);
+        CHECK(!memcmp(a, b, sizeof a));
+    }
+}
+/* mov_avc_key against the plain reading of the standard, on short strings full of start codes */
+static int key_plain(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i + 3 < n; i++) if (!p[i] && !p[i + 1] && p[i + 2] == 1) {
+        const int type = p[i + 3] & 31;
+        if (type == 5 || type == 1) return type == 5;
+    }
+    return -1;
+}
+static void keys(void) {
+    static const uint8_t V[] = { 0, 0, 0, 1, 1, 0x65, 0x41, 0x67, 0x68, 9 };
+    for (int k = 0; k < 200000; k++) {
+        const size_t n = (size_t)(rand() % 24);
+        uint8_t *p = malloc(n ? n : 1);                        /* (its own size: the sanitizer sees a byte too far) */
+        for (size_t i = 0; i < n; i++) p[i] = V[(unsigned)rand() % sizeof V];
+        CHECK(mov_avc_key(p, n) == key_plain(p, n));
+        free(p);
+    }
+}
+
 int main(void) {
     const char *t = getenv("TMPDIR");
     snprintf(g_dir, sizeof g_dir, "%s/convert_test_XXXXXX", t && *t ? t : "/tmp");
@@ -359,7 +395,7 @@ int main(void) {
     g_mpeg = tool("FFMPEG", "ffmpeg"); g_probe = tool("FFPROBE", "ffprobe");
     ofdm_blocks_init();
     if (!freopen("/dev/null", "w", stderr)) return 2;
-    colours(); rates(); picture_things(); parts(); ends(); jpeg();
+    colours(); fast_lines(); keys(); rates(); picture_things(); parts(); ends(); jpeg();
     clear(); rmdir(g_dir);
     printf("%s%s\n", fails ? "FAILED" : "ok", g_mpeg && g_probe ? "" : " (no ffmpeg here: the files were not read back)");
     return fails != 0;

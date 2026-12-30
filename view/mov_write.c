@@ -73,12 +73,13 @@ static int nal(const uint8_t *p, size_t n, size_t *at, const uint8_t **u, size_t
     *u = p + from; *len = to - from;
     return 1;
 }
-int mov_avc_key(const uint8_t *p, size_t n) {
-    const uint8_t *u;
-    size_t at = 0, len;
-    while (nal(p, n, &at, &u, &len)) {
-        if (len && (u[0] & 31) == 5) return 1;
-        if (len && (u[0] & 31) == 1) return 0;
+int mov_avc_key(const uint8_t *p, size_t n) {                  /* reads no further than the first slice's first byte */
+    for (size_t i = 0; i + 3 < n; i++) {
+        if (p[i] || p[i + 1] || p[i + 2] != 1) continue;
+        i += 3;
+        if ((p[i] & 31) == 5) return 1;
+        if ((p[i] & 31) == 1) return 0;
+        i--;                                                   /* (this byte may begin the next start code) */
     }
     return -1;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* A lossless recording (.cells) to a video that plays, on the goggles: read, decoded, broken blocks hidden, OSD drawn in,
- * square pixels, encoded, written. The recording is only read. One picture after another, each shared by a few threads.
+ * square pixels, encoded, written. The recording is only read. Reading, drawing and encoding go on at once, on neighbouring pictures;
+ * the drawing is shared by a few threads.
  *
  * Every picture gets the place its time asks for at the camera's rate (cells_place(), as tools/cells.c); where one is
  * missing the last one stands. The video is made as NAME.part and gets its name when it is whole: a stop, an error or a
@@ -16,7 +17,7 @@ typedef struct {
     uint32_t pictures, repeated;        /* read; put in again for missing ones */
     uint32_t rate_1000;
     double   seconds;                   /* since the start */
-    uint64_t us_decode, us_draw, us_encode;   /* spent on; encode with writing */
+    uint64_t us_decode, us_draw, us_encode;   /* spent on, at the same time; encode with writing */
 } conv_now_t;
 
 enum { CONV_GO, CONV_WAIT, CONV_STOP };

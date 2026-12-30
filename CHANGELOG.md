@@ -5,6 +5,14 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **Goggles 3: Export MP4 is about four times as fast** (tried on the goggles from the menu: 37 s of 720p60 in 26 s). The encoder's
+  output is copied once instead of being searched byte by byte in slow memory, the scaling uses NEON, reading, drawing and
+  encoding go on at once, and the encoder runs at a higher clock. The pictures given to it are the same as before; with
+  *Glitch cleanup* on, a few blocks may be hidden differently, as in the player.
+- **Goggles 3: the export waits when the goggles are hot.** It never did: these goggles have no thermal zones, so no temperature was
+  read. It now reads other sensors (80 °C until 72 °C, chosen, not measured; not yet seen to wait).
+- The export writes its pace, the temperature and the processor's load to the log every 10 seconds.
+
 - **Goggles N3, DSP: no more flat strip at the bottom right** (tried on the goggles: none in about 5800 pictures): some
   pictures began a few symbols early and ended short. The picture is waited for one symbol longer, and where a frame
   begins now follows three rules of [fpvDROID](https://github.com/Auburn/fpvDROID) by Auburn: a frame on schedule begins
