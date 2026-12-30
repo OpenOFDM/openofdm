@@ -1,6 +1,7 @@
 /* dsp_watch_test: the 4-antenna DSP watchdog on slice patterns taken from flight logs.
  * cc -std=gnu11 -Iview test/dsp_watch_test.c -o /tmp/dsp_watch_test && /tmp/dsp_watch_test */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsp_watch.h"
 
@@ -105,6 +106,44 @@ int main(void) {
         const int at = play(c[i].pat), ok = (at >= 0) == c[i].fire;
         printf("%-28s %s (fires at slice %d)\n", c[i].name, ok ? "ok" : "WRONG", at);
         bad += !ok;
+    }
+    /* Foreign transmitter back-off (foreign.c): 92% bad, err ~+1 dB, 60 s -> <= 5 restarts, first ~2.5 s; -3.5 dB -> 0 */
+    {
+        const double db[4] = { -3.5, -2.5, 0.0, 6.0 };
+        const double meas[3] = { 1.0, 0.3, 0.05 };
+        for (int d = 0; d < 4; d++) for (int m = 0; m < 3; m++) {
+            dsp_watch_t w = { 0 };
+            dw_start(&w, 0);
+            int n = 0;
+            double first = -1.0;
+            srand(1);
+            for (uint64_t us = 0; us < 60000000u; us += 38u) {
+                const double r1 = rand() / (RAND_MAX + 1.0), r2 = rand() / (RAND_MAX + 1.0), r3 = rand() / (RAND_MAX + 1.0);
+                dw_sym(&w, (float)__builtin_pow(10.0, 0.1 * db[d]), r1 > 0.92,
+                       r2 < meas[m] ? __builtin_pow(10.0, 0.1 * (1.0 + 2.0 * (r3 - 0.5))) : 0.0);
+                if (dw_tick(&w, us)) { n++; if (first < 0.0) first = us * 1e-6; }
+            }
+            const int ok = db[d] < -3.0 ? (n == 0) : (n >= 1 && n <= 5 && first >= 2.4 && first <= 3.0);
+            printf("foreign %+.1f dB %3.0f%% meas      %s (%d restarts/60s, first %.1fs)\n", db[d], 100.0 * meas[m], ok ? "ok" : "WRONG", n, first);
+            bad += !ok;
+        }
+        /* Recovery resets back-off from 20 s back to 2.5 s (healthy slice and shown picture) */
+        for (int mode = 0; mode < 2; mode++) {
+            dsp_watch_t w = { 0 };
+            uint64_t t = 0;
+            dw_start(&w, t);
+            int fires = 0;
+            while (fires < 4) { slice(&w, 'B'); t += DW_SLICE_US; if (dw_tick(&w, t)) fires++; }
+            const int capped = w.quiet_us == DW_QUIET_MAX_US;
+            if (mode == 0) { slice(&w, 'H'); }
+            else { w.shown = 1; slice(&w, 'B'); }
+            t += DW_SLICE_US;
+            (void)dw_tick(&w, t);
+            const int reset_ok = capped && w.quiet_us == DW_QUIET_US;
+            printf("backoff reset (%s)      %s (quiet_us=%llu)\n", mode == 0 ? "healthy" : "shown  ", reset_ok ? "ok" : "WRONG",
+                   (unsigned long long)w.quiet_us);
+            bad += !reset_ok;
+        }
     }
     printf("%s\n", bad ? "FAIL" : "all ok");
     return bad != 0;

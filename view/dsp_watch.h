@@ -24,7 +24,8 @@
 #define DW_SLICE_US 250000u
 #define DW_SLICES   5           /* of DW_OF, at least 1.25 s */
 #define DW_OF       7
-#define DW_QUIET_US 2500000u    /* after a start, also the first one */
+#define DW_QUIET_US     2500000u    /* after a start, also the first one */
+#define DW_QUIET_MAX_US 20000000u   /* back-off cap while nothing healthy comes between (5, 10, 20 s) */
 #define DW_PWR      0.5         /* -3 dB, the log's pwr */
 #define DW_ERR      0.2239      /* -6.5 dB: err is by power (rxlog.h rl_db), so this is not BAD_SYM's -13 dB */
 #define DW_MIN_ERR  50u
@@ -35,7 +36,7 @@
 #define DW_STORM_OF 6
 
 typedef struct {
-    uint64_t t0, quiet_until;
+    uint64_t t0, quiet_until, quiet_us;
     uint32_t n, ng, ne, nbad;
     double   pw, esum;
     int      run;             /* stuck slices among the last DW_OF that said something */
@@ -52,6 +53,7 @@ static inline void dw_start(dsp_watch_t *w, uint64_t now) {
     *w = (dsp_watch_t){ 0 };
     w->storm_on = storm_on;
     w->t0 = now;
+    w->quiet_us = DW_QUIET_US;
     w->quiet_until = now + DW_QUIET_US;
 }
 
@@ -72,6 +74,11 @@ static inline int dw_tick(dsp_watch_t *w, uint64_t now) {
     const int poor = w->shown == w->shown_t0 || (w->ne >= DW_STORM_MIN && w->esum > DW_STORM_ERR * w->ne);
     const int storm = w->storm_on && w->nreset > 0u && poor && w->n && w->pw > DW_STORM_PWR * w->n;
     w->shist = ((w->shist << 1) | (uint32_t)storm) & ((1u << DW_STORM_OF) - 1u);
+    const int healthy = (w->ne >= DW_MIN_ERR && 10u * w->nbad <= 9u * w->ne) || w->shown > w->shown_t0;
+    if (healthy) {
+        w->quiet_us = DW_QUIET_US;
+        if (w->quiet_until > now + DW_QUIET_US) w->quiet_until = now + DW_QUIET_US;
+    }
     w->shown_t0 = w->shown;
     w->nreset = 0u;
     const int strong = w->n && w->pw > DW_PWR * w->n;
@@ -91,7 +98,9 @@ static inline int dw_tick(dsp_watch_t *w, uint64_t now) {
     w->run = 0;
     w->hist = 0u;
     w->shist = 0u;
-    w->quiet_until = now + DW_QUIET_US;
+    const uint64_t next_q = (w->quiet_us ? w->quiet_us : DW_QUIET_US) * 2u;
+    w->quiet_us = next_q > DW_QUIET_MAX_US ? DW_QUIET_MAX_US : next_q;
+    w->quiet_until = now + w->quiet_us;
     return kind;
 }
 #endif
