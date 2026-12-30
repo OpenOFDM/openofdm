@@ -100,7 +100,9 @@ int main(void) {
     s = both("engine=DSP ultra 16\n", "dem_level=0\nlevel_fix1=1\nagc_freeze_lock=1\nagc_target_m4db=1\nvfp_snap=1\npll_pull_ppm=1500\n");
     CHECK(!s.dem_level && s.level_fix1 && s.agc_freeze_lock && s.agc_target_m4db && s.vfp_snap && s.pll_pull_ppm == 1500);
     s = both("engine=DSP ultra\n", "profile=racing\npll_pull_ppm=9999\n");
-    CHECK(s.pll_pull_ppm == 0);                         /* out-of-range (>1800) rejected, stays default 0 */
+    CHECK(s.pll_pull_ppm == 0 && !s.ultra2);            /* out-of-range (>1800) rejected, ultra2 defaults off */
+    s = both("engine=DSP ultra\n", "profile=racing\nultra2=1\n");
+    CHECK(s.ultra2 == 1 && s.race == 2);
 
     /* an unknown name: no profile */
     s = both("engine=DSP ultra\n", "profile=fast\n");

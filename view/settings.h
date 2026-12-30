@@ -50,6 +50,7 @@ typedef struct {
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
     int screen_noclean, dec_split, conceal_fast, fw_k2_early, bc_defer, fw_k2_relock, agc_over_v2, lr_snow, lr_grey_chroma; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */
+    int ultra2;       /* dev.conf ultra2=1 (Ticket #z0c / E10v2): 2-symbol (78.2 us, 960 B) micro-chunks on 8-bit K2+early Ultra, default 0 */
     int fw_16_ultra;  /* dev.conf fw_16_ultra=1|2 (or engine=DSP ultra 16 / profile=ultra_16): 16-bit Door 2 4/8-sym AP (1=early ap_ofdm4wu.bin, 2=overlapped ap_ofdm4w4.bin) */
     int genlock_fast; /* Genlock 1+4: 60Hz pre-lock at channel open + zero mid-video modesets + fast PLL pull-in (no DISARMED req) */
     int vfp_snap;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP shadow-register coarse phase snap with auto PLL fallback */

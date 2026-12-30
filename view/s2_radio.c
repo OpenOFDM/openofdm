@@ -473,8 +473,8 @@ void s2_radio_set_bits16(int on) { g_s2_bits16 = on ? 1 : 0; }
 #define S2_AMT_LITE_ANT_SIDES_OP 24u            /* as fw/ant4/hook/s2/s2_l1c_amt_lite.h S2_AMT_LITE_ANT_SIDES */
 static int g_s2_ant_sides = -1;
 void s2_radio_set_ant_sides(int sides) { g_s2_ant_sides = sides >= 0 && sides <= 4 ? sides : -1; }
-static int g_s2_chunk_mode;                     /* 0: 32-symbol chunks, 1: 8 (race), 2: 4 (race ultra) */
-void s2_radio_set_chunk(int mode) { g_s2_chunk_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
+static int g_s2_chunk_mode;                     /* 0: 32-symbol chunks, 1: 8 (race), 2: 4 (ultra), 3: 2 (ultra2 / E10) */
+void s2_radio_set_chunk(int mode) { g_s2_chunk_mode = mode < 0 ? 0 : mode > 3 ? 3 : mode; }
 
 /* Before START: the side receivers' antennas. A refusal costs only the choice, not the picture */
 static void s2_ant_sides_set(void) {
@@ -1124,10 +1124,12 @@ int s2_radio_start(int two_ant, int auto_fe) {
     const int do_hold = (g_s2_opts.gain_hold_db != S2_GAIN_HOLD_OFF) ? 1 : 0;
     const int fast_chunk   = g_s2_chunk_mode >= 1 && !env_off("OFDM_NO_FAST_CHUNK");
     const int ultra_chunk  = fast_chunk && g_s2_chunk_mode >= 2 && !env_off("OFDM_NO_ULTRA_CHUNK");
+    const int ultra2_chunk = ultra_chunk && (g_s2_chunk_mode >= 3 || (getenv("OFDM_ULTRA2_CHUNK") && atoi(getenv("OFDM_ULTRA2_CHUNK")) != 0));
     uint32_t a0 = ant_mask
                 | S2_FFT_FLAG_SHL3
                 | (auto_fe ? S2_FFT_FLAG_AUTO_FE : 0u)
                 | (track << S2_DEMOD_TRACK_SHIFT)
+                | (ultra2_chunk         ? S2_DEMOD_ULTRA2_CHUNK : 0u)
                 | (ultra_chunk          ? S2_DEMOD_ULTRA_CHUNK  : 0u)
                 | (fast_chunk           ? S2_DEMOD_FAST_CHUNK   : 0u)
                 | (g_s2_opts.slip       ? S2_DEMOD_SLIP       : 0u)
@@ -1170,7 +1172,9 @@ int s2_radio_start(int two_ant, int auto_fe) {
         return -1;
     }
     /* v1 = the AP's chunk: 2, 4, 8 or 32 x 480 B (or 480 + 112 B with doubt images); legacy APs ignore micro-chunk bits */
-    if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA_SZ) {
+    if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA2_SZ) {
+        g_s2.chunk_sz = (uint32_t)S2_DEMOD_ULTRA2_SZ; g_s2.chunk_syms = S2_DEMOD_ULTRA2_SYMS; g_s2.has_doubts = 0;
+    } else if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA_SZ) {
         g_s2.chunk_sz = (uint32_t)S2_DEMOD_ULTRA_SZ; g_s2.chunk_syms = S2_DEMOD_ULTRA_SYMS; g_s2.has_doubts = 0;
     } else if (rsp.v1 == (uint32_t)S2_DEMOD_ULTRA_DBT_SZ) {
         g_s2.chunk_sz = (uint32_t)S2_DEMOD_ULTRA_DBT_SZ; g_s2.chunk_syms = S2_DEMOD_ULTRA_SYMS; g_s2.has_doubts = 1;

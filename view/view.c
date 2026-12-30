@@ -6235,7 +6235,7 @@ static int viewer_main(int argc, char **argv) {
                     fol && set.rx_log ? wide ? ", no extra log with 16 bits" : ", extra log" : "", fol ? " (our firmware)" : "", files.ap, files.cp);
             files.l1c = l1c_path == l1c_std ? ASSET("l1c_ofdm4.bin") : l1c_path;
             if (rpc_path == rpc_std) files.rpc = fol && ofdm_dsp4_doubts(&set) ? ASSET("dsp_rpc4d.bin") : ASSET("dsp_rpc4.bin");
-            if (fol && !wide && set.fw_k2_early && !strcmp(ap_name, "ap_ofdm4f2.bin") && ap_path == ap_std && rpc_path == rpc_std) {
+            if (fol && !wide && (set.fw_k2_early || set.ultra2) && !strcmp(ap_name, "ap_ofdm4f2.bin") && ap_path == ap_std && rpc_path == rpc_std) {
                 files.ap = ASSET("ap_ofdm4f2_k2e.bin");
                 files.rpc = ASSET("dsp_rpc4_k2.bin");
                 fprintf(stderr, "open_ofdm (s2): K2 early radio images (%s, %s)\n", files.ap, files.rpc);
@@ -6252,7 +6252,8 @@ static int viewer_main(int argc, char **argv) {
                 fprintf(stderr, "open_ofdm (s2): 16-bit samples of all 4 antennas (ant4w/, test)\n");
             }
             s2_radio_set_bits16(wide);
-            s2_radio_set_chunk((wide && !wide_ultra) || TG_PANEL_FIXED ? 0 : set.race);
+            const int chunk_mode = (wide && !wide_ultra) || TG_PANEL_FIXED ? 0 : (set.race == 2 && !wide && set.ultra2 ? 3 : set.race);
+            s2_radio_set_chunk(chunk_mode);
             s2_radio_set_ant_sides(TG_PANEL_FIXED || l1c_path != l1c_std ? -1 : set.side_ant);    /* Goggles 3, our L1C */
 #if TG_TUNE_LAYOUT != 2
             /* dev.conf lna = 0|1: external FEM LNAs (8-bit L1C defaults off -> 0 when unset; 16-bit L1C defaults on -> -1 when unset, 0/1 when explicit) */
@@ -6261,7 +6262,9 @@ static int viewer_main(int argc, char **argv) {
             if (wide_ultra) fprintf(stderr, "open_ofdm (s2): 16-bit Door 2 %s (%d-symbol chunks, %s)\n",
                                     set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8,
                                     set.fw_16_ultra == 1 ? "early-send ap_ofdm4wu.bin" : "overlapped ap_ofdm4w4.bin");
-            else if (set.race && !wide) fprintf(stderr, "open_ofdm (s2): race mode: %s (%d-symbol chunks)\n", set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8);
+            else if (set.race && !wide) fprintf(stderr, "open_ofdm (s2): race mode: %s (%d-symbol chunks)\n",
+                                                chunk_mode == 3 ? "ultra2" : set.race == 2 ? "ultra" : "race",
+                                                chunk_mode == 3 ? 2 : set.race == 2 ? 4 : 8);
             if (fol && ofdm_dsp4_doubts(&set)) fprintf(stderr, "open_ofdm (s2): with the slicer's doubts (%s)\n", files.rpc);
             files.ants = 4;
             s2_radio_set_upstream_cal(1);   /* earlynerd RF frontend: dual-port live RC cal + factory Band 4 trims + analog DCOC */

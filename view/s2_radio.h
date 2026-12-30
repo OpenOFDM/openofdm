@@ -17,9 +17,11 @@
 #define S2_DEMOD_CHUNK_SYMS      32u
 #define S2_DEMOD_FAST_SYMS       8u
 #define S2_DEMOD_ULTRA_SYMS      4u
-#define S2_DEMOD_CHUNK_SZ        (S2_DEMOD_CHUNK_SYMS * sizeof(struct s2_ofdm_sym_pkt)) /* 15,360 B */
-#define S2_DEMOD_FAST_SZ         (S2_DEMOD_FAST_SYMS  * sizeof(struct s2_ofdm_sym_pkt)) /*  3,840 B */
-#define S2_DEMOD_ULTRA_SZ        (S2_DEMOD_ULTRA_SYMS * sizeof(struct s2_ofdm_sym_pkt)) /*  1,920 B */
+#define S2_DEMOD_ULTRA2_SYMS     2u
+#define S2_DEMOD_CHUNK_SZ        (S2_DEMOD_CHUNK_SYMS  * sizeof(struct s2_ofdm_sym_pkt)) /* 15,360 B */
+#define S2_DEMOD_FAST_SZ         (S2_DEMOD_FAST_SYMS   * sizeof(struct s2_ofdm_sym_pkt)) /*  3,840 B */
+#define S2_DEMOD_ULTRA_SZ        (S2_DEMOD_ULTRA_SYMS  * sizeof(struct s2_ofdm_sym_pkt)) /*  1,920 B */
+#define S2_DEMOD_ULTRA2_SZ       (S2_DEMOD_ULTRA2_SYMS * sizeof(struct s2_ofdm_sym_pkt)) /*    960 B */
 /* The doubt images (ap_ofdm4fd2/4sd2 + dsp_rpc4d): 4, 8 or 32 packets, then N x 112 B of the slicer's doubts */
 #define S2_DEMOD_CHUNK_DBT_SZ    (S2_DEMOD_CHUNK_SZ + S2_DEMOD_CHUNK_SYMS * S2_OFDM_DOUBT_BYTES) /* 18,944 B */
 #define S2_DEMOD_FAST_DBT_SZ     (S2_DEMOD_FAST_SZ  + S2_DEMOD_FAST_SYMS  * S2_OFDM_DOUBT_BYTES) /*  4,736 B */
@@ -84,7 +86,7 @@ void s2_radio_set_bits16(int on);
 /* Which antennas the left and the right receiver use, from the next tune on (S2_ANT_SIDES_* of fw/ant4/hook/s2/
  * s2_l1c_amt_lite.h: bit 0 left headband, bit 1 right headband, 4 as before); -1: not asked for, for images without it */
 void s2_radio_set_ant_sides(int sides);
-/* 0: 32-symbol radio chunks (as released), 1: 8 (DSP race), 2: 4 (DSP ultra). Images without them answer 32 */
+/* 0: 32-symbol radio chunks (as released), 1: 8 (DSP race), 2: 4 (DSP ultra), 3: 2 (DSP ultra2 / E10). Images without them answer 32 */
 void s2_radio_set_chunk(int mode);
 
 /* Non-blocking mid-stream gain latch (when auto_fe == 0 or manual override). */
