@@ -402,6 +402,337 @@ static unsigned hide_luma(row_t *w, uint8_t *y) {
     return hidden;
 }
 
+/* ---- #q77: causal directional BMA + soft-decision PHY-doubt MMSE shrinkage (opt-in, directional_bma=1) ---- */
+static void bma_smooth_1d(const uint8_t *src, uint8_t *dst, int n) {
+    dst[0] = src[0];
+    for (int k = 1; k < n - 1; k++)
+        dst[k] = (uint8_t)(((int)src[k - 1] + 2 * (int)src[k] + (int)src[k + 1] + 2) >> 2);
+    dst[n - 1] = src[n - 1];
+}
+
+static void bma_draw_mode(int mode, uint8_t dst[64], const uint8_t *top, const uint8_t *l, const uint8_t *r,
+                          const uint8_t d45[16], const uint8_t d135[17]) {
+    if (mode == 0) {                                        /* Vertical */
+        for (int y = 0; y < 8; y++) memcpy(dst + 8 * y, top, 8);
+    } else if (mode == 1) {                                 /* Horizontal */
+        const uint8_t *const h = l ? l : r;
+        for (int y = 0; y < 8; y++) memset(dst + 8 * y, h[y], 8);
+    } else if (mode == 2) {                                 /* Diagonal-45 (down-left) */
+        for (int y = 0; y < 8; y++) memcpy(dst + 8 * y, d45 + y + 1, 8);
+    } else if (mode == 3) {                                 /* Diagonal-135 (down-right) */
+        for (int y = 0; y < 8; y++) memcpy(dst + 8 * y, d135 + 8 - y, 8);
+    } else {                                                /* Planar / smooth */
+        draw_flat(dst, 8, top, l, r);
+    }
+}
+
+/* Evaluates causal directional predictors (V, H, D45, D135, Planar) on active boundaries {T, L, R}
+ * without materializing all candidates, then renders the lowest-error predictor (or soft top-2 blend
+ * when two directions have close boundary cost). Returns the winning BMA boundary score. */
+static int bma_spatial_predict(uint8_t pred[64], const uint8_t *top, int has_tl, int has_tr,
+                               const uint8_t *l, const uint8_t *r, int allow_blend) {
+    uint8_t d45[16], d135[17];
+    int cost[5] = { 1 << 20, 1 << 20, 1 << 20, 1 << 20, 1 << 20 };
+
+    /* Mode 0: Vertical (top -> down) */
+    if (top) {
+        int e = 0;
+        if (l) for (int y = 0; y < 8; y++) e += absdiff(l[y], top[0]);
+        if (r) for (int y = 0; y < 8; y++) e += absdiff(r[y], top[7]);
+        cost[0] = e;
+    }
+
+    /* Mode 1: Horizontal (left -> right, or right if col 0) */
+    if (l || r) {
+        const uint8_t *const h = l ? l : r;
+        int e = 0;
+        if (top) for (int x = 0; x < 8; x++) e += absdiff(top[x], h[0]);
+        if (l && r) e += lines8(l, r);
+        cost[1] = e;
+    }
+
+    /* Mode 2: Diagonal-45 (down-left from T[0..7] + TR[0..7]) */
+    if (top) {
+        uint8_t raw45[16];
+        memcpy(raw45, top, 8);
+        if (has_tr) memcpy(raw45 + 8, top + 8, 8);
+        else memset(raw45 + 8, top[7], 8);
+        bma_smooth_1d(raw45, d45, 16);
+        int e = lines8(top, d45 + 1);
+        if (l) e += lines8(l, d45 + 1);
+        if (r) e += lines8(r, d45 + 8);
+        cost[2] = e;
+    }
+
+    /* Mode 3: Diagonal-135 (down-right from L[7..0] + TL + T[0..7]) */
+    if (top && l) {
+        uint8_t raw135[17];
+        for (int y = 0; y < 8; y++) raw135[7 - y] = l[y];
+        raw135[8] = has_tl ? top[-1] : (uint8_t)(((int)top[0] + (int)l[0] + 1) >> 1);
+        memcpy(raw135 + 9, top, 8);
+        bma_smooth_1d(raw135, d135, 17);
+        int e = lines8(top, d135 + 8);
+        for (int y = 0; y < 8; y++) e += absdiff(l[y], d135[8 - y]);
+        if (r) for (int y = 0; y < 8; y++) e += absdiff(r[y], d135[15 - y]);
+        cost[3] = e;
+    }
+
+    /* Mode 4: Planar / bilinear (draw_flat), penalized by half of |bend| so sharp vertical/diagonal edges prefer V/D45/D135 */
+    if (top || l || r) {
+        const uint8_t *const ll = l ? l : r, *const rr = r ? r : l;
+        const int tm = top ? mean8(top, 1, 8) : 128;
+        int16_t a[8], b[8];
+        int e = 0;
+        for (int y = 0; y < 8; y++) {
+            const int u = y ? y - 1 : 0, d = y < 7 ? y + 1 : 7;
+            a[y] = (int16_t)(ll ? (ll[u] + 2 * ll[y] + ll[d] + 2) >> 2 : tm);
+            b[y] = (int16_t)(rr ? (rr[u] + 2 * rr[y] + rr[d] + 2) >> 2 : tm);
+        }
+        if (top) {
+            int bend_sum = 0;
+            for (int x = 0; x < 8; x++) {
+                const int across0 = (a[0] * (15 - 2 * x) + b[0] * (2 * x + 1) + 8) >> 4;
+                bend_sum += absdiff(top[x], across0);
+            }
+            e += bend_sum >> 1;
+        }
+        if (l) for (int y = 0; y < 8; y++) e += absdiff(l[y], a[y]);
+        if (r) for (int y = 0; y < 8; y++) e += absdiff(r[y], b[y]);
+        cost[4] = e;
+    }
+
+    int m0 = 4, m1 = -1;
+    int c0 = cost[4], c1 = 1 << 20;
+    for (int m = 0; m < 4; m++) {
+        if (cost[m] < c0) { c1 = c0; m1 = m0; c0 = cost[m]; m0 = m; }
+        else if (cost[m] < c1) { c1 = cost[m]; m1 = m; }
+    }
+
+    bma_draw_mode(m0, pred, top, l, r, d45, d135);
+    if (allow_blend && m1 >= 0 && c1 < (1 << 19) && c1 < c0 * 2 + 24) {
+        uint8_t pred2[64];
+        bma_draw_mode(m1, pred2, top, l, r, d45, d135);
+        const int den = c0 + c1 + 32;
+        const int w1 = ((c0 + 16) * 16 + (den >> 1)) / den;
+        const int w0 = 16 - w1;
+        if (w1 > 0) {
+            for (int k = 0; k < 64; k++)
+                pred[k] = (uint8_t)((w0 * (int)pred[k] + w1 * (int)pred2[k] + 8) >> 4);
+        }
+    }
+    return c0;
+}
+
+static void bma_soft_blend_block(uint8_t *p, int stride, const uint8_t *pred, int pstride, int w_blk, int boost_outliers) {
+    const int w_out = w_blk + 4 > 14 ? 14 : w_blk + 4;
+    for (int y = 0; y < 8; y++) {
+        uint8_t *const q = p + y * stride;
+        const uint8_t *const r = pred + y * pstride;
+        for (int x = 0; x < 8; x++) {
+            const int diff = (int)q[x] - (int)r[x];
+            const int ad = diff < 0 ? -diff : diff;
+            const int w = (boost_outliers && ad > 40) ? w_out : w_blk;
+            const int v = (int)r[x] + (((16 - w) * diff + 8) >> 4);
+            q[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+    }
+}
+
+static inline int max3_i(int a, int b, int c) {
+    const int ab = a > b ? a : b;
+    return ab > c ? ab : c;
+}
+
+static unsigned hide_luma_bma(row_t *w, uint8_t *y, unsigned *softened_out) {
+    ofdm_conceal_t *const c = w->c;
+    const ofdm_mode_t *const m = c->mode;
+    const int n = 2 * w->units, stride = w->stride, lc = m->unit.luma;
+    const int noise = c->kind == OFDM_CONCEAL_SYMBOLS || c->kind == OFDM_CONCEAL_CELLS;
+    const size_t uc = (size_t)ofdm_unit_cells(m->unit);
+    const int was_stride = c->fast ? m->w : 16;
+    uint16_t side[2 * (OFDM_MAX_W / 16) + 8], over[2 * (OFDM_MAX_W / 16) + 8];
+    uint64_t bits[3];
+    unsigned hidden = 0, softened = 0;
+    const int have_ew = !c->fast || (__atomic_load_n(&c->edge_pic[w->row], __ATOMIC_RELAXED) == c->pic - 1u);
+    if (stride == OC_STRIDE) steps_of(y, OC_STRIDE, w->top, n, w->edge, side, over);
+    else steps_of(y, stride, w->top, n, w->edge, side, over);
+    __atomic_store_n(&c->edge_pic[w->row], c->pic, __ATOMIC_RELAXED);
+    const int least_hard = OC_LIMIT[w->level > OC_ODD ? w->level : OC_ODD];
+    const int least_soft = (least_hard * 3) >> 2;
+    if (!w->level || !stand_out(side, over, w->top != NULL, n, least_soft, bits)) return 0;
+    if (c->fast && have_ew && w->old) __atomic_fetch_add(&c->edge_reused, 1u, __ATOMIC_RELAXED);
+
+    for (int word = 0; word < 3; word++) for (uint64_t b = bits[word]; b && w->spare > 0; b &= b - 1u) {
+        const int i = 64 * word + __builtin_ctzll(b), more = i + 1 < n;
+        uint8_t *const p = y + 8 * i;
+        const uint8_t *const was = c->fast ? (w->was + 8 * i) : (w->was + 128 * (i >> 1) + 8 * (i & 1));
+        const uint8_t *const top = w->top ? w->top + 8 * i : NULL;
+        const uint8_t *const cell = w->cells + (size_t)(i >> 1) * uc + (i & 1) * lc;
+        edge_t *const e = w->edge + i;
+        int now = misfit(top ? over[i] : -1, i ? side[i] : -1, more ? side[i + 1] : -1);
+        if (now <= least_soft) continue;
+        int lv = i >> 1 < w->got ? luma_level(c, cell, lc) : 7;
+        if (lv < w->floor) lv = w->floor;
+        if (!lv) {
+            if (now <= OC_LIMIT[OC_ODD] || !ofdm_luma_odd(m, cell)) continue;
+            lv = OC_ODD;
+        }
+        const int lim = OC_LIMIT[lv];
+        const int soft_lim = (lim * 3) >> 2;
+        if (now <= soft_lim) continue;
+
+        if (top && lv < 6) {
+            const int came = lines8(w->top_came + 8 * i, p);
+            if (came < over[i]) now = misfit(came, i ? side[i] : -1, more ? side[i + 1] : -1);
+            if (now <= soft_lim) continue;
+        }
+
+        const int can = w->old && w->age[i] < OC_AGE;
+        const int few = w->spare < OC_FEW;
+        /* When spare budget is tight (heavy noise), skip soft-only candidates so hard-broken blocks stay covered */
+        if (few && now <= lim) continue;
+
+        edge_t o_local[2];
+        const edge_t *o = w->edge_was + i;
+        if (!have_ew && w->old) {
+            edge_was_for_block(was, was_stride, i != 0, more, &o_local[0], &o_local[1]);
+            o = o_local;
+        }
+        int usual = 0;
+        if (w->old) {
+            const int l = i ? step_at(o) : 0, r = more ? step_at(o + 1) : 0;
+            usual = (l > r ? l : r) * OC_USUAL / 8;
+        }
+        const int now_adj = now - usual;
+        const int sure_lv = lv >= (noise ? OC_SURE : OC_SURE_BITS);
+        if (now_adj <= soft_lim && !(sure_lv && now > lim)) continue;
+
+        const int right = more && !(i + 2 < n && side[i + 2] > lim) && (i + 1) >> 1 < w->got
+                          && luma_level(c, w->cells + (size_t)((i + 1) >> 1) * uc + (~i & 1) * lc, lc) < 6;
+
+        const int cT = top ? (int)over[i] : 0;
+        const int cL = i ? (int)side[i] : 0;
+        const int cR = right ? (int)side[i + 1] : 0;
+        const int cur_sum = cT + cL + cR;
+        const int cur_max = max3_i(cT, cL, cR);
+
+        int tmp_misfit = 1 << 20, tmp_sum = 1 << 20, tmp_safe = 0;
+        int tT = -1, tL = -1, tR = -1;
+        if (can) {
+            tT = top ? lines8(top, was) : -1;
+            tL = i ? lines8(e[0].l, o[0].r) : -1;
+            tR = right ? lines8(o[1].l, e[1].r) : -1;
+            tmp_misfit = misfit(tT, tL, tR);
+            tmp_sum = (tT >= 0 ? tT : 0) + (tL >= 0 ? tL : 0) + (tR >= 0 ? tR : 0);
+            const int tmp_max = max3_i(tT >= 0 ? tT : 0, tL >= 0 ? tL : 0, tR >= 0 ? tR : 0);
+            tmp_safe = (tmp_max <= cur_max + (lim >> 1))
+                       && (!top || tT <= cT + lim)
+                       && (!i || tL <= cL + lim)
+                       && (!right || tR <= cR + lim);
+            /* Protect coherent right-neighbor pair (e.g. intact checkerboard/gate corner) even when right==0 */
+            if (tmp_safe && !right && more && side[i + 1] <= lim) {
+                if (lines8(o[1].l, e[1].r) > side[i + 1] + lim) tmp_safe = 0;
+            }
+        }
+
+        const int tmp_fits = can && tmp_safe && now_adj > lim
+                             && tmp_misfit * 16 <= now * (lv < 7 ? OC_OLD : OC_NOISE);
+        const int tmp_sure = can && tmp_safe && (few || sure_lv) && now > lim
+                             && (!top || tT * (lv < 7 ? 2 : 1) <= cT)
+                             && tmp_sum * 16 <= cur_sum * 12;
+
+        /* Fast path: when temporal prior-frame block already fits all active boundaries tightly,
+         * skip spatial BMA search completely (zero ghosting risk, cuts heavy-noise CPU time). */
+        if ((tmp_fits || tmp_sure) && tmp_sum <= (lim * 3) >> 1) {
+            w->spare -= tmp_sure ? 1 : 2;
+            for (int k = 0; k < 8; k++) {
+                uint64_t v;
+                memcpy(&v, was + k * was_stride, 8);
+                memcpy(p + k * stride, &v, 8);
+                if (i) e[0].r[k] = (uint8_t)v;
+                if (more) e[1].l[k] = (uint8_t)(v >> 56);
+            }
+            w->aged[i] = (uint8_t)(w->age[i] + 1);
+            hidden++;
+            if (more) side[i + 1] = (uint16_t)step_at(e + 1);
+            continue;
+        }
+
+        uint8_t spa_pred[64];
+        const int spa_cost = bma_spatial_predict(spa_pred, top, top && i > 0, top && more,
+                                                 i ? e[0].l : NULL, right ? e[1].r : NULL, !few);
+        const int sT = top ? lines8(top, spa_pred) : 0;
+        const int sL = i ? columns(e[0].l, 1, spa_pred, 8, 8) : 0;
+        const int sR_raw = more ? columns(e[1].r, 1, spa_pred + 7, 8, 8) : 0;
+        const int sR = right ? sR_raw : 0;
+        const int spa_sum = sT + sL + sR;
+        const int spa_max = max3_i(sT, sL, sR);
+        const int spa_eval = spa_cost > spa_sum ? spa_cost : spa_sum;
+        /* Never create a new cliff on an edge that the received block already matched cleanly */
+        int spa_safe = (spa_max < cur_max)
+                       && (!top || sT <= cT + lim)
+                       && (!i || sL <= cL + lim)
+                       && (!right || sR <= cR + lim);
+        if (spa_safe && !right && more && side[i + 1] <= lim) {
+            if (sR_raw > side[i + 1] + lim) spa_safe = 0;
+        }
+
+        const int tmp_motion_divergent = spa_safe && (tmp_sum > spa_eval * 2 + 128) && (spa_sum * 2 <= cur_sum);
+        const int use_tmp_hard = (tmp_fits || tmp_sure) && !tmp_motion_divergent;
+
+        const int spa_hard_mult = lv >= 6 ? 24 : 32;
+        const int use_spa_hard = !use_tmp_hard && spa_safe
+                                 && (now_adj * 16 > lim * spa_hard_mult || (lv >= 6 && now * 16 > lim * 28))
+                                 && spa_sum * 16 <= cur_sum * 10;
+
+        if (use_tmp_hard) {
+            w->spare -= tmp_sure ? 1 : 2;
+            for (int k = 0; k < 8; k++) {
+                uint64_t v;
+                memcpy(&v, was + k * was_stride, 8);
+                memcpy(p + k * stride, &v, 8);
+                if (i) e[0].r[k] = (uint8_t)v;
+                if (more) e[1].l[k] = (uint8_t)(v >> 56);
+            }
+            w->aged[i] = (uint8_t)(w->age[i] + 1);
+            hidden++;
+            if (more) side[i + 1] = (uint16_t)step_at(e + 1);
+        } else if (use_spa_hard) {
+            w->spare -= few ? 1 : 2;
+            for (int k = 0; k < 8; k++) {
+                memcpy(p + k * stride, spa_pred + 8 * k, 8);
+                e[0].r[k] = spa_pred[8 * k];
+                e[1].l[k] = spa_pred[8 * k + 7];
+            }
+            w->aged[i] = 255;
+            hidden++;
+            if (more) side[i + 1] = (uint16_t)step_at(e + 1);
+        } else if (!few && lv >= 2 && now_adj > soft_lim) {
+            const int soft_tmp_ok = can && tmp_safe && tmp_sum * 16 <= cur_sum * 11;
+            const int soft_spa_ok = spa_safe && spa_sum * 16 <= cur_sum * 11;
+            if (soft_tmp_ok || soft_spa_ok) {
+                const int soft_use_tmp = soft_tmp_ok && (!soft_spa_ok || tmp_sum <= spa_eval + 48);
+                const int best_sum = soft_use_tmp ? tmp_sum : spa_sum;
+                const int gain = cur_sum - best_sum;
+                const int imp = (gain * 16) / (cur_sum + 1);
+                int w_blk = (imp * lv) / 10;
+                if (w_blk < 2) w_blk = 2;
+                if (w_blk > 12) w_blk = 12;
+                w->spare--;
+                if (soft_use_tmp) bma_soft_blend_block(p, stride, was, was_stride, w_blk, lv >= 4);
+                else bma_soft_blend_block(p, stride, spa_pred, 8, w_blk, lv >= 4);
+                for (int k = 0; k < 8; k++) { e[0].r[k] = p[k * stride]; e[1].l[k] = p[k * stride + 7]; }
+                softened++;
+                if (more) side[i + 1] = (uint16_t)step_at(e + 1);
+            }
+        } else if (now > lim) {
+            w->spare--;
+        }
+    }
+    if (softened_out) *softened_out = softened;
+    return hidden;
+}
+
 static unsigned hide_colour(row_t *w, uint8_t *uv) {
     ofdm_conceal_t *const c = w->c;
     const int n = w->units, stride = w->stride, cc = c->mode->unit.chroma;
@@ -504,9 +835,12 @@ void ofdm_conceal_row(ofdm_conceal_t *c, const uint8_t *cells, size_t n_cells, i
         int had = __atomic_add_fetch(&c->spare, OC_SPARE_ROW, __ATOMIC_RELAXED);
         if (had > OC_SPARE_MAX) { __atomic_store_n(&c->spare, OC_SPARE_MAX, __ATOMIC_RELAXED); had = OC_SPARE_MAX; }
         w.spare = had;
-        const unsigned hidden = hide_luma(&w, y), coloured = hide_colour(&w, uv);
+        unsigned softened = 0;
+        const unsigned hidden = c->directional_bma ? hide_luma_bma(&w, y, &softened) : hide_luma(&w, y);
+        const unsigned coloured = hide_colour(&w, uv);
         if (w.spare != had) __atomic_fetch_sub(&c->spare, had - w.spare, __ATOMIC_RELAXED);
         if (hidden) __atomic_fetch_add(&c->hidden, hidden, __ATOMIC_RELAXED);
+        if (softened) __atomic_fetch_add(&c->softened, softened, __ATOMIC_RELAXED);
         if (coloured) __atomic_fetch_add(&c->coloured, coloured, __ATOMIC_RELAXED);
     }
     /* Mode 3 Long Range (opt-in, default 0): per-unit progressive chroma suppression (#90.4). */
