@@ -38,6 +38,13 @@ static inline int ofdm_ch_step(int idx, int delta) {
     return first + (((idx - first + delta) % n) + n) % n;
 }
 
+/* Where to go from idx: want, the channel chosen in the list (MHz, 0: none), else delta steps. -1: nothing to do */
+static inline int ofdm_ch_next(int idx, int delta, int want) {
+    const int to = want ? ofdm_ch_index(want) : -1;
+    if (to >= 0) return to == idx ? -1 : to;
+    return delta ? ofdm_ch_step(idx, delta) : -1;
+}
+
 /* The 5.8 GHz SRD band (5725..5875 MHz, EN 300 440): 0 inside, 1 at its edge (a 20 MHz signal reaches over it),
  * 2 outside. Shown in the channel list, nothing more. */
 #define OFDM_SRD_LO   5725

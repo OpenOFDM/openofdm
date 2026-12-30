@@ -131,6 +131,43 @@ static void only_manual_opens_while_analog_has_the_radio(void) {
     CHECK(requests(text, sizeof text) == 1 && !strcmp(text, "open_ofdm --last\n"));
 }
 
+/* A DJI aircraft while the viewer runs is the way out; without a viewer, or on Analog's row, nothing is asked */
+static void a_dji_aircraft_ends_the_viewer(void) {
+    char run[100], an[100], p[200], lock[200];
+    static char self[0x300];
+    fresh();
+    ew_syms_t s = syms();
+    CHECK(ofdm_aircraft_install(&s) == 1);
+    at_fn()(NULL, STOCK);
+    snprintf(run, sizeof run, "%s/.run", g_dir);
+    snprintf(an, sizeof an, "%s/.an", g_dir);
+    CHECK(mkdir(run, 0700) == 0 && mkdir(an, 0700) == 0);
+    snprintf(p, sizeof p, "%s/launch-", g_dir);
+    ofdm_aircraft_paths(p, an);
+    ofdm_aircraft_run(run);
+    snprintf(p, sizeof p, "%s/leave", run);
+    snprintf(lock, sizeof lock, "%s/view.lock", run);
+    *(int32_t *)(self + UAV_INDEX) = 2;
+    set_fn()(self, 1);
+    CHECK(g_set_called == 1 && access(p, F_OK) != 0);                  /* no viewer */
+    const int fd = open(lock, O_RDWR | O_CREAT, 0644);
+    CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0);
+    set_fn()(self, 1);
+    CHECK(g_set_called == 2 && !g_posted && cv_read(p) == 1);          /* another one: DJI's own question stays up */
+    unlink(p);
+    set_fn()(self, 2);
+    CHECK(g_set_called == 3 && g_posted == (TG_TUNE_LAYOUT != 2) && cv_read(p) == 1);
+    unlink(p);
+    char enter[200];
+    snprintf(enter, sizeof enter, "%s/analog-enter", an);
+    CHECK(cv_write(enter, 1) == 0);
+    set_fn()(self, 1);
+    CHECK(g_set_called == 4 && access(p, F_OK) != 0);                  /* Analog's */
+    set_fn()(self, STOCK);
+    CHECK(g_set_called == 4 && access(p, F_OK) != 0);                  /* OPENOFDM: the list, over the picture */
+    close(fd);
+}
+
 static void loads_the_tile_picture(void) {
     char p[512];
     snprintf(p, sizeof p, "%s", __FILE__);
@@ -156,6 +193,7 @@ int main(void) {
     sits_above_another_mods_row();
     leaves_the_menu_alone_without_a_tile_to_copy();
     only_manual_opens_while_analog_has_the_radio();
+    a_dji_aircraft_ends_the_viewer();
     loads_the_tile_picture();
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

@@ -38,6 +38,8 @@
 #include "tg_request.h"
 #include "aircraft.h"
 #include "analog.h"
+#include "../view/camera_view.h"
+#include "../view/stay.h"
 
 /* per goggles model in contract.json ("stock_menu", from tinkerglass-mod-analog#33): Goggles 3 fw 01.00.1600, N3 01.00.0900 */
 #define BUILD_LINE "ro.build.version.incremental=" TG_STOCK_MENU_BUILD
@@ -79,6 +81,8 @@ static const tg_host *H;
 static ew_syms_t g_ew;
 static int g_row = -1;              /* the index of the OPENOFDM row last handed to the menu */
 static char g_launch[192], g_analog_dir[192];
+static char g_view_lock[224], g_leave[224];     /* the viewer's lock, and what asks it to end (view/stay.h) */
+#define UAV_INDEX 0x230             /* in the setter's object: the aircraft DJI's UI has now (the Analog mod's, Goggles 3) */
 
 #define NOTE(lvl, ...) do { if (H) TG_LOG(H, lvl, __VA_ARGS__); } while (0)
 
@@ -189,9 +193,32 @@ static void *hook_at(void *ds, int index)
     return tile;                    /* the radio group skips NULL */
 }
 
+static int viewer_on(void)
+{
+    const int fd = g_view_lock[0] ? open(g_view_lock, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) return 0;
+    const int on = flock(fd, LOCK_SH | LOCK_NB) != 0;
+    close(fd);
+    return on;
+}
+
+/* Another row while OpenOFDM is on: a DJI aircraft is the way out of it. The Analog mod's row is not: the viewer ends by
+ * itself when that takes the radio, and asks it before it follows this (view.c stay_round) */
+static void leave_for_aircraft(void *self, int index)
+{
+    if (!viewer_on()) return;
+    char enter[224];
+    snprintf(enter, sizeof enter, "%s/analog-enter", g_analog_dir);
+    if (access(enter, F_OK) == 0) return;
+    if (cv_write(g_leave, 1) < 0) { NOTE(TG_WARN, "an aircraft was chosen, but OpenOFDM cannot be asked to close"); return; }
+    NOTE(TG_INFO, "a DJI aircraft was chosen: OpenOFDM is asked to close");
+    /* The one DJI's UI has already: its setter does nothing, and the menus would stay */
+    if (TG_TUNE_LAYOUT != 2 && self && *(const int32_t *)((const char *)self + UAV_INDEX) == index) g_ew.post((slot_t){ self, g_ew.dismiss }, self);
+}
+
 static void hook_set(void *self, int index)
 {
-    if (g_row < 0 || index != g_row) { g_ew.set(self, index); return; }
+    if (g_row < 0 || index != g_row) { g_ew.set(self, index); leave_for_aircraft(self, index); return; }
     if (launch_list() == 0) NOTE(TG_INFO, "OPENOFDM -> the channel list");
     else { NOTE(TG_WARN, "OPENOFDM pressed, but the launch request cannot be written"); return; }
     /* Posted, not called: the pressed row is still on the stack */
@@ -242,6 +269,11 @@ void ofdm_aircraft_paths(const char *launch, const char *analog_dir)
 {
     snprintf(g_launch, sizeof g_launch, "%s", launch);
     snprintf(g_analog_dir, sizeof g_analog_dir, "%s", analog_dir);
+}
+void ofdm_aircraft_run(const char *run)
+{
+    snprintf(g_view_lock, sizeof g_view_lock, "%s/view.lock", run);
+    snprintf(g_leave, sizeof g_leave, "%s/" STAY_LEAVE_FILE, run);
 }
 void *ofdm_hook_size(void) { return (void *)hook_size; }
 void *ofdm_hook_at(void) { return (void *)hook_at; }
@@ -307,6 +339,11 @@ void ofdm_aircraft_start(const tg_host *host)
     H = host;
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     snprintf(g_analog_dir, sizeof g_analog_dir, "%s", TG_PATH_ANALOG_DIR);
+    char run[200] = "";
+    if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0) {
+        snprintf(g_view_lock, sizeof g_view_lock, "%s/view.lock", run);
+        snprintf(g_leave, sizeof g_leave, "%s/" STAY_LEAVE_FILE, run);
+    }
     char buf[16384];
     const int fd = open("/system/build.prop", O_RDONLY | O_CLOEXEC);
     const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;

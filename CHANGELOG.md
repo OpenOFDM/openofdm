@@ -5,6 +5,11 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **OpenOFDM stays on until you leave it** (tried on the Goggles 3 without a VTX, not flown, not on the N3): BACK in the picture no longer gives the radio back to DJI. The channel
+  list opens over the picture, which goes on, a recording too; OK changes the channel without a new start of the radio, and BACK
+  shows the picture again. To leave: *Back to DJI* in the list, or a DJI aircraft in Select Aircraft. A scan and Recordings
+  need the picture closed: they ask first, and BACK in the list opens the last channel afterwards. If the list does not open
+  within 3 seconds, the next BACK closes OpenOFDM as before.
 - **Goggles 3: Export MP4 is about four times as fast** (tried on the goggles from the menu: 37 s of 720p60 in 26 s). The encoder's
   output is copied once instead of being searched byte by byte in slow memory, the scaling uses NEON, reading, drawing and
   encoding go on at once, and the encoder runs at a higher clock. The pictures given to it are the same as before; with

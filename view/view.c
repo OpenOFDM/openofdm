@@ -74,6 +74,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "ofdm_pair.h"
 #include "osd_log.h"
 #include "one_view.h"
+#include "stay.h"
 #include "ofdm_frontend.h"
 #include "ofdm_rx.h"
 #include "ofdm_rx_dsp.h"
@@ -116,6 +117,7 @@ static volatile int g_to_analog = 0;                     /* Analog wants the rad
 static int g_quiet = 0;     /* DSP race/ultra without "Logs in race modes" (ofdm_race_quiet): the logs below are off */
 static int g_iq_live = 0, g_iq_port = TGIQ_DEFAULT_PORT;   /* video + IQ (settings iq_live, iq_port) */
 static volatile int g_ch_delta = 0;
+static volatile int g_ch_want = 0;                       /* MHz: chosen in the list over the picture (stay.h) */
 static int g_iq_mode;                                    /* --iq: the IQ recorder's page (iq_rec_live), whatever engine is set */
 static volatile int g_iq_press;                          /* OK there: start or stop */
 
@@ -128,11 +130,12 @@ static int screen_wait_cb(void) {
     return g_stop ? 0 : 1;
 }
 
-/* ---- Input thread: BACK exits, UP/DOWN steps OpenOFDM channels ---- */
+/* ---- Input thread: BACK opens the channel list over the picture (stay.h), UP/DOWN steps OpenOFDM channels ---- */
 static pthread_t g_key_th;
 static int g_key_started = 0;
 static volatile int g_keys_quit = 0;   /* ends the key thread without stopping the receiver (fallback path) */
-static volatile int g_back = 0;        /* the live picture was left with BACK */
+static volatile int g_back = 0;        /* left with BACK */
+static volatile int g_live_on = 0;     /* receiving: BACK opens the list, and its channel is taken */
 static volatile int g_cam_view = 0;    /* DJI's camera view has the screen (cam_fn): BACK closes it, the rest is DJI's */
 static void cam_close_ask(void);
 
@@ -182,6 +185,15 @@ static void bar_open(const char *which) {
     if (tg_request_put(prefix, "open_ofdm_view", line, (size_t)n, path, sizeof path) == 0) fprintf(stderr, "open_ofdm: bar %s\n", which);
     else fprintf(stderr, "open_ofdm: bar %s: no launch request (%s)\n", which, strerror(errno));
 }
+/* From the first tune on, until the way out begins */
+static void live_mark(int on) {
+    char p[300];
+    if (g_iq_mode || g_live_on == on) return;
+    run_path(p, sizeof p, STAY_LIVE_FILE);
+    if (on) { if (cv_write(p, (int)getpid()) < 0) return; }     /* the list would not know: BACK ends the viewer, as ever */
+    else unlink(p);
+    g_live_on = on;
+}
 static int pic_in_front(void);
 static int g_manual_sync, g_sync_offset;
 static uint64_t g_sync_request;       /* time of release, consumed once by the panel thread */
@@ -212,6 +224,7 @@ static void *key_thread(void *arg) {
     sync_key_t right = { 0 };
     uint64_t ok_down = 0;           /* OK pressed at (us), with Switch or button (Start recording); 0: not held */
     int ok_fired = 0;               /* the hold has done its part: the release opens no bar */
+    uint64_t list_at = 0;           /* the list was asked for (us) and is not up yet; 0: not */
     int nfds = 0;
     if (fd_b >= 0) { pfds[nfds].fd = fd_b; pfds[nfds].events = POLLIN; nfds++; }
     if (fd_u >= 0 && fd_u != fd_b) { pfds[nfds].fd = fd_u; pfds[nfds].events = POLLIN; nfds++; }
@@ -226,6 +239,7 @@ static void *key_thread(void *arg) {
             ok_fired = 1;
             if (__atomic_load_n(&g_rec_hold, __ATOMIC_RELAXED) && !buttons_taken()) rec_hold_fire();
         }
+        if (list_at && buttons_taken()) list_at = 0;            /* there it is */
         if (g_over[0] && pic_in_front() && !buttons_taken()) { bar_open(g_over); g_over[0] = 0; }
         if (poll(pfds, (nfds_t)nfds, 150) <= 0) continue;
         for (int k = 0; k < nfds; k++) {
@@ -261,7 +275,13 @@ static void *key_thread(void *arg) {
                     if (ev[i].value == 0) right.down = 0;
                     continue;
                 }
-                if (ev[i].code == TG_KEY_BACK_CODE) { g_back = 1; g_stop = 1; break; }
+                if (ev[i].code == TG_KEY_BACK_CODE) {
+                    const int what = stay_back(g_live_on, list_at, now_us());
+                    if (what == STAY_LIST) { list_at = now_us(); bar_open("--list"); }
+                    if (what != STAY_EXIT) continue;
+                    if (list_at) fprintf(stderr, "open_ofdm: BACK: the channel list did not open, closing\n");
+                    g_back = !g_live_on; g_stop = 1; break;
+                }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
                 if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE) {      /* in the IQ recorder OK is its own */
                     const int now_on = __atomic_load_n(&g_rec_key, __ATOMIC_RELAXED) != 1;
@@ -363,11 +383,27 @@ void viewer_analog_round(void) { analog_round(); }          /* the IQ stream's p
 int viewer_radio_back(void) { return radio_give_back(); }
 static const char *off_text(void) { return g_to_analog ? "Analog has the radio" : "Stock O4 restored"; }
 
+/* What the channel list and Select Aircraft ask of a viewer that runs (stay.h) */
+static void stay_round(void) {
+    static uint64_t asked;
+    char p[300];
+    if (!g_live_on) return;
+    const int mhz = cv_read(run_path(p, sizeof p, STAY_TUNE_FILE));
+    if (mhz > 0) { unlink(p); __atomic_store_n(&g_ch_want, mhz, __ATOMIC_RELAXED); }
+    if (cv_read(run_path(p, sizeof p, STAY_LEAVE_FILE)) > 0) { unlink(p); asked = now_us(); }
+    if (!asked) return;
+    const int analog = access(TG_PATH_ANALOG_DIR "/analog-enter", F_OK) == 0 || ofdm_analog_state(TG_PATH_ANALOG_DIR) == 1;
+    if (!stay_leave(&asked, analog, now_us()) || g_stop) return;
+    fprintf(stderr, "open_ofdm: a DJI aircraft was chosen in Select Aircraft: closing\n");
+    g_stop = 1;
+}
+
 static void *cam_fn(void *arg) {
     (void)arg;
     int waited = 0;
-    while (!g_stop && !__atomic_load_n(&g_cam_quit, __ATOMIC_RELAXED)) {
+    for (unsigned n = 0; !g_stop && !__atomic_load_n(&g_cam_quit, __ATOMIC_RELAXED); n++) {
         analog_round();
+        if (n % 4 == 0) stay_round();
         usleep(cam_round(&waited) ? 200000 : 50000);
     }
     return NULL;
@@ -381,6 +417,8 @@ static void cam_start(void) {
     cam_path(g_cam_rec, sizeof g_cam_rec, RECORDER_FILE);
     cam_path(g_cam_close, sizeof g_cam_close, CAMVIEW_CLOSE);
     g_cam_acked = 1 << 30;              /* written anew in the first round */
+    static const char *const left[] = { STAY_LIVE_FILE, STAY_TUNE_FILE, STAY_LEAVE_FILE };      /* by a viewer that was killed */
+    for (size_t i = 0; i < sizeof left / sizeof *left; i++) { char p[300]; unlink(run_path(p, sizeof p, left[i])); }
     int waited = 0;
     cam_round(&waited);
     g_cam_quit = 0;
@@ -957,7 +995,7 @@ static void draw_status_screen(live_ctx_t *ctx, const char *headline, hud_color_
     const page_status_t p = {
         .right = right, .channel = ch < 0 ? "CH" : OFDM_CH[ch].label, .mhz = mhz, .band = ch < 0 ? NULL : OFDM_CH[ch].band,
         .head = headline, .text = subline, .tone = tone_of(tone),
-        .keys = g_stop ? NULL : "^v|Channel|BACK|Exit", .steps = !in ? -1 : in->video ? 4 : in->locked ? 3 : in->sync ? 2 : 1,
+        .keys = g_stop ? NULL : "^v|Channel|BACK|Channels", .steps = !in ? -1 : in->video ? 4 : in->locked ? 3 : in->sync ? 2 : 1,
         .bars = in && in->peak ? hud_signal_bars(dbm) : -1, .level = in && in->peak ? level : NULL, .numbers = num[0] ? num : NULL };
     page_status(b->y, b->uv, ctx->screen_w, ctx->screen_h, b->stride, &p);
     screen_push(b);
@@ -2954,6 +2992,7 @@ static int live_revive(live_ctx_t *ctx, revive_t *rv, const char *hook_path, con
     const int r = radio_revive(rv, hook_path, &g_stop);
     fprintf(stderr, "open_ofdm: the radio %s after %.1f s\n", r == 0 ? "runs again" : "stays silent", (double)(now_us() - t0) * 1e-6);
     if (r < 0 && !g_stop) {
+        live_mark(0);                       /* BACK is the way out again */
         draw_status_screen(ctx, "Radio lost", HUD_RED, "Press BACK and open the channel again.", NULL);
         message_for(2000);
     }
@@ -4028,6 +4067,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 (r_flags & IQP_F_NCO_500K) ? 1 : 0, -sw_off / 1000.0, cur_gain,
                 cur_div ? (is_hw27 || eff_bw == 20 || eff_bw == 30 ? "div" : "quad") : "single", ant);
 
+        live_mark(1);
         uint64_t loop_t = now_us(), loop_gap = 0, osdlog_us = 0;    /* for the log: the longest pass, the OSD line's time */
         while (!g_stop) {
             {
@@ -4035,9 +4075,9 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
                 if (t - loop_t > loop_gap) loop_gap = t - loop_t;
                 loop_t = t;
             }
-            int delta = __atomic_exchange_n(&g_ch_delta, 0, __ATOMIC_RELAXED);
-            if (delta != 0) {
-                ch_idx = ofdm_ch_step(ch_idx, delta);
+            const int to = ofdm_ch_next(ch_idx, __atomic_exchange_n(&g_ch_delta, 0, __ATOMIC_RELAXED), __atomic_exchange_n(&g_ch_want, 0, __ATOMIC_RELAXED));
+            if (to >= 0) {
+                ch_idx = to;
                 freq_mhz = OFDM_CH[ch_idx].freq_mhz;
                 ch_notice_set(ch_idx);
                 break; /* retune */
@@ -4755,6 +4795,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     }
 
 live_done:
+    live_mark(0);
     cells_rec_end();                                           /* the file is closed while the radio is restored */
 #if TG_TUNE_LAYOUT == 2
     avi_rec_end();
@@ -4838,6 +4879,7 @@ static int dsp_load(live_ctx_t *ctx, const dsp_files_t *f) {
 
 static void dsp_failed(live_ctx_t *ctx, const char *what) {
     if (g_stop) return;
+    live_mark(0);
     fprintf(stderr, "open_ofdm (s2): %s, giving up; the other engine is not tried (setting Reception engine)\n", what);
     write_home_status("red", "DSP failed", what, "Failed", 0);
     draw_status_screen(ctx, "DSP did not start", HUD_RED, "Press BACK and try again. If this repeats, set Engine to E3T.", NULL);
@@ -5051,11 +5093,12 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
             dsp_watch_t wd = { .storm_on = set.watch_storm };
             dw_start(&wd, now_us());
             rq.last = 0;                    /* a new stream: the next watchdog tries the soft way first */
+            live_mark(1);
 
             while (!g_stop) {
-                int delta = __atomic_exchange_n(&g_ch_delta, 0, __ATOMIC_RELAXED);
-                if (delta != 0) {
-                    ch_idx = ofdm_ch_step(ch_idx, delta);
+                const int to = ofdm_ch_next(ch_idx, __atomic_exchange_n(&g_ch_delta, 0, __ATOMIC_RELAXED), __atomic_exchange_n(&g_ch_want, 0, __ATOMIC_RELAXED));
+                if (to >= 0) {
+                    ch_idx = to;
                     freq_mhz = OFDM_CH[ch_idx].freq_mhz;
                     ch_notice_set(ch_idx);
                     rqt.how = 0;            /* another channel: nothing of the watchdog's to measure */
@@ -5434,6 +5477,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     s2_radio_close();               /* nothing to do after s2_radio_drop() */
 
 out_radio:
+    live_mark(0);
     draw_status_screen(&lctx, "Stopping", HUD_WHITE, g_to_analog ? "Analog takes over..." : "Giving the radio back to the goggles...", NULL);
     back = radio_give_back();
     if (back < 0) back = radio_give_back();
@@ -6019,7 +6063,8 @@ static int viewer_main(int argc, char **argv) {
     return run_live(freq_mhz, band_sel, rf_bw, use_nco, gain_db, show_osd, hook_path);
 }
 
-/* BACK in a picture picked on the channel list opens the list again, in this process, as Recordings does */
+/* BACK while a channel picked on the list does not run yet, or failed, opens the list again, in this process, as Recordings
+ * does. Over a picture that runs the list is a popup of its own (stay.h) */
 int main(int argc, char **argv) {
     const int from_list = getenv(OFDM_LIST_ENV) != NULL;
     unsetenv(OFDM_LIST_ENV);
@@ -6029,6 +6074,7 @@ int main(int argc, char **argv) {
     if (r != 0 || !from_list || !g_back) return r;
     for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
     char bin[256];
+    setenv(OFDM_STAY_ENV, "1", 1);                    /* not left either: "Back to DJI" is in that list */
     execl(ofdm_bin(bin, sizeof bin, "channels"), "channels", (char *)NULL);
     return r;
 }

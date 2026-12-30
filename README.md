@@ -28,7 +28,7 @@ It runs in your browser and uploads none of your files. No goggles? **Try the de
 - **Your OSD, your way:** size, position, brightness, and hide what you do not need. ★
 - **Picture looks:** Natural, Vivid, Night, Sun or your own colours. ★
 - **Signal lost?** The last picture stays while it searches.
-- **Easy way back:** BACK returns to the channel list, and BACK from the list to DJI's radio for your O4 quads.
+- **It stays on until you leave it:** BACK opens the channel list over the picture. *Back to DJI* in the list, or a DJI aircraft in Select Aircraft, gives the radio back for your O4 quads.
 
 ★ New in v0.2.4. On the Goggles N3 only the picture looks and the OSD.
 
@@ -59,7 +59,8 @@ OpenOFDM runs on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass), 
 
 ## Use
 
-- **UP / DOWN** changes the channel, **BACK** goes back to the channel list.
+- **UP / DOWN** changes the channel, **BACK** opens the channel list over the picture, and BACK again closes it.
+- **To leave:** *Back to DJI* in the list, or choose your DJI aircraft under Status → Switch.
 - **Push right** while watching to change brightness and colours.
 - **Settings:** Apps → OpenOFDM → Settings. For 540p60 set **Radio → Engine** to `E3T`. [All settings](docs/SETTINGS.md)
 
