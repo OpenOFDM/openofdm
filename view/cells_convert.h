@@ -27,7 +27,7 @@ typedef struct {
     const char  *dir, *name;            /* the video: dir/name.mp4, .mov, further parts name_2 ... */
     const venc_ops_t *enc;
     int          threads;
-    int          osd, osd_font, osd_sign;     /* 1: draw it; OSD_FONT_*; 1: without the record switch's sign (osd_burn.h) */
+    int          osd, osd_font, osd_sign;     /* 1: draw it, -1: only where the recording says how it was flown, 0: never; OSD_FONT_*; 1: without the record switch's sign (osd_burn.h) */
     const char  *osd_conf;              /* the OSD's fine settings (osd_look.h), NULL: none */
     int          hide;                  /* 0 as received, 1 as "Hide", 2 as "Hide rows" */
     uint32_t     bitrate;               /* 0: venc_bitrate() */

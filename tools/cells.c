@@ -6,7 +6,13 @@
  *   cells info OFDM_0001.cells [OFDM_0001_2.cells ...]
  *   cells video [options] -o out.mp4 OFDM_0001.cells [OFDM_0001_2.cells ...]
  *     -o FILE     made by ffmpeg (in the PATH); "-": y4m to the standard output instead, for a program of your own
- *     --osd       draw the flight controller's letters and digits, as the goggles do
+ *     --osd       draw the OSD and the HUD as they were on the screen in flight, where the recording says it (view/cells_hud.h);
+ *                 of an older one only the flight controller's letters and digits
+ *     --layout F  with an older one: F is the osd.conf of the flight, and the OSD is drawn by it, with a layout's blades (the
+ *                 strip not: what it shows was not kept). What is not known is not drawn, or stands as "--"
+ *     --osd-font NAME, --hud-size small|medium|large|xlarge, --channel R5   with --layout: the settings then ("Betaflight
+ *                 font", medium, not known)
+ *     --battery F with --layout: health.csv of the goggles, for their battery at the time of each picture
  *     --native    the picture's own pixels (720p60: 960x720, 540p: 720x536, with wide pixels) instead of 16:9
  *     --crf N     quality of the video, lower is better (default 16)
  *     --soften    draw doubted blocks softer, as the goggles' setting does (needs its marks in the recording)
@@ -21,6 +27,10 @@
  * Every picture gets the place its time asks for, at the camera's rate (60 pictures a second, 90 for 540p90, 30 for
  * 1080p30: what the record says, else its mode's); where one is missing the last one stands. */
 #include "cells_read.h"
+#include "cells_scale.h"
+#include "ofdm_channels.h"
+#include "osd_burn.h"
+#include "settings.h"
 #include "look.h"
 #include "ofdm_blocks.h"
 #include "ofdm_conceal.h"
@@ -39,9 +49,9 @@
 static cells_in_t I;
 
 /* as the viewer's draw_osd_rows */
-static void draw_osd(uint8_t *y, const ofdm_mode_t *m, const cells_rec_t *h) {
+static void draw_osd(uint8_t *y, int w, int hh, const cells_rec_t *h) {
     if (!h->osd_cols || !h->osd_rows) return;
-    const int cw = m->w / h->osd_cols, ch = m->h / h->osd_rows;
+    const int cw = w / h->osd_cols, ch = hh / h->osd_rows;
     int s = cw / 6 < ch / 8 ? cw / 6 : ch / 8;
     if (s < 1) s = 1;
     for (int r = 0; r < h->osd_rows; r++)
@@ -50,8 +60,77 @@ static void draw_osd(uint8_t *y, const ofdm_mode_t *m, const cells_rec_t *h) {
             memcpy(&v, (const uint8_t *)h + h->osd_at + 2u * ((size_t)r * h->osd_cols + (size_t)c), 2);
             if (!((v >= '0' && v <= '9') || (v >= 'A' && v <= 'Z') || (v && v < 128 && strchr(".:-/%()+=", v)))) continue;
             const char t[2] = { (char)v, 0 };
-            hud_text_rim(y, m->w, m->h, m->w, c * cw + (cw - 5 * s) / 2, r * ch + (ch - 7 * s) / 2, s, t, 235);
+            hud_text_rim(y, w, hh, w, c * cw + (cw - 5 * s) / 2, r * ch + (ch - 7 * s) / 2, s, t, 235);
         }
+}
+
+/* ---- the OSD as it was flown ---- */
+static struct {
+    const char *conf, *channel, *battery;           /* the options; conf NULL: only what the recording says */
+    int font, size;
+    char text[OSD_CONF_MAX];
+    osd_look_t look;
+    struct { uint64_t us; int pct; } *batt;
+    int n_batt;
+    osd_telem_hold_t telem;
+    armed_t armed;
+    float avg;
+    uint64_t avg_at, step_at, packets;
+    cells_hud_t hud;
+} F = { .font = OSD_FONT_ALL, .size = 1 };
+
+static int flown_open(void) {
+    size_t n = 0;
+    uint8_t *t = osd_read_whole(F.conf, &n);
+    if (!t || n >= CELLS_HUD_TEXT) { fprintf(stderr, "cells: %s cannot be read\n", F.conf); free(t); return -1; }
+    memcpy(F.text, t, n);
+    free(t);
+    F.look = OSD_LOOK_DEFAULT;
+    osd_look_read(&F.look, F.text);
+    if (!F.battery) return 0;
+    FILE *f = fopen(F.battery, "r");
+    if (!f) { perror(F.battery); return -1; }
+    char l[600];
+    while (fgets(l, sizeof l, f)) {
+        unsigned long long s;
+        int pct;
+        if (sscanf(l, "%llu,%*[^,],tick,%d,", &s, &pct) != 2) continue;
+        void *const more = realloc(F.batt, (size_t)(F.n_batt + 1) * sizeof *F.batt);
+        if (!more) break;
+        F.batt = more;
+        F.batt[F.n_batt].us = s * 1000000u; F.batt[F.n_batt++].pct = pct;
+    }
+    fclose(f);
+    return 0;
+}
+/* A block for a record that has none, by --layout: from its OSD and its times, five times a second as on the goggles */
+static void flown_step(const cells_rec_t *h) {
+    const uint64_t now = h->t_us;
+    ofdm_osd_t o;
+    cells_osd(h, &o);
+    o.packets = ++F.packets;
+    const int armed = armed_step(&F.armed, &o, 1, now);
+    if (F.hud.size && now >= F.step_at && now - F.step_at < 200000u) return;
+    F.step_at = now;
+    osd_telem_step(&F.telem, &o, now);
+    const osd_telem_t *const t = &F.telem.t;
+    if (!bt_has(t, BT_CELL)) F.avg_at = 0;
+    else {                                          /* as hud.c */
+        if (!F.avg_at || now - F.avg_at > 5000000u) F.avg = t->v[BT_CELL];
+        else F.avg += (1.0f - expf(-(float)(now - F.avg_at) * 1e-7f)) * (t->v[BT_CELL] - F.avg);
+        F.avg_at = now;
+    }
+    int pct = -1;                                   /* a line every 30 s */
+    for (int i = 0; i < F.n_batt; i++) if (F.batt[i].us <= h->unix_us && h->unix_us - F.batt[i].us < 45000000u) pct = F.batt[i].pct;
+    hc_in_t c = { .look = &F.look, .size = F.size, .t = t, .cell_avg = F.avg_at ? F.avg : 0.0f, .locked = 1, .evm10 = HC_EVM_NONE, .signal_db = -1000,
+                  .channel = F.channel, .tag = !h->engine ? "" : h->engine == 1 + OFDM_ENGINE_E3T ? "E3T" : "DSP", .batt_pct = pct,
+                  .armed = armed, .rec = 1, .turn = (unsigned)(now / 1200000u) };
+    for (int i = 0; F.channel && i < OFDM_NUM_CH; i++) if (!strcmp(OFDM_CH[i].label, F.channel)) c.freq = OFDM_CH[i].freq_mhz;
+    memset(&F.hud, 0, sizeof F.hud);
+    cells_hud_of_blades(&F.hud, &c);
+    F.hud.shown = OSD_BLADES(F.look.layout) ? CELLS_HUD_BLADES : CELLS_HUD_NONE;
+    F.hud.osd = 1; F.hud.osd_font = (uint8_t)F.font; F.hud.sign = 1;
+    (void)cells_hud_seal(&F.hud, F.text);
 }
 
 static int info(void) {
@@ -88,10 +167,11 @@ static int info(void) {
     return n ? 0 : 1;
 }
 
-static FILE *to_ffmpeg(const char *out, const ofdm_mode_t *m, int native, const char *crf, pid_t *pid) {
+static FILE *to_ffmpeg(const char *out, const ofdm_mode_t *m, int native, int square, const char *crf, pid_t *pid) {
     int p[2];
     char vf[160];
-    if (native) snprintf(vf, sizeof vf, "setsar=%d/%d", 16 * m->h, 9 * m->w);
+    if (square) snprintf(vf, sizeof vf, "setsar=1");
+    else if (native) snprintf(vf, sizeof vf, "setsar=%d/%d", 16 * m->h, 9 * m->w);
     else snprintf(vf, sizeof vf, "scale=%d:%d:flags=lanczos:in_range=full:out_range=full,setsar=1", (m->h * 16 / 9 + 1) & ~1, m->h);
     if (pipe(p)) return NULL;
     *pid = fork();
@@ -130,13 +210,17 @@ static void symbols_only(uint8_t *c, size_t n) {
 }
 
 static int video(const char *out, int osd, int native, int soften, int conceal, const char *crf, int plain, int odd_rows, const look_t *look) {
-    static uint8_t cells[OFDM_MAX_STREAM + 64], Y[OFDM_MAX_W * OFDM_MAX_H], UV[OFDM_MAX_W * OFDM_MAX_H / 2], P[OFDM_MAX_W * OFDM_MAX_H / 2];
+    static uint8_t cells[OFDM_MAX_STREAM + 64], YO[CELLS_SCALE_W * OFDM_MAX_H], UVO[CELLS_SCALE_W * OFDM_MAX_H / 2], Y[OFDM_MAX_W * OFDM_MAX_H], UV[OFDM_MAX_W * OFDM_MAX_H / 2], P[CELLS_SCALE_W * OFDM_MAX_H / 2];
     const cells_rec_t *h;
     const ofdm_mode_t *m = NULL;
     cells_grid_t g = { 0 };
     FILE *f = NULL;
     pid_t pid = 0;
     size_t ny = 0;
+    int ow = 0;                         /* the width written: square dots already where the OSD is drawn as flown, unless --native */
+    static osd_burn_t burn;
+    static cells_hud_t hud;
+    const uint8_t *y = Y, *uv = UV;
     long long want, made = 0, real = 0;
     ofdm_hide_t hide;
     if (ofdm_hide_init(&hide) < 0) return 1;
@@ -151,13 +235,16 @@ static int video(const char *out, int osd, int native, int soften, int conceal, 
         if (!m) {
             m = is;
             g.T = cells_period_us(h, m);
-            ny = (size_t)m->w * (size_t)m->h;
-            f = strcmp(out, "-") ? to_ffmpeg(out, m, native, crf, &pid) : stdout;
+            const int square = osd && !native && (F.conf || cells_hud(h, &hud));
+            ow = square ? cells_scale_w(m->w) : m->w;
+            if (square) { y = YO; uv = UVO; }
+            ny = (size_t)ow * (size_t)m->h;
+            f = strcmp(out, "-") ? to_ffmpeg(out, m, native, square, crf, &pid) : stdout;
             if (!f) { perror(out); return 1; }
-            fprintf(f, "YUV4MPEG2 W%d H%d F%u:1000 Ip A%d:%d C420jpeg XCOLORRANGE=FULL\n", m->w, m->h, cells_rate_1000(g.T), 16 * m->h, 9 * m->w);
+            fprintf(f, "YUV4MPEG2 W%d H%d F%u:1000 Ip A%d:%d C420jpeg XCOLORRANGE=FULL\n", ow, m->h, cells_rate_1000(g.T), square ? 1 : 16 * m->h, square ? 1 : 9 * m->w);
         }
         want = cells_place(&g, (double)h->t_us);
-        for (; made < want && !ferror(f); made++) { fprintf(f, "FRAME\n"); fwrite(Y, 1, ny, f); fwrite(P, 1, ny / 2, f); }     /* the last one stands */
+        for (; made < want && !ferror(f); made++) { fprintf(f, "FRAME\n"); fwrite(y, 1, ny, f); fwrite(P, 1, ny / 2, f); }     /* the last one stands */
         cells_back(h, m, cells, soften || conceal);
         const int marks = cells_marks_of(h, plain);
         if (marks == OFDM_CONCEAL_SYMBOLS) symbols_only(cells, h->n_cells);
@@ -170,9 +257,21 @@ static int video(const char *out, int osd, int native, int soften, int conceal, 
             if (conceal) ofdm_conceal_row(&cc, cells + at, left < rc ? left : rc, r, Y + (size_t)(8 * r) * (size_t)m->w, UV + (size_t)(4 * r) * (size_t)m->w, m->w);
             if (look && look->on) look_rows(look, Y + (size_t)(8 * r) * (size_t)m->w, UV + (size_t)(4 * r) * (size_t)m->w, m->w, m->w, 8);
         }
-        if (osd) draw_osd(Y, m, h);
-        for (size_t i = 0; i < ny / 4; i++) { P[i] = UV[2 * i]; P[ny / 4 + i] = UV[2 * i + 1]; }
-        fprintf(f, "FRAME\n"); fwrite(Y, 1, ny, f); fwrite(P, 1, ny / 2, f);
+        const int wide = y == YO;
+        if (wide) cells_scale(Y, UV, m->w, m->w, 0, m->h, YO, UVO, ow, 0);
+        if (osd) {
+            const int has = cells_hud(h, &hud);
+            uint8_t *const dy = wide ? YO : Y, *const duv = wide ? UVO : UV;
+            if (!has && F.conf) { flown_step(h); hud = F.hud; }
+            if (has || F.conf) {
+                ofdm_osd_t o;
+                cells_osd(h, &o);
+                if (osd_burn_begin_flown(&burn, ow, m->h, &o, F.conf, &hud)) osd_burn_rows(&burn, dy, duv, ow, &o, 0, m->h);
+                if (osd_burn_hud(&burn, &hud, ow, m->h, FLOWN_FULL_601)) flown_rows(&burn.over, dy, duv, ow, 0, m->h);
+            } else draw_osd(dy, ow, m->h, h);
+        }
+        for (size_t i = 0; i < ny / 4; i++) { P[i] = uv[2 * i]; P[ny / 4 + i] = uv[2 * i + 1]; }
+        fprintf(f, "FRAME\n"); fwrite(y, 1, ny, f); fwrite(P, 1, ny / 2, f);
         made++; real++;
         if (ferror(f)) { fprintf(stderr, "cells: cannot write the video\n"); break; }
     }
@@ -195,6 +294,18 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--crf") && i + 1 < argc) crf = argv[++i];
         else if (!strcmp(argv[i], "--osd")) osd = 1;
+        else if (!strcmp(argv[i], "--layout") && i + 1 < argc) { F.conf = argv[++i]; osd = 1; }
+        else if (!strcmp(argv[i], "--channel") && i + 1 < argc) F.channel = argv[++i];
+        else if (!strcmp(argv[i], "--battery") && i + 1 < argc) F.battery = argv[++i];
+        else if ((!strcmp(argv[i], "--osd-font") || !strcmp(argv[i], "--hud-size")) && i + 1 < argc) {
+            static const char *const FONT[] = { OSD_FONT_LABELS }, *const SIZE[] = { "small", "medium", "large", "xlarge" };
+            const int font = argv[i][2] == 'o', n = font ? (int)(sizeof FONT / sizeof *FONT) : 4;
+            int k = 0;
+            for (i++; k < n && strcasecmp(argv[i], font ? FONT[k] : SIZE[k]); k++) {}
+            if (k == n) i = argc;
+            else if (font) F.font = k;
+            else F.size = k;
+        }
         else if (!strcmp(argv[i], "--native")) native = 1;
         else if (!strcmp(argv[i], "--soften")) soften = 1;
         else if (!strcmp(argv[i], "--hide")) hide = 1;
@@ -212,10 +323,12 @@ int main(int argc, char **argv) {
     const int do_info = argc > 1 && !strcmp(argv[1], "info"), do_video = argc > 1 && !strcmp(argv[1], "video") && out;
     if (i >= argc || (!do_info && !do_video)) {
         fprintf(stderr, "cells info FILE...\ncells video [--osd] [--native] [--soften] [--hide|--hide-rows] [--odd-rows] [--marks signs|symbols|cells] [--crf 16]\n"
+                        "            [--layout osd.conf [--osd-font NAME] [--hud-size small|medium|large|xlarge] [--channel R5] [--battery health.csv]]\n"
                         "            [--look natural|vivid|night|sun] [--brightness -40..40] [--contrast 50..150] [--saturation 0..200] [--gamma 60..160] [--warmth -10..10] -o out.mp4 FILE...\n");
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
+    if (F.conf && flown_open() < 0) return 1;
     if (cells_in_open(&I, argv + i, argc - i) < 0) return 1;
     ofdm_blocks_init();
     look_t look;

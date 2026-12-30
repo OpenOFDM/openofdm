@@ -11,6 +11,10 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   flight and link figures out of Betaflight's OSD; its warnings stay.
 - **Arrange it yourself** on [openofdm.org](https://openofdm.org), goggles on USB: drag every element of Betaflight's OSD to another place, and every
   figure of the layouts into another line, out of it, or away.
+- **Lossless recordings keep the OSD you flew with** (tested on a computer, not yet on the goggles): every picture of a `.cells` file now also says
+  how the OSD was drawn and what the HUD over it showed (some 0.7 KB). The player on the goggles, *Export MP4* and `tools/cells.c --osd` draw
+  that: the layout, its colours and figures, the strip, the warnings, the characters, whatever is set today. Recordings made before
+  are shown as until now; `tools/cells.c --layout osd.conf` draws one of them with a layout given by hand.
 - **The OSD page is short now**: layout, colours, size, and *More* for everything it had before.
 
 - **OpenOFDM stays on until you leave it** (tried on the Goggles 3 without a VTX, not flown, not on the N3): BACK in the picture no longer gives the radio back to DJI. The channel

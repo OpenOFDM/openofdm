@@ -229,12 +229,14 @@ On [openofdm.org/settings](https://openofdm.org/settings) (OSD layout) you drag 
 - The aircraft's figures are read out of **Betaflight's OSD**: what is not switched on there is not shown. Put *Average cell voltage* on it
   for the bars. With INAV or ArduPilot only the links and the goggles' battery are shown, and their OSD is not changed.
 - What a layout shows is taken out of the OSD in the goggles, and what else stands in the lower corners moves up. The page after a
-  flight stays whole. Recordings: DJI's recorder has the screen as you see it; `.cells`, the player and the export keep the whole OSD.
+  flight stays whole. Recordings: DJI's recorder has the screen as you see it; a `.cells` file keeps the whole OSD
+  and what the screen looked like, and the player and the export show it so, whatever is set by then. Files made before that show the whole OSD.
 - The setting **HUD size** counts for the layouts too; **HUD** and **HUD position** only for the strip.
 - Two elements at one place: the later one takes the next free line. The page after a flight is not rearranged.
 
 What is hidden is missing in the goggles and in what they record from the screen (DJI's recorder). Lossless recordings
-(`.cells`) keep the OSD as it was received, and the record switch works as before.
+(`.cells`) keep the OSD as it was received, with the settings it was shown with: played or exported, what was hidden stays hidden.
+The record switch works as before.
 
 ## Tester Logs
 

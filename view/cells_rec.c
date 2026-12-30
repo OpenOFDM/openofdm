@@ -6,6 +6,7 @@
 #include "cells_rec.h"
 #include "cells_file.h"
 #include "cells_list.h"
+#include "osd_font_file.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -56,7 +57,7 @@ static uint64_t clock_us(clockid_t c) {
 }
 
 static pthread_mutex_t meta_mu = PTHREAD_MUTEX_INITIALIZER;
-static cells_meta_t g_meta = { -1, -1, "" };
+static cells_meta_t g_meta = { .marks = -1, .engine = -1 };
 
 void cells_rec_meta(int marks, int engine, const char *image) {
     pthread_mutex_lock(&meta_mu);
@@ -66,7 +67,34 @@ void cells_rec_meta(int marks, int engine, const char *image) {
     pthread_mutex_unlock(&meta_mu);
 }
 
+static pthread_mutex_t hud_mu = PTHREAD_MUTEX_INITIALIZER;
+static cells_hud_t g_hud;               /* the HUD's thread's */
+static unsigned g_hud_n;                /* atomic: counts them */
+
+void cells_rec_hud(const cells_hud_t *b) {
+    pthread_mutex_lock(&hud_mu);
+    g_hud = *b;
+    pthread_mutex_unlock(&hud_mu);
+    __atomic_fetch_add(&g_hud_n, 1u, __ATOMIC_RELEASE);
+}
+
 /* ---- the decoder's thread ---- */
+/* The block for a picture with this OSD, NULL: none. The last one again while the HUD's thread writes a new one */
+static const cells_hud_t *hud_now(const ofdm_osd_t *osd) {
+    static cells_hud_t b;
+    static unsigned have;
+    const unsigned n = __atomic_load_n(&g_hud_n, __ATOMIC_ACQUIRE);
+    const uint32_t fc = osd ? osd_fc_of(osd->status, osd->have_status) : 0u;
+    int new = 0;
+    if (n != have && pthread_mutex_trylock(&hud_mu) == 0) {
+        b = g_hud;
+        pthread_mutex_unlock(&hud_mu);
+        have = n; new = 1;
+    }
+    if (b.size && (new || b.fc != fc)) { b.fc = fc; b.sum = cells_hud_sum(&b); }
+    return b.size ? &b : NULL;
+}
+
 static void pack(const uint8_t *cells, size_t n, const ofdm_mode_t *mode, const ofdm_osd_t *osd) {
     const uint64_t t = clock_us(CLOCK_MONOTONIC);
     const int cols = osd && osd->cols > 0 && osd->cols <= OFDM_OSD_COLS ? osd->cols : 0;
@@ -86,6 +114,8 @@ static void pack(const uint8_t *cells, size_t n, const ofdm_mode_t *mode, const 
     pthread_mutex_lock(&meta_mu);
     meta = g_meta;
     pthread_mutex_unlock(&meta_mu);
+    const cells_hud_t *const hud = hud_now(osd);
+    meta.hud = hud; meta.hud_n = hud ? hud->size : 0u;
     head += cells_put(C.ring + at, mode, cells, n, rows ? &osd->cell[0][0] : NULL, OFDM_OSD_COLS, cols, rows, seq, t,
                       clock_us(CLOCK_REALTIME), &meta);
     __atomic_store_n(&C.head, head, __ATOMIC_RELEASE);

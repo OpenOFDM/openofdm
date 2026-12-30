@@ -151,6 +151,7 @@ typedef struct {
     look_t       look;
     int          osd, chars, sign, hide, shape;     /* shape: the setting aspect; a 4:3 camera has black at its sides unless it is 0 */
     int          dw, osd_on;            /* the width of the picture on the panel; o is to be drawn */
+    int          hud_on;                /* and the HUD that was over it, on the whole panel */
     ofdm_osd_t   o;
     char         osd_conf[300];
     screen_buf_t *to;
@@ -176,7 +177,7 @@ static void pic_settings(pic_t *p) {
     const char *cfg = getenv("TG_CONFIG_FILE"), *data = getenv("TG_DATA_DIR");
     ofdm_settings_t set;
     ofdm_settings_read(cfg && *cfg ? cfg : TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE, &set);
-    p->osd = set.osd; p->chars = set.osd_font; p->sign = set.rec_switch; p->hide = set.conceal;
+    p->osd = set.osd ? 1 : -1; p->chars = set.osd_font; p->sign = set.rec_switch; p->hide = set.conceal;
     p->shape = set.aspect;
     p->cc.whole_rows = set.conceal > 1;
     look_build(&p->look, &set.look_set);
@@ -228,6 +229,7 @@ static void out_band(void *a, int b) {
     if (p->look.on) look_rows(&p->look, y, uv, m->w, m->w, SRC_BAND);
     nv12_upscale(y, uv, m->w, m->w, SRC_BAND, buf + dx, c + dx, PLAY_W, p->dw, k);
     if (p->osd_on) osd_burn_rows(p->burn, buf + dx, c + dx, PLAY_W, &p->o, top, k);
+    if (p->hud_on) flown_rows(&p->burn->over, buf, c, PLAY_W, top, k);
     for (int l = 0; l < k; l++) memcpy(p->to->y + (size_t)(top + l) * st, buf + (size_t)l * PLAY_W, PLAY_W);
     for (int l = 0; l < k / 2; l++) memcpy(p->to->uv + (size_t)(top / 2 + l) * st, c + (size_t)l * PLAY_W, PLAY_W);
 }
@@ -238,10 +240,14 @@ static void pic_out(pic_t *p, screen_buf_t *to) {
     p->to = to;
     p->dw = p->shape && ofdm_mode_wide(m, 0) == 0 ? PLAY_H * 4 / 3 : PLAY_W;
     nv12_upscale_prepare(m->w, p->dw);
-    p->osd_on = 0;
+    p->osd_on = p->hud_on = 0;
     if (p->osd) {
+        cells_hud_t hud;
         cells_osd((const cells_rec_t *)(const void *)p->rec, &p->o);
-        p->osd_on = osd_burn_begin(p->burn, p->dw, PLAY_H, &p->o, p->chars, p->sign, p->osd_conf);
+        if (cells_hud((const cells_rec_t *)(const void *)p->rec, &hud)) {      /* as it was flown, whatever is set now */
+            p->osd_on = osd_burn_begin_flown(p->burn, p->dw, PLAY_H, &p->o, p->osd_conf, &hud);
+            p->hud_on = osd_burn_hud(p->burn, &hud, PLAY_W, PLAY_H, FLOWN_TV_601);
+        } else if (p->osd > 0) p->osd_on = osd_burn_begin(p->burn, p->dw, PLAY_H, &p->o, p->chars, p->sign, p->osd_conf);
     }
     par_run(&p->par, out_band, p, m->h / SRC_BAND + (p->beside != NULL));
 }

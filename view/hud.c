@@ -4,6 +4,7 @@
 #endif
 #include "hud.h"
 #include "hud_canopy.h"
+#include "hud_flown.h"
 #include "ofdm_channels.h"
 #include "n3_snr.h"
 #include "screen.h"
@@ -343,7 +344,7 @@ static void canopy_look(void) {
     __atomic_store_n(&g_layout, K.look.layout, __ATOMIC_RELAXED);
 }
 
-static void canopy_view(const hud_in_t *in, const g3h_params_t *p, int evm10, int size, int rec, uint64_t now, hc_view_t *v) {
+static void canopy_view(const hud_in_t *in, const g3h_params_t *p, int evm10, int size, int rec, uint64_t now, hc_view_t *v, cells_hud_t *b) {
     static ofdm_osd_t o;
     pthread_mutex_lock(&g_osd.mu);
     o = g_osd.o;
@@ -369,6 +370,7 @@ static void canopy_view(const hud_in_t *in, const g3h_params_t *p, int evm10, in
         c.ant[c.ants++].used = (int)(p->used >> a & 1u);
     }
     hc_view(v, &c);
+    cells_hud_of_blades(b, &c);
 }
 
 /* The part x0..x1 of the card into the overlay, and only that is told to the UI, which copies no more than that */
@@ -491,6 +493,11 @@ static void *run(void *arg) {
         const int away = screen_is_away();
         if (in.held) held_s = in.held_s;
         const hud_card_t card = away ? (hud_card_t){ 0 } : warn_card_draw_held(&g_cache, w, toast, NULL, held_s)   /* no REC line: DJI's own counter runs */;
+        static cells_hud_t b;                       /* the same for the lossless recording */
+        memset(&b, 0, sizeof b);
+        cells_hud_of_strip(&b, &p);
+        b.osd = set.osd != 0; b.osd_font = (uint8_t)set.osd_font; b.sign = set.rec_switch != 0; b.hud_size = (uint8_t)set.hud_size;
+        cells_hud_of_pills(&b, w, held_s, toast);
         int published;
         if (canopy && !away) {
             static hc_view_t v;                     /* (compared whole) */
@@ -501,7 +508,7 @@ static void *run(void *arg) {
                 for (const char *q = toast; *q; q++) are = (are ^ (uint8_t)*q) * 16777619u;
                 are = ((are ^ (w & ~(unsigned)WARN_SIGNAL)) * 16777619u ^ (unsigned)(w & WARN_HELD ? held_s : 0)) * 16777619u | 1u;
             }
-            canopy_view(&in, &p, shown.evm10, set.hud_size, word == REC_RUNS || word == REC_CELLS, now, &v);
+            canopy_view(&in, &p, shown.evm10, set.hud_size, word == REC_RUNS || word == REC_CELLS, now, &v, &b);
             published = canopy_show(&out, &v, &card, are, now);
         } else {
             K.up = 0;
@@ -509,6 +516,10 @@ static void *run(void *arg) {
         }
         __atomic_store_n(&g_canopy, canopy && !away && published ? set.hud_size : -1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_battery, !away && published && (g_cache.main_valid || K.look.layout == OSD_LAYOUT_CANOPY) && batt.pct >= 0, __ATOMIC_RELAXED);
+        b.shown = away || !published ? CELLS_HUD_NONE : canopy ? CELLS_HUD_BLADES : CELLS_HUD_STRIP;
+        char look[OSD_CONF_MAX];
+        if (osd_look_write(&K.look, look, sizeof look) >= (int)sizeof look || !cells_hud_seal(&b, look)) b.size = 0;
+        cells_rec_hud(&b);
         if (wait_quit()) break;
     }
     __atomic_store_n(&g_battery, 0, __ATOMIC_RELAXED);

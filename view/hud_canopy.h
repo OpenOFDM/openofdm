@@ -42,6 +42,7 @@ static const hc_theme_t HC_THEME[OSD_COLOURS] = {
 /* ---- what the blades say ---- */
 enum { HC_ICON_NONE, HC_ICON_DRONE, HC_ICON_GOGGLES };
 #define HC_ANTS 4
+#define HC_EVM_NONE 1000                /* hc_in_t evm10: not known (a recording drawn without it): no bar for it */
 typedef struct { int is; char value[12], unit[6]; int alert; } hc_figure_t;     /* is: HV_*. alert 1 the theme's warn, 2 its crit */
 typedef struct { int is; char name[8]; int lit, segs, accent, alert; } hc_track_t;      /* is 0: none */
 typedef struct { int is; char text[20]; int alert; } hc_word_t;
@@ -143,7 +144,7 @@ static inline void hc_bar(const hc_in_t *in, const osd_telem_t *t, int v, int al
     } else if (v == HV_SAG && cell && in->cell_avg > 2.5f)  /* how far it is under its own average: 0.5 V all of it */
         *b = (hc_track_t){ .is = v, .name = "SAG", .segs = 20, .accent = 1, .lit = hc_lit((in->cell_avg - t->v[BT_CELL]) / 0.5f, 20) };
     else if (v == HV_LINK && bt_has(t, BT_LQ)) *b = (hc_track_t){ .is = v, .name = "RC LQ", .segs = 20, .lit = hc_lit(t->v[BT_LQ] / 100.0f, 20) };
-    else if (v == HV_QUALITY) {     /* the picture's data, -8 dB (noise) to -24 dB; amber and red where it breaks up (hud_warn.h, hud_link_bars) */
+    else if (v == HV_QUALITY && in->evm10 < HC_EVM_NONE) {     /* the picture's data, -8 dB (noise) to -24 dB; amber and red where it breaks up (hud_warn.h, hud_link_bars) */
         const float level = link ? ((float)-in->evm10 / 10.0f - 8.0f) / 16.0f : 0.0f;
         *b = (hc_track_t){ .is = v, .name = "VIDEO", .segs = 12, .accent = 1, .lit = hc_lit(level, 12), .alert = !link || in->evm10 < -160 ? 0 : in->evm10 < -140 ? 3 : 4 };
     } else if (v == HV_GOGGLES && in->batt_pct >= 0)
@@ -170,7 +171,7 @@ static inline void hc_view(hc_view_t *v, const hc_in_t *in) {
             const int is = slot[HV_ZONE[3 + r] + i];
             hc_word_t *const w = &s->row[r][m];
             hc_figure_t f = { 0 };
-            if (is == HV_ANTENNAS) { w->is = is; m++; continue; }
+            if (is == HV_ANTENNAS) { if (in->ants > 0) { w->is = is; m++; } continue; }
             if (!is || !hc_say(in, t, hc_instead(k, t, is), alert, &f)) continue;
             w->is = f.is; w->alert = f.alert;
             if (is == HV_SATS) snprintf(w->text, sizeof w->text, "SAT %s", f.value);

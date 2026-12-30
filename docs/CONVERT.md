@@ -6,7 +6,8 @@ there and play on a Mac; the longer one (569 MB, a 70 s video) took between two 
 view of the goggles running beside it. N3: nothing tried.
 On a computer, `tools/cells2video.py` does the same job.
 
-What it does: reads `OFDM_nnnn.cells` from the card, hides broken blocks as *Glitch cleanup* is set, draws the OSD in,
+What it does: reads `OFDM_nnnn.cells` from the card, hides broken blocks as *Glitch cleanup* is set, draws the OSD and the HUD in
+as they were in flight (the recording says it, `view/cells_hud.h`; one made before that gets the OSD as it is set now),
 makes the pixels square, encodes, and writes the video next to the recording. The recording is only ever read.
 
 ## Try it

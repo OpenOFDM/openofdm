@@ -143,7 +143,7 @@ int convert_main(int argc, char **argv) {
         if (swept) fprintf(stderr, "convert: %d unfinished video files of before deleted\n", swept);
         ofdm_settings_t set;
         ofdm_settings_read(cfg, &set);
-        if (osd < 0) osd = set.osd;
+        if (osd < 0) osd = set.osd ? 1 : -1;
         if (hide < 0) hide = set.conceal;
         for (int e = 0; e < 2 && enc[e]; e++) {
             const int avc = enc[e]->codec == MOV_AVC;

@@ -220,8 +220,12 @@ static int picture(work_t *w, const cells_rec_t *h) {
     par_run(&w->par, scale_band, w, (m->h + BAND - 1) / BAND);
     if (w->c->osd) {
         ofdm_osd_t o;
+        cells_hud_t hud;
         cells_osd(h, &o);
-        osd_burn(w->burn, w->oy, w->ouv, w->ow, w->ow, m->h, &o, w->c->osd_font, w->c->osd_sign, w->c->osd_conf);
+        if (cells_hud(h, &hud)) {       /* as it was flown, whatever is set now */
+            if (osd_burn_begin_flown(w->burn, w->ow, m->h, &o, w->c->osd_conf, &hud)) osd_burn_rows(w->burn, w->oy, w->ouv, w->ow, &o, 0, m->h);
+            if (osd_burn_hud(w->burn, &hud, w->ow, m->h, w->c->enc->limited ? FLOWN_TV_709 : FLOWN_FULL_601)) flown_rows(&w->burn->over, w->oy, w->ouv, w->ow, 0, m->h);
+        } else if (w->c->osd > 0) osd_burn(w->burn, w->oy, w->ouv, w->ow, w->ow, m->h, &o, w->c->osd_font, w->c->osd_sign, w->c->osd_conf);
     }
     w->now.us_draw += us_now() - t1;
     return 0;
