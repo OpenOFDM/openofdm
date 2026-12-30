@@ -64,7 +64,7 @@ Goggles 3, 2026-12-30, 348 pictures of a real 720p60 recording, by the converter
 
 From the menu and the card, the second state: OFDM_0087, 6138 pictures (102 s, 1.06 GB) in 105 s, with a live view of the goggles running
 over USB. Such a view takes much of the processor: with it the last state needed 17 to 21 ms a picture. The last state, without it:
-OFDM_0086, 381 MB, some 2210 pictures (37 s) in 26 s, 11.8 ms a picture (from the encoder's clock in the kernel log). While it runs, a
+OFDM_0086, 381 MB, 2199 pictures (36.7 s) in 26.2 s, 11.9 ms a picture (from the encoder's clock in the kernel log). While it runs, a
 line every 10 s in `open_ofdm.log` tells its pace, the temperature and how busy the processor is.
 
 What is left is the processor: some 20 ms of its time a picture, and DJI's own programs keep about one of the four cores busy. Scaling each
