@@ -45,12 +45,12 @@ int main(void) {
     CHECK(same(&s, &plain));
     CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
     CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && s.fw_k2_early);
-    CHECK(s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
+    CHECK(!s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     CHECK(plain.lr_snow == (TG_TUNE_LAYOUT == 2 ? 1 : 0) && !plain.agc_over_v2 && !plain.lr_grey_chroma && !plain.bc_defer);
     CHECK(!plain.screen_noclean && !plain.dec_split && !plain.conceal_fast && !plain.fw_k2_early && !plain.genlock_fast && !plain.vfp_snap);
     /* a key of its own wins over the profile, wherever it is in the file */
-    s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\ngenlock_fast=0\nfw_k2_early=0\n");
-    CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log && !s.genlock_fast && !s.fw_k2_early);
+    s = both("engine=DSP ultra\n", "pll_ahead=250\nprofile=racing\nrace_log=1\ngenlock_fast=1\nfw_k2_early=0\n");
+    CHECK(s.profile_engine && s.pll_ahead == 250 && s.race_log && s.genlock_fast && !s.fw_k2_early);
     s = both("engine=DSP ultra\n", "profile=racing\nlat_prio=0\n");
     CHECK(!s.lat_prio && s.pll_ahead == 250);           /* without lat_prio the margin is 250 again */
 
@@ -59,7 +59,7 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine);
     CHECK(s.race == 1 && !s.direct && !s.pll_lock && !s.inline_row && s.early && s.match && s.lat_pin && s.lat_irq && !s.lat_prio);
     CHECK(s.panel_rows && s.pll_ahead == 250);
-    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
+    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && !s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     s = both("engine=DSP race\nearly=0\n", "profile=normal\n");
     CHECK(!s.early);                                    /* the menu's early (read before the profile) still wins */
     s = both("engine=DSP race\n", "profile=normal\ndirect=1\n");
@@ -68,7 +68,7 @@ int main(void) {
     /* long range: the 32-symbol engines, never the search page */
     s = both("engine=DSP (recommended)\n", "profile=long_range\n");
     CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine);
-    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && s.genlock_fast && !s.vfp_snap);
+    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && !s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP 16-bit (test)\n", "profile=long_range\n");
     CHECK(s.profile_engine && s.bits16 && s.fly_keep && s.hold == -1);
     s = both("", "profile=long_range\n");                /* no engine in the menu's file: DSP (recommended) */

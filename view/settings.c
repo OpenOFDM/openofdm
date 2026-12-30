@@ -98,7 +98,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->fw_k2_early = 1;
-        s->genlock_fast = 1;
+        s->genlock_fast = 0;    /* #239 / b1339f4: default off until genlock_fast + pll_pull_ppm=1500 passes live */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         s->pll_pct = 95;
@@ -109,7 +109,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->early = s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->lat_match = s->lat_prio = 0;
-        s->genlock_fast = 1;    /* #215 fixed: gl_second() learns req (~3.63 ms) in buffered mode too */
+        s->genlock_fast = 0;    /* #239 / 2597b2a: default off until genlock_fast + pll_pull_ppm=1500 passes live */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         break;
@@ -119,7 +119,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->fly_keep = s->soft_reacq = s->hide_odd = 1;
-        s->genlock_fast = 1;    /* #215 fixed: gl_second() learns req (~3.63 ms) in buffered mode too */
+        s->genlock_fast = 0;    /* #239 / 2597b2a: default off until genlock_fast + pll_pull_ppm=1500 passes live */
         s->vfp_snap = 0;
         s->vfp_step = 32;
         s->lost = 0;
