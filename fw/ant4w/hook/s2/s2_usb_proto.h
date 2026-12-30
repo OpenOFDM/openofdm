@@ -43,6 +43,7 @@
 #define S2_USB_OP_RFIC_DUMP          27u /* a0=port(0/1), a1=bank(0..15) -> extra_len=128 (regs 0x00..0x7f) */
 #define S2_USB_OP_REACQ              28u /* mid-stream EP1 OUT while DEMOD_STREAM runs: search anew in the ring (CP acquire,
                                               * demodulator restart, gain back), no retune; images before it ignore it */
+#define S2_USB_OP_ANT_SIDES_LIVE     29u /* mid-stream EP1 OUT (VBI gap): switch 6-ant fold-out/headband mux (0x5200c818) or 0xff=VBI pulse */
 
 /* S2_USB_OP_FFT_STREAM a0 feature flags */
 #define S2_FFT_FLAG_CMUL             (1u << 8)  /* chain stock OP_CMUL_CONJ after FFT */

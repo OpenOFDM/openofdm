@@ -72,6 +72,7 @@ static inline void midstream_ctl_init(struct midstream_agc *agc)
     agc->pending_slip  = 0;
     agc->stop_req      = 0u;
     agc->reacq_req     = 0u;
+    s2_l1c_async_reset(&g_s2_l1c_q, s2_amt_lite_active() ? 1u : 0u);
     g_usb.ep1_out_done = 0u;
     if (!g_usb.ep1_out_busy) {
         (void)s2_dwc3_bulk_rx_arm(&g_usb, 1024u);
@@ -80,6 +81,9 @@ static inline void midstream_ctl_init(struct midstream_agc *agc)
 
 static inline void midstream_ctl_poll(struct midstream_agc *agc)
 {
+    if (g_s2_l1c_q.enabled) {
+        (void)s2_l1c_async_poll(&g_s2_l1c_q);
+    }
     if (!s2_amt_lite_active() && agc->strobe_active &&
         (uint32_t)(cm7_cycles() - agc->strobe_t0) >= agc->strobe_cyc) {
         s2_l1c_tramp_set_ctl(0xadu);
@@ -97,8 +101,12 @@ static inline void midstream_ctl_poll(struct midstream_agc *agc)
                 int16_t  gain_db   = (int16_t)(int32_t)mc.a1;
                 uint32_t strobe_ms = mc.a2; /* 0 = hardware one-shot 0x000100ac (recommended!), 1..50 = timed */
                 if (s2_amt_lite_active()) {
-                    (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, ant_mask,
-                                               (uint32_t)(int32_t)gain_db, (uint32_t)(int32_t)gain_db);
+                    if (g_s2_l1c_q.enabled) {
+                        s2_l1c_async_enqueue_gain(&g_s2_l1c_q, ant_mask, (int32_t)gain_db, (int32_t)gain_db, 1);
+                    } else {
+                        (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, ant_mask,
+                                                   (uint32_t)(int32_t)gain_db, (uint32_t)(int32_t)gain_db);
+                    }
                 } else {
                     s2_l1c_set_ant_gain_db(ant_mask, gain_db);
                     if (S2_REG32(S2_L1C_AMT_SCHED_HOOK) == S2_L1C_AMT_SCHED_BR) {
@@ -124,6 +132,15 @@ static inline void midstream_ctl_poll(struct midstream_agc *agc)
                 agc->stop_req = 1u;
             } else if (mc.magic == S2_USB_PROTO_MAGIC && mc.op == S2_USB_OP_REACQ) {
                 agc->reacq_req = 1u;
+            } else if (mc.magic == S2_USB_PROTO_MAGIC && mc.op == S2_USB_OP_ANT_SIDES_LIVE) {
+                if (s2_amt_lite_active() && g_s2_l1c_q.enabled) {
+                    if (mc.a0 <= S2_ANT_SIDES_AS_WAS) {
+                        s2_l1c_async_enqueue_sides(&g_s2_l1c_q, mc.a0);
+                        s2_l1c_async_vbi_pulse(&g_s2_l1c_q);
+                    } else if (mc.a0 == 0xffu) {
+                        s2_l1c_async_vbi_pulse(&g_s2_l1c_q);
+                    }
+                }
             }
         }
         (void)s2_dwc3_bulk_rx_arm(&g_usb, 1024u);
@@ -132,6 +149,9 @@ static inline void midstream_ctl_poll(struct midstream_agc *agc)
 
 static inline uint32_t midstream_ctl_finish(struct midstream_agc *agc)
 {
+    if (g_s2_l1c_q.enabled) {
+        s2_l1c_async_drain(&g_s2_l1c_q, 2000000u);
+    }
     if (s2_amt_lite_active()) {
         agc->strobe_active = 0u;
         return agc->updates;

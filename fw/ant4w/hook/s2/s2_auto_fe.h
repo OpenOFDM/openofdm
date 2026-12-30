@@ -336,6 +336,10 @@ static inline int s2_auto_nco_write_hz(int32_t nco_hz, uint32_t f_adc_hz)
     int64_t step64 = (num >= 0LL) ? s2_sdiv64(num + half, (int64_t)f_adc_hz)
                                   : s2_sdiv64(num - half, (int64_t)f_adc_hz);
     if (s2_amt_lite_active()) {
+        if (g_s2_l1c_q.enabled) {
+            s2_l1c_async_enqueue_nco(&g_s2_l1c_q, (uint32_t)step64);
+            return 0;
+        }
         return s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_NCO, (uint32_t)step64, 0u, 0u);
     }
     S2_REG32(S2_L1C_NCO_STEP_ADDR) = (uint32_t)step64;
@@ -784,9 +788,13 @@ static inline void s2_auto_fe_publish_telem(const struct s2_auto_fe *fe,
     cm7_dsb();
 }
 
-static inline void s2_auto_apply_gain(uint32_t ant_mask, int32_t gain_db)
+static inline void s2_auto_apply_gain_ex(uint32_t ant_mask, int32_t gain_db, int urgent)
 {
     if (s2_amt_lite_active()) {
+        if (g_s2_l1c_q.enabled) {
+            s2_l1c_async_enqueue_gain(&g_s2_l1c_q, ant_mask, gain_db, gain_db, urgent);
+            return;
+        }
         (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, ant_mask,
                                    (uint32_t)gain_db, (uint32_t)gain_db);
         return;
@@ -798,13 +806,27 @@ static inline void s2_auto_apply_gain(uint32_t ant_mask, int32_t gain_db)
     }
 }
 
+static inline void s2_auto_apply_gain(uint32_t ant_mask, int32_t gain_db)
+{
+    s2_auto_apply_gain_ex(ant_mask, gain_db, 1);
+}
+
 /* Independent per-pair RFIC gain update on standalone L1C (port0=0x03: A0/A1, port1=0x0c: A2/A3). */
-static inline void s2_auto_apply_gain_pair(uint32_t pair_mask, int32_t gain_even_db, int32_t gain_odd_db)
+static inline void s2_auto_apply_gain_pair_ex(uint32_t pair_mask, int32_t gain_even_db, int32_t gain_odd_db, int urgent)
 {
     if (s2_amt_lite_active()) {
+        if (g_s2_l1c_q.enabled) {
+            s2_l1c_async_enqueue_gain(&g_s2_l1c_q, pair_mask, gain_even_db, gain_odd_db, urgent);
+            return;
+        }
         (void)s2_amt_lite_rpc_fast(S2_AMT_LITE_SET_GAIN, pair_mask,
                                    (uint32_t)gain_even_db, (uint32_t)gain_odd_db);
     }
+}
+
+static inline void s2_auto_apply_gain_pair(uint32_t pair_mask, int32_t gain_even_db, int32_t gain_odd_db)
+{
+    s2_auto_apply_gain_pair_ex(pair_mask, gain_even_db, gain_odd_db, 1);
 }
 
 static inline void s2_auto_fe_init(struct s2_auto_fe *fe, uint32_t ant_mask)
@@ -1743,6 +1765,7 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
     uint32_t dt = fe->tick_stride ? fe->tick_stride : 1u;
     fe->seq += dt;
     if (fe->acq_cd > 0u) fe->acq_cd = (fe->acq_cd > dt) ? (fe->acq_cd - dt) : 0u;
+    s2_l1c_async_tick(&g_s2_l1c_q);
 
     /* 1. Measure ANT2 & ANT3 RMS/peak and run joint stronger-antenna hysteresis AGC.
      * Note: stock L1C AMT RX gain path (0x7100e7d8..e0 + 0x71203600) applies one scalar gain
@@ -1793,39 +1816,54 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
             const uint32_t rm_mul = fe->fmt_4x8b ? S2_AGC_8B_RMS_MUL : 1u;
             const uint32_t pk_mul = fe->fmt_4x8b ? S2_AGC_8B_PK_MUL  : 1u;
             int chg[4] = { 0, 0, 0, 0 };
+            int urg[4] = { 0, 0, 0, 0 };
             uint32_t why = S2_GSTEP_NONE;
             for (uint32_t a = 0u; a < 4u; a++) {
                 uint32_t ra = rm[a] * rm_mul;
                 uint32_t pa = pk[a] * pk_mul;
                 uint32_t wa = S2_GSTEP_NONE;
+                int32_t prev_g = chs[a]->gain_db;
+                uint32_t prev_l = chs[a]->lna_high;
                 chg[a] = fe->agc_peaks
                        ? s2_agc_ch_tick_peaks_dt_ex(chs[a], ra, ov[a], dt, fe->agc_target_m4db, &wa)
                        : s2_agc_ch_tick_dt_ex(chs[a], ra, pa, dt, fe->agc_target_m4db, &wa);
-                if (chg[a] && wa != S2_GSTEP_NONE) why = wa;
+                if (chg[a]) {
+                    if (wa != S2_GSTEP_NONE) why = wa;
+                    int32_t dg = chs[a]->gain_db - prev_g;
+                    if (dg < 0) dg = -dg;
+                    urg[a] = (fe->state != 2u || prev_l != chs[a]->lna_high || dg > 2 ||
+                              (ov[a] & 0xffffu) >= 3u || (ov[a] >> 16) != 0u || (fe->clip_mask & (1u << a)) != 0u);
+                }
             }
             if (chg[0] || chg[1]) {
-                s2_auto_apply_gain_pair(0x03u, fe->agc_a0.gain_db, fe->agc_a1.gain_db);
+                s2_auto_apply_gain_pair_ex(0x03u, fe->agc_a0.gain_db, fe->agc_a1.gain_db, urg[0] || urg[1]);
                 fe->agc_updates++;
                 if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }
             if (chg[2] || chg[3]) {
-                s2_auto_apply_gain_pair(0x0cu, fe->agc_a2.gain_db, fe->agc_a3.gain_db);
+                s2_auto_apply_gain_pair_ex(0x0cu, fe->agc_a2.gain_db, fe->agc_a3.gain_db, urg[2] || urg[3]);
                 fe->agc_updates++;
                 if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }
         } else {
             uint32_t why = S2_GSTEP_NONE;
+            int32_t prev_g = fe->agc_a2.gain_db;
+            uint32_t prev_l = fe->agc_a2.lna_high;
             int changed = fe->agc_peaks
                         ? s2_agc_ch_tick_peaks_dt_ex(&fe->agc_a2, rms_ctl, ov_lo | (ov_hi << 16), dt, fe->agc_target_m4db, &why)
                         : s2_agc_ch_tick_dt_ex(&fe->agc_a2, rms_ctl, pk_ctl, dt, fe->agc_target_m4db, &why);
             if (changed) {
+                int32_t dg = fe->agc_a2.gain_db - prev_g;
+                if (dg < 0) dg = -dg;
+                int urg = (fe->state != 2u || prev_l != fe->agc_a2.lna_high || dg > 2 ||
+                           ov_lo >= 3u || ov_hi != 0u || fe->clip_mask != 0u);
                 fe->agc_a0.gain_db  = fe->agc_a2.gain_db;
                 fe->agc_a0.lna_high = fe->agc_a2.lna_high;
                 fe->agc_a1.gain_db  = fe->agc_a2.gain_db;
                 fe->agc_a1.lna_high = fe->agc_a2.lna_high;
                 fe->agc_a3.gain_db  = fe->agc_a2.gain_db;
                 fe->agc_a3.lna_high = fe->agc_a2.lna_high;
-                s2_auto_apply_gain(fe->ant_mask, fe->agc_a2.gain_db);
+                s2_auto_apply_gain_ex(fe->ant_mask, fe->agc_a2.gain_db, urg);
                 fe->agc_updates++;
                 if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }

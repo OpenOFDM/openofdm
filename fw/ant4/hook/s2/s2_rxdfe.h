@@ -15,19 +15,58 @@
 
 #define S2_RXDFE_DUMP_FALLBACK 0x50020000u
 
+#ifndef S2_AMT_LITE_MBOX_PTR
+#define S2_AMT_LITE_MBOX_PTR() ((volatile struct s2_amt_lite_mailbox *)(uintptr_t)S2_AMT_LITE_MAILBOX_GLOBAL)
+#endif
+
 static inline int s2_amt_lite_active(void)
 {
-    return (S2_REG32(S2_AMT_LITE_MAILBOX_GLOBAL) == S2_AMT_LITE_MAGIC);
+    return (S2_AMT_LITE_MBOX_PTR()->magic == S2_AMT_LITE_MAGIC);
 }
 
-static inline int s2_amt_lite_rpc_fast(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
+static inline int s2_amt_lite_is_idle(void)
 {
-    volatile struct s2_amt_lite_mailbox *mb =
-        (volatile struct s2_amt_lite_mailbox *)(uintptr_t)S2_AMT_LITE_MAILBOX_GLOBAL;
+    volatile struct s2_amt_lite_mailbox *mb = S2_AMT_LITE_MBOX_PTR();
+    if (mb->magic != S2_AMT_LITE_MAGIC || mb->version != S2_AMT_LITE_VERSION ||
+        mb->state == S2_AMT_LITE_FAULT) {
+        return 0;
+    }
+    return (mb->req_seq == mb->rsp_seq) ? 1 : 0;
+}
+
+/* Non-blocking fire-and-forget post to L1C DTCM mailbox (<0.5 us, zero spin).
+ * Returns 0 if posted, -1 if L1C inactive/faulted, -2 if previous RPC still in flight. */
+static inline int s2_amt_lite_rpc_try_post(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    volatile struct s2_amt_lite_mailbox *mb = S2_AMT_LITE_MBOX_PTR();
     if (mb->magic != S2_AMT_LITE_MAGIC || mb->version != S2_AMT_LITE_VERSION ||
         mb->state == S2_AMT_LITE_FAULT) {
         return -1;
     }
+    uint32_t seq = mb->req_seq;
+    if (seq != mb->rsp_seq) return -2;
+    seq++;
+    if (seq == 0u) seq = 1u;
+    mb->req_op      = op;
+    mb->req_args[0] = a0;
+    mb->req_args[1] = a1;
+    mb->req_args[2] = a2;
+    cm7_dmb();
+    mb->req_seq = seq;
+    cm7_dsb();
+    return 0;
+}
+
+static inline int s2_amt_lite_rpc_fast(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    volatile struct s2_amt_lite_mailbox *mb = S2_AMT_LITE_MBOX_PTR();
+    if (mb->magic != S2_AMT_LITE_MAGIC || mb->version != S2_AMT_LITE_VERSION ||
+        mb->state == S2_AMT_LITE_FAULT) {
+        return -1;
+    }
+    /* Wait briefly if an async post just finished draining before issuing a blocking RPC */
+    uint32_t w_spins = 2000000u;
+    while (mb->req_seq != mb->rsp_seq && mb->state != S2_AMT_LITE_FAULT && --w_spins) {}
     uint32_t seq = mb->req_seq;
     if (seq != mb->rsp_seq) return -2;
     seq++;
@@ -44,6 +83,179 @@ static inline int s2_amt_lite_rpc_fast(uint32_t op, uint32_t a0, uint32_t a1, ui
     cm7_dmb();
     if (mb->rsp_seq != seq || mb->rsp_status != S2_AMT_LITE_OK) return -3;
     return 0;
+}
+
+/*
+ * Non-blocking latest-wins AP -> L1C async queue (Ticket #9yx / F-005 / F-007):
+ * Eliminates the 0.5-1.27 ms AP SPI blocking stalls during live DEMOD_STREAM while L1C (416 MHz,
+ * 98-99% idle) executes RFIC SPI writes and FEM LNA switches asynchronously.
+ * Supports self-arming VBI gain gating: once a VBI pulse arrives (S2_USB_OP_ANT_SIDES_LIVE), small
+ * non-urgent AGC nudges defer up to 4 FE ticks (~20 ms) to land inside the 0.66 ms inter-picture VBI,
+ * while clipping/panic/LNA/host updates always fire immediately.
+ */
+struct s2_l1c_async_q {
+    uint32_t enabled;
+    uint32_t g0_pend;
+    uint32_t g0_mask;
+    int32_t  g0_even;
+    int32_t  g0_odd;
+    uint32_t g1_pend;
+    uint32_t g1_mask;
+    int32_t  g1_even;
+    int32_t  g1_odd;
+    uint32_t ga_pend;
+    uint32_t ga_mask;
+    int32_t  ga_even;
+    int32_t  ga_odd;
+    uint32_t nco_pend;
+    uint32_t nco_step;
+    uint32_t sides_pend;
+    uint32_t sides_val;
+    uint32_t vbi_gate_en;    /* auto-enabled when host sends VBI pulses; auto-clears if silent */
+    uint32_t vbi_defer;      /* countdown (FE ticks) holding non-urgent gain for next VBI */
+    uint32_t vbi_miss;       /* FE ticks since last VBI pulse */
+    uint32_t posts;
+    uint32_t coalesced;
+    uint32_t deferred;
+};
+
+static struct s2_l1c_async_q g_s2_l1c_q;
+
+static inline void s2_l1c_async_reset(struct s2_l1c_async_q *q, uint32_t enable)
+{
+    uint8_t *p = (uint8_t *)q;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(*q); i++) p[i] = 0u;
+    q->enabled = enable ? 1u : 0u;
+}
+
+static inline int s2_l1c_async_poll(struct s2_l1c_async_q *q)
+{
+    if (!q->enabled) return 0;
+    if (!(q->nco_pend | q->sides_pend | q->g0_pend | q->g1_pend | q->ga_pend)) return 0;
+    if (!s2_amt_lite_is_idle()) return 0;
+
+    if (q->nco_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_SET_NCO, q->nco_step, 0u, 0u) == 0) {
+            q->nco_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+        return 0;
+    }
+    if (q->sides_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_ANT_SIDES, q->sides_val, 0u, 0u) == 0) {
+            q->sides_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+        return 0;
+    }
+    if (q->vbi_defer > 0u) return 0; /* hold non-urgent gain until VBI pulse or timeout */
+    if (q->g0_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_SET_GAIN, q->g0_mask,
+                                     (uint32_t)q->g0_even, (uint32_t)q->g0_odd) == 0) {
+            q->g0_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+        return 0;
+    }
+    if (q->g1_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_SET_GAIN, q->g1_mask,
+                                     (uint32_t)q->g1_even, (uint32_t)q->g1_odd) == 0) {
+            q->g1_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+        return 0;
+    }
+    if (q->ga_pend) {
+        if (s2_amt_lite_rpc_try_post(S2_AMT_LITE_SET_GAIN, q->ga_mask,
+                                     (uint32_t)q->ga_even, (uint32_t)q->ga_odd) == 0) {
+            q->ga_pend = 0u;
+            q->posts++;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline void s2_l1c_async_enqueue_gain(struct s2_l1c_async_q *q, uint32_t mask,
+                                             int32_t even_db, int32_t odd_db, int urgent)
+{
+    if (mask == 0x03u) {
+        if (q->g0_pend) q->coalesced++;
+        q->g0_mask = mask; q->g0_even = even_db; q->g0_odd = odd_db; q->g0_pend = 1u;
+    } else if (mask == 0x0cu) {
+        if (q->g1_pend) q->coalesced++;
+        q->g1_mask = mask; q->g1_even = even_db; q->g1_odd = odd_db; q->g1_pend = 1u;
+    } else {
+        if (q->ga_pend) q->coalesced++;
+        q->ga_mask = mask; q->ga_even = even_db; q->ga_odd = odd_db; q->ga_pend = 1u;
+    }
+    if (urgent || !q->vbi_gate_en) {
+        q->vbi_defer = 0u;
+        (void)s2_l1c_async_poll(q);
+    } else {
+        if (q->vbi_defer == 0u) q->vbi_defer = 4u; /* max ~20 ms safety cap */
+        q->deferred++;
+    }
+}
+
+static inline void s2_l1c_async_enqueue_nco(struct s2_l1c_async_q *q, uint32_t nco_step)
+{
+    if (q->nco_pend) q->coalesced++;
+    q->nco_step = nco_step;
+    q->nco_pend = 1u;
+    (void)s2_l1c_async_poll(q);
+}
+
+static inline void s2_l1c_async_enqueue_sides(struct s2_l1c_async_q *q, uint32_t sides)
+{
+    if (q->sides_pend) q->coalesced++;
+    q->sides_val  = sides;
+    q->sides_pend = 1u;
+    (void)s2_l1c_async_poll(q);
+}
+
+static inline void s2_l1c_async_vbi_pulse(struct s2_l1c_async_q *q)
+{
+    q->vbi_gate_en = 1u;
+    q->vbi_miss    = 0u;
+    q->vbi_defer   = 0u;
+    (void)s2_l1c_async_poll(q);
+}
+
+static inline void s2_l1c_async_tick(struct s2_l1c_async_q *q)
+{
+    if (!q->enabled) return;
+    if (q->vbi_defer > 0u) {
+        q->vbi_defer--;
+    }
+    if (q->vbi_gate_en) {
+        q->vbi_miss++;
+        if (q->vbi_miss >= 8u) { /* ~40 ms without VBI pulses -> auto-disable VBI hold */
+            q->vbi_gate_en = 0u;
+            q->vbi_defer   = 0u;
+        }
+    }
+    (void)s2_l1c_async_poll(q);
+}
+
+static inline void s2_l1c_async_drain(struct s2_l1c_async_q *q, uint32_t max_spins)
+{
+    q->vbi_defer = 0u;
+    uint32_t spins = max_spins ? max_spins : 2000000u;
+    while (spins--) {
+        if (!s2_amt_lite_active()) break;
+        volatile struct s2_amt_lite_mailbox *mb = S2_AMT_LITE_MBOX_PTR();
+        if (mb->state == S2_AMT_LITE_FAULT) break;
+        if (mb->req_seq == mb->rsp_seq) {
+            if (!s2_l1c_async_poll(q)) break;
+        }
+    }
+    q->g0_pend = q->g1_pend = q->ga_pend = q->nco_pend = q->sides_pend = 0u;
+    q->enabled = 0u;
 }
 
 static inline uint32_t s2_rxdfe_dump_base(void)
