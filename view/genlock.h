@@ -140,6 +140,9 @@ typedef struct {
     int fast_corrected;                     /* 1 once the single allowed out-of-reach corrective modeset ran for this camera */
     double pull_cap_ppm;                    /* temporary tapered pull-in cap (0=off/default 240..250 ppm, else <= 1800 ppm) */
     int pull_clamped;                       /* 1: safety guard latched back to default 240/250 ppm for this session */
+    int fast_secs;                          /* total valid gl_second() ticks for this camera (excludes first 2 startup secs in fast_mode) */
+    double req_ff_ppm;                      /* feed-forward ppm while req actively glides down (avoids PLL lag & integral windup) */
+    int req_glide_hold;                     /* seconds to freeze PLL integral after a downward req step */
 } genlock_t;
 
 /* Whether the panel is given a camera's rate (us a refresh, panel_every() applied). 60 Hz is what it is known to do;
@@ -268,6 +271,29 @@ static inline void gl_timing_rows(double T, double in, int *h, int *v) {
     }
 }
 
+/* Prelock panel timing for Genlock 1+4 (where media0_pll trims +-200 ppm bidirectionally):
+ *  - direct=1 (Racing / Ultra 16): match panel scan speed to OFDM row arrival (`in` us/line, e.g. 182/12 = 15.167 us
+ *    for 720p60) so beam racing has zero catch-up deficit (3555x1114 / 3558x1113 instead of too-fast 3517x1126).
+ *  - direct=0 (Normal / Long Range, buffered): pick fastest safe scan within GL_V_TOP (1241) and |err| <= 40 ppm
+ *    (leaving >= 160 ppm steady-state PLL headroom), avoiding open-loop err*150e6 jumps to slow v=1113 (+0.75 ms). */
+static inline void gl_timing_prelock(double T, double in, int direct, int *h, int *v) {
+    if (GL_FIXED) { *h = GL_ONE_H; *v = GL_ONE_V; return; }
+    if (direct) { gl_timing(T, in, h, v); return; }
+    const double want = T * BEAM_PIXELS;
+    double best = 1e18;
+    *h = 0; *v = 0;
+    for (int i = GL_V_MIN; i <= GL_V_TOP; i++) {
+        const double k = floor(want / i + 0.5);
+        const double err = k * i / want - 1.0;
+        if (fabs(err) > 40e-6) continue;
+        const double row = k / BEAM_PIXELS;
+        const double last = 1080.0 * in + GL_UNEVEN - (1080.0 + GL_BLANK) * row;
+        const double cost = (last > GL_HAND ? last : GL_HAND) + (GL_BLANK + 540.0) * row + fabs(err) * 1e4;
+        if (cost < best) { best = cost; *h = (int)k; *v = i; }
+    }
+    if (*h == 0 || *v == 0) gl_timing_rows(T, in, h, v);
+}
+
 static inline void gl_second(genlock_t *g) {
     const int n = g->n, nn = g->nn, out = g->out;
     g->n = g->nn = g->out = 0;
@@ -296,7 +322,8 @@ static inline void gl_second(genlock_t *g) {
     }
     /* messages come late, never early: the earliest count (the third, for a false one). Needs: 90th pct open-loop, 95th pct with zero-slack PLL */
     const int nq = g->pll_lock ? (nn * gl_pll_pct) / 100 : (nn * 9) / 10;
-    g->lk[g->m] = g->k; g->ly[g->m] = g->late[2]; g->lr[g->m] = g->need[nq < nn ? nq : nn - 1]; g->lj[g->m] = (unsigned char)jam; g->m++;
+    const int startup_sec = g->fast_mode && g->fast_secs < 2;
+    g->lk[g->m] = g->k; g->ly[g->m] = g->late[2]; g->lr[g->m] = g->need[nq < nn ? nq : nn - 1]; g->lj[g->m] = (unsigned char)(jam || startup_sec); g->m++; g->fast_secs++;
     double x = 0, y = 0, xx = 0, xy = 0;
     for (int i = 0; i < g->m; i++) { x += g->lk[i]; y += g->ly[i]; }
     x /= g->m; y /= g->m;
@@ -312,13 +339,40 @@ static inline void gl_second(genlock_t *g) {
     int nr = 0;
     for (int i = 0; i < g->m; i++) if (!g->lj[i] || !clear) r[nr++] = g->lr[i] - g->a - g->b * g->lk[i];
     gl_sort(r, nr);
-    g->would = r[((nr - 1) * 3) / 4] + (g->pll_lock ? GL_AHEAD_PLL : GL_AHEAD); /* of two or three seconds never the worst */
+    double base_r = r[((nr - 1) * 3) / 4]; /* of two or three seconds never the worst */
+    if (g->pll_lock && nr >= 4) {
+        /* Recent 4 clear seconds: take 2nd-worst so 1-s flukes are ignored while sustained flash/scene bursts
+         * raise want in 2 s instead of waiting 8 s for the 32-second 75th percentile to move. */
+        double rec[4];
+        int nrec = 0;
+        for (int i = g->m - 1; i >= 0 && nrec < 4; i--)
+            if (!g->lj[i] || !clear) rec[nrec++] = g->lr[i] - g->a - g->b * g->lk[i];
+        if (nrec >= 3) {
+            gl_sort(rec, nrec);
+            if (rec[nrec - 2] > base_r) base_r = rec[nrec - 2];
+        }
+    }
+    g->would = base_r + (g->pll_lock ? GL_AHEAD_PLL : GL_AHEAD);
+    const double prev_req = g->req;
     if (!g->set || (g->fast_mode && g->req <= 0.0)) g->req = g->would;
     else if (g->pll_lock || g->fast_mode) {
-        /* Instant upward protection against line-fit shifts/jams; smooth downward glide once rate is established. */
+        /* Instant upward protection against line-fit shifts/jams; fast post-startup convergence before GL_FIRST;
+         * smooth downward glide once the steady window is established. */
         const double dr = g->would - g->req;
         if (dr > 0.0) g->req = g->would;
-        else if (g->m >= GL_FIRST) g->req += dr < -50.0 ? -50.0 : dr;
+        else if (g->fast_mode && g->fast_secs < GL_FIRST && clear > 0) {
+            g->req = (clear == 1) ? g->would : (g->req + (dr < -400.0 ? -400.0 : dr));
+        } else if (g->m >= GL_FIRST) {
+            g->req += dr < -50.0 ? -50.0 : dr;
+        }
+    }
+    const double step_req = g->req - prev_req;
+    if (prev_req > 0.0 && step_req < -5.0) {
+        g->req_ff_ppm = (g->req > g->would + 5.0) ? (-step_req > 100.0 ? 100.0 : -step_req) : 0.0;
+        g->req_glide_hold = 2;
+    } else {
+        g->req_ff_ppm = 0.0;
+        if (g->req_glide_hold > 0) g->req_glide_hold--;
     }
     if (g->quick && g->m >= GL_FIRST) {
         g->quick = 0;
@@ -492,14 +546,14 @@ static inline double gl_pll_step(genlock_t *g, const beam_t *b, double dt_s) {
     const double slope = (g->fast_mode && !g->pull_clamped && g->pull_cap_ppm > GL_PLL_FAST_MAX_PPM) ? 1.5 : 0.35;
     const double pull = (ax > soft ? (0.25 * soft + slope * (ax - soft)) : 0.25 * ax) * (x < 0.0 ? -1.0 : 1.0);
     const double near = x > 400.0 ? 400.0 : x < -400.0 ? -400.0 : x;
-    if (!hi_pull && fabs(g->pll_clock) <= GL_PLL_FAST_MAX_PPM) {
+    if (!hi_pull && fabs(g->pll_clock) <= GL_PLL_FAST_MAX_PPM && g->req_glide_hold == 0) {
         const double next_l = g->pll_learnt + 0.015 * near * dt_s;
         const double cand   = fit + next_l + pull;
         if ((cand < lim && cand > GL_BASE - lim) || (cand >= lim ? near < 0.0 : near > 0.0)) {
             g->pll_learnt = next_l > 140.0 ? 140.0 : next_l < -140.0 ? -140.0 : next_l;
         }
     }
-    g->pll_trim = gl_pll_bound_lim(fit + g->pll_learnt + pull, lim);
+    g->pll_trim = gl_pll_bound_lim(fit + g->pll_learnt + g->req_ff_ppm + pull, lim);
     /* A fixed panel needs most of 1000 ppm for NTSC: from its own rate that goes at once, not in small steps over seconds */
     if (GL_FIXED && g->pll_clock == 0.0) g->pll_clock = gl_pll_bound_lim(fit, lim);
     const double d = g->pll_trim - g->pll_clock;
@@ -668,7 +722,7 @@ static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double 
                 const double ax = fabs(x);
                 lim = gl_pull_limit(g, GL_CLOCK, ax);
                 /* (a rate from before is off by more than the clock: nothing is learnt until this camera's was measured) */
-                if (g->m >= GL_FIRST && ax < GL_CLOSE) g->learnt += GL_LEARN * x * dt;
+                if (g->m >= GL_FIRST && ax < GL_CLOSE && g->req_glide_hold == 0) g->learnt += GL_LEARN * x * dt;
                 if (g->learnt > GL_LEARNT) g->learnt = GL_LEARNT;
                 if (g->learnt < -GL_LEARNT) g->learnt = -GL_LEARNT;
                 if (lim > GL_CLOCK && ax > GL_LOCK_BAND_US)

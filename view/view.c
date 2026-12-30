@@ -1592,9 +1592,10 @@ static void *panel_fn(void *arg) {
                 G.g.fast_mode = 1;
                 if (!G.g.prelocked && !G.g.off && !G.plain) {
                     const double T_nom = rate_prelock_us(&G.rates, panel_cycle_us(&OFDM_MODE_720P60));
-                    const double in_nom = 16000.0 / 1080.0;
-                    const int rows_opt = __atomic_load_n(&g_rows, __ATOMIC_RELAXED) && !direct;
-                    (rows_opt ? gl_timing_rows : gl_timing)(T_nom, in_nom, &pre_h, &pre_v);
+                    const double in_nom = direct
+                        ? (double)((OFDM_MODE_720P60.frame - OFDM_MODE_720P60.picture_from) * 40 / OFDM_MODE_720P60.rows + 1) / (1080.0 / OFDM_MODE_720P60.rows)
+                        : 16000.0 / 1080.0;
+                    gl_timing_prelock(T_nom, in_nom, direct, &pre_h, &pre_v);
                     do_pre = (pre_h > 0 && pre_v > 0);
                 }
                 pthread_mutex_unlock(&G.mu);
@@ -1748,7 +1749,7 @@ static void *panel_fn(void *arg) {
                     }
                 }
             }
-            const int req_ready = G.g.req > 0.0 && (direct || G.g.req >= GL_HAND);
+            const int req_ready = G.g.req > 0.0 && (!G.g.fast_mode || G.g.fast_secs >= 3) && (direct || G.g.req >= GL_HAND);
             if (!vfp_active && req_ready && fabs(x_cur) <= GL_LOCK_BAND_US) {
                 if (++G.g.lock_streak >= GL_LOCK_STREAK && !G.g.locked_once) {
                     G.g.locked_once = 1;

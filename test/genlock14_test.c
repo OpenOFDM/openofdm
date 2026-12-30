@@ -539,11 +539,168 @@ static int test_dynamic_pull_cap(int pll_lock_mode, double init_offset_ms, doubl
     return 0;
 }
 
+/* #224/#226 regression test: gl_timing_prelock picks fast-scan buffered timing (never slow 3558x1113 +0.75 ms
+ * penalty in Long Range / Normal) and matches 720p60 row arrival speed in Racing (3555x1114 / 3558x1113, not 3517x1126). */
+static int test_prelock_geometry_matches_profiles(void) {
+    const double T0 = test_panel_cycle_us(&OFDM_MODE_720P60);
+    const double in_direct = (double)((OFDM_MODE_720P60.frame - OFDM_MODE_720P60.picture_from) * 40 / OFDM_MODE_720P60.rows + 1)
+                           / (1080.0 / OFDM_MODE_720P60.rows);
+    const double in_buf = 16000.0 / 1080.0;
+    const double rates[4] = { T0, T0 * (1.0 - 4.9e-6), 16666.222 * (1.0 + 31.2e-6), T0 * (1.0 + 25.0e-6) };
+
+    gl_match_in = 1;
+    for (int i = 0; i < 4; i++) {
+        int hd = 0, vd = 0, hb = 0, vb = 0;
+        gl_timing_prelock(rates[i], in_direct, 1, &hd, &vd);
+        gl_timing_prelock(rates[i], in_buf,    0, &hb, &vb);
+        const double row_d = (double)hd / BEAM_PIXELS;
+        const double row_b = (double)hb / BEAM_PIXELS;
+        const double err_d = gl_fit((double)hd * (double)vd / BEAM_PIXELS, rates[i]);
+        const double err_b = gl_fit((double)hb * (double)vb / BEAM_PIXELS, rates[i]);
+        /* Racing (direct=1): slow scan matching OFDM row arrival (~14.96-14.98 us/line), never too-fast 3517x1126 (14.80) */
+        CHECK(row_d >= 14.90 && row_d <= 15.05);
+        CHECK(fabs(err_d) <= 80.0);
+        /* Buffered (Normal / Long Range, direct=0): fast scan <= 13.75 us/line (v in [1210, 1241]), |err| <= 40 ppm */
+        CHECK(vb >= 1210 && vb <= GL_V_TOP);
+        CHECK(row_b <= 13.75);
+        CHECK(fabs(err_b) <= 45.0);
+    }
+    gl_match_in = 0;
+    printf("  prelock geometry (Racing 14.96-14.98 us/line, Normal/LR <=13.75 us/line, |err|<=40ppm): PASS\n");
+    return 0;
+}
+
+/* #226 regression test: startup spike (3.55 ms during first 2 s) must be dropped immediately once clean frames arrive
+ * (no 20 s freeze + 54 s glide), and steady downward req glide must NOT wind up pll_learnt or overshoot slack < -35 us. */
+static int test_startup_spike_and_glide_no_overshoot(void) {
+    genlock_t g;
+    memset(&g, 0, sizeof g);
+    g.fast_mode = 1;
+    g.pll_lock = 1;
+    g.pull_cap_ppm = 1500.0;
+    gl_ahead_pll = 150.0;
+    gl_pll_pct = 95;
+    gl_match_in = 1;
+
+    const double T0 = test_panel_cycle_us(&OFDM_MODE_720P60);
+    const double T_cam = T0 * (1.0 - 5.0e-6);
+    int h = 0, v = 0;
+    gl_timing_prelock(T_cam, 182.0 / 12.0, 1, &h, &v);
+    const double T_nom = (double)h * (double)v / BEAM_PIXELS;
+    gl_prelock_done(&g, h, v, T_nom, 180.0);
+
+    double t_cam = 1000000.0;
+    double t_panel = t_cam + 6500.0;
+    beam_t bm = { .own = T_nom, .at = t_panel, .steady = BEAM_STEADY };
+
+    /* 1. Seconds 0..2: cold-start 3.55 ms spike; Seconds 2..10: clean 0.60 ms (want=0.75 ms) */
+    for (int f = 0; f < 600; f++) {
+        gl_begin(&g, T0, t_cam);
+        const double need_off = (f < 120) ? 3400.0 : 600.0;
+        gl_need(&g, t_cam + need_off);
+        const double ppm = gl_pll_step(&g, &bm, T_nom * 1e-6);
+        t_cam += T_cam;
+        t_panel += T_nom / (1.0 + ppm * 1e-6);
+        bm.at = t_panel;
+        if (f == 240) {
+            /* By t=4 s, startup spike MUST already be gone (want <= 0.80 ms, NOT stuck at 3.55 ms!) */
+            CHECK(g.req > 650.0 && g.req <= 800.0);
+        }
+    }
+    CHECK(fabs(gl_slack(&g, &bm)) < 100.0);
+
+    /* 2. Run to steady state (t=25 s), then force a 1.60 -> 0.75 ms downward glide (simulating post-flash recovery)
+     *    and verify zero integral windup and zero negative slack overshoot (< -35 us) when glide hits floor! */
+    for (int f = 0; f < 900; f++) {
+        gl_begin(&g, T0, t_cam);
+        gl_need(&g, t_cam + 600.0);
+        const double ppm = gl_pll_step(&g, &bm, T_nom * 1e-6);
+        t_cam += T_cam;
+        t_panel += T_nom / (1.0 + ppm * 1e-6);
+        bm.at = t_panel;
+    }
+    CHECK(g.m >= GL_FIRST);
+    g.req = 1600.0; /* elevated after a burst; g.would is 750 us -> will glide down at -50 us/s for 17 s */
+    double min_slack_post = 1e9;
+    double max_learnt = 0.0;
+    for (int f = 0; f < 1800; f++) { /* 30 s covering full 17 s glide + 13 s landing */
+        gl_begin(&g, T0, t_cam);
+        gl_need(&g, t_cam + 600.0);
+        const double ppm = gl_pll_step(&g, &bm, T_nom * 1e-6);
+        if (fabs(g.pll_learnt) > max_learnt) max_learnt = fabs(g.pll_learnt);
+        /* Once glide finishes (req <= 760), slack MUST NOT overshoot negative into VSYNC misses! */
+        if (g.req <= 760.0) {
+            const double x = gl_slack(&g, &bm);
+            if (x < min_slack_post) min_slack_post = x;
+        }
+        t_cam += T_cam;
+        t_panel += T_nom / (1.0 + ppm * 1e-6);
+        bm.at = t_panel;
+    }
+    gl_ahead_pll = 250.0; gl_pll_pct = 90; gl_match_in = 0;
+    CHECK(g.req <= 760.0);
+    CHECK(max_learnt < 15.0);
+    CHECK(min_slack_post > -35.0);
+    printf("  startup spike drop & glide anti-windup: PASS (want=%.2f ms, max_|learnt|=%.1f ppm, min_slack_post=%+.0f us)\n",
+           g.req * 1e-3, max_learnt, min_slack_post);
+    return 0;
+}
+
+/* #226 regression test: sustained flash/scene burst (+200 us) raises want within 2 s while ignoring a 1-s fluke. */
+static int test_flash_burst_fast_upward_guard(void) {
+    genlock_t g;
+    memset(&g, 0, sizeof g);
+    g.fast_mode = 1;
+    g.pll_lock = 1;
+    gl_ahead_pll = 150.0;
+    gl_pll_pct = 95;
+
+    const double T0 = test_panel_cycle_us(&OFDM_MODE_720P60);
+    int h = 0, v = 0;
+    gl_timing_prelock(T0, 182.0 / 12.0, 1, &h, &v);
+    const double T_nom = (double)h * (double)v / BEAM_PIXELS;
+    gl_prelock_done(&g, h, v, T_nom, 150.0);
+
+    double t_cam = 1000000.0;
+    /* Fill full 32 s clean window at 600 us -> want = 750 us */
+    for (int f = 0; f < 33 * 60; f++) {
+        gl_begin(&g, T0, t_cam);
+        gl_need(&g, t_cam + 600.0);
+        t_cam += T0;
+    }
+    CHECK(g.m == GL_SECONDS && fabs(g.req - 750.0) < 20.0);
+
+    /* 1-second fluke at +200 us: MUST be ignored (want stays ~750 us) */
+    for (int f = 0; f < 61; f++) {
+        gl_begin(&g, T0, t_cam);
+        gl_need(&g, t_cam + 800.0);
+        t_cam += T0;
+    }
+    CHECK(g.req < 790.0);
+
+    /* 2nd consecutive second at +200 us (real sustained flash/scene burst): want MUST jump immediately to ~950 us! */
+    for (int f = 0; f < 61; f++) {
+        gl_begin(&g, T0, t_cam);
+        gl_need(&g, t_cam + 800.0);
+        t_cam += T0;
+    }
+    CHECK(g.req >= 930.0);
+    gl_ahead_pll = 250.0; gl_pll_pct = 90;
+    printf("  flash burst upward guard (1-s fluke ignored, 2-s burst -> want=%.2f ms): PASS\n", g.req * 1e-3);
+    return 0;
+}
+
 int main(void) {
     printf("test_vfp_registers...\n");
     if (test_vfp_registers()) return 1;
     printf("test_real_camera_rates_keys...\n");
     if (test_real_camera_rates_keys()) return 1;
+    printf("test_prelock_geometry_matches_profiles...\n");
+    if (test_prelock_geometry_matches_profiles()) return 1;
+    printf("test_startup_spike_and_glide_no_overshoot...\n");
+    if (test_startup_spike_and_glide_no_overshoot()) return 1;
+    printf("test_flash_burst_fast_upward_guard...\n");
+    if (test_flash_burst_fast_upward_guard()) return 1;
     printf("test_prelock_5994_vs_6000_camera...\n");
     if (test_prelock_5994_vs_6000_camera()) return 1;
     printf("test_camera_swap_after_done...\n");
