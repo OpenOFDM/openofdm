@@ -44,6 +44,25 @@ TARGETS = {
         "expect_sp": 0x2006E500,
         "vtor_base": 0x00000400,
     },
+    # 16-bit Door 2 Ultra/Race (4/8-sym micro-chunks + S2_ULTRA_EARLY early-send) -> ../../assets/ap_ofdm4wu.bin
+    "ap-ultra": {
+        "src": REPO / "hook" / "ap_ofdm.c",
+        "ld": REPO / "hook" / "ap_ofdm.ld",
+        "out": REPO.parent.parent / "assets" / "ap_ofdm4wu.bin",
+        "defs": ["-DS2_ULTRA_EARLY=1"],
+        "max_bytes": 196608,
+        "expect_sp": 0x2006E500,
+        "vtor_base": 0x00000400,
+    },
+    # 16-bit Door 2 Ultra/Race (4/8-sym micro-chunks, overlapped ROT_SLICE, no early-send) -> ../../assets/ap_ofdm4w4.bin
+    "ap-ultra-ovl": {
+        "src": REPO / "hook" / "ap_ofdm.c",
+        "ld": REPO / "hook" / "ap_ofdm.ld",
+        "out": REPO.parent.parent / "assets" / "ap_ofdm4w4.bin",
+        "max_bytes": 196608,
+        "expect_sp": 0x2006E500,
+        "vtor_base": 0x00000400,
+    },
     "cp": {
         "src": REPO / "hook" / "cp_ofdm.c",
         "ld": REPO / "hook" / "cp_ofdm.ld",
@@ -230,6 +249,8 @@ TARGETS = {
 # ant4w/: only the three images that the engine "DSP 16-bit (test)" loads (../README.md), written straight to ../../assets/
 TARGETS = {
     "ap": dict(TARGETS["ap"], out=REPO.parent.parent / "assets" / "ap_ofdm4w.bin"),
+    "ap-ultra": dict(TARGETS["ap-ultra"], out=REPO.parent.parent / "assets" / "ap_ofdm4wu.bin"),
+    "ap-ultra-ovl": dict(TARGETS["ap-ultra-ovl"], out=REPO.parent.parent / "assets" / "ap_ofdm4w4.bin"),
     "ap-doubt": dict(TARGETS["ap-doubt"], out=REPO.parent.parent / "assets" / "ap_ofdm4wd.bin"),
     "cp-fast": dict(TARGETS["cp-fast"], out=REPO.parent.parent / "assets" / "cp_ofdm4w.bin"),
 }

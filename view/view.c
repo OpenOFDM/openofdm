@@ -826,10 +826,10 @@ static void look_set(const ofdm_settings_t *set) {
 /* The engine the view started with: it is set up once, at the start (radio chunks, PLL, firmware), so a change in the
  * menu stops this view and leaves ENGINE_RESTART_FILE for the mod, which opens the channel again (entry.c engine_restart) */
 #define ENGINE_RESTART_FILE "engine-restart"
-static struct { int read, engine, race, bits16; } g_engine_was;
+static struct { int read, engine, race, bits16, fw_16_ultra; } g_engine_was;
 
 static void engine_note(const ofdm_settings_t *set) {
-    g_engine_was.engine = set->engine; g_engine_was.race = set->race; g_engine_was.bits16 = set->bits16;
+    g_engine_was.engine = set->engine; g_engine_was.race = set->race; g_engine_was.bits16 = set->bits16; g_engine_was.fw_16_ultra = set->fw_16_ultra;
     g_engine_was.read = 1;
 }
 
@@ -837,12 +837,12 @@ static const char *run_path(char *out, size_t n, const char *name);
 
 static void engine_check(const ofdm_settings_t *set) {
     if (!g_engine_was.read || !set->read || g_stop) return;
-    if (set->engine == g_engine_was.engine && set->race == g_engine_was.race && set->bits16 == g_engine_was.bits16) return;
+    if (set->engine == g_engine_was.engine && set->race == g_engine_was.race && set->bits16 == g_engine_was.bits16 && set->fw_16_ultra == g_engine_was.fw_16_ultra) return;
     char path[300];
     const int fd = open(run_path(path, sizeof path, ENGINE_RESTART_FILE), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd >= 0) close(fd);
-    fprintf(stderr, "open_ofdm: the engine changed (engine %d race %d 16-bit %d, was %d %d %d): stopping, %s\n", set->engine, set->race,
-            set->bits16, g_engine_was.engine, g_engine_was.race, g_engine_was.bits16, fd >= 0 ? "the mod opens the channel again" : "cannot leave the mark");
+    fprintf(stderr, "open_ofdm: the engine changed (engine %d race %d 16-bit %d fw16u %d, was %d %d %d %d): stopping, %s\n", set->engine, set->race,
+            set->bits16, set->fw_16_ultra, g_engine_was.engine, g_engine_was.race, g_engine_was.bits16, g_engine_was.fw_16_ultra, fd >= 0 ? "the mod opens the channel again" : "cannot leave the mark");
     g_stop = 1;
 }
 
@@ -6029,10 +6029,12 @@ static int viewer_main(int argc, char **argv) {
             const int fol = ours && ofdm_dsp4_images(&set, &ap_name, &cp_name);
             /* the firmware of fw/ant4w/: its five images belong together, so none of them may be another one given */
             const int wide = fol && l1c_path == l1c_std && rpc_path == rpc_std && ofdm_dsp4_bits16(&set);
+            const int wide_ultra = wide && set.fw_16_ultra && set.race >= 1 && !ofdm_dsp4_doubts(&set);
             if (wide) {
-                ap_name = ofdm_dsp4_doubts(&set) ? "ap_ofdm4wd.bin" : "ap_ofdm4w.bin";
+                ap_name = wide_ultra ? (set.fw_16_ultra == 1 ? "ap_ofdm4wu.bin" : "ap_ofdm4w4.bin")
+                                     : (ofdm_dsp4_doubts(&set) ? "ap_ofdm4wd.bin" : "ap_ofdm4w.bin");
                 cp_name = "cp_ofdm4w.bin";
-            } else if (set.bits16) fprintf(stderr, "open_ofdm (s2): no 16-bit images for these settings, the usual engine\n");
+            } else if (set.bits16 || (set.fw_16_ultra && set.race >= 1)) fprintf(stderr, "open_ofdm (s2): no 16-bit images for these settings, the usual engine\n");
             if (fol) {
                 snprintf(ap_buf, sizeof ap_buf, "%s%s", ASSET(""), ap_name);
                 snprintf(cp_buf, sizeof cp_buf, "%s%s", ASSET(""), cp_name);
@@ -6061,13 +6063,16 @@ static int viewer_main(int argc, char **argv) {
                 fprintf(stderr, "open_ofdm (s2): 16-bit samples of all 4 antennas (ant4w/, test)\n");
             }
             s2_radio_set_bits16(wide);
-            s2_radio_set_chunk(wide || TG_PANEL_FIXED ? 0 : set.race);
+            s2_radio_set_chunk((wide && !wide_ultra) || TG_PANEL_FIXED ? 0 : set.race);
             s2_radio_set_ant_sides(TG_PANEL_FIXED || l1c_path != l1c_std ? -1 : set.side_ant);    /* Goggles 3, our L1C */
 #if TG_TUNE_LAYOUT != 2
             /* dev.conf lna = 1: the external receive amplifiers on (issue #28); fw/ant4w's L1C has them on anyway */
             s2_radio_set_lna(TG_PANEL_FIXED || wide || l1c_path != l1c_std ? -1 : set.lna == 1);
 #endif
-            if (set.race && !wide) fprintf(stderr, "open_ofdm (s2): race mode: %s (%d-symbol chunks)\n", set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8);
+            if (wide_ultra) fprintf(stderr, "open_ofdm (s2): 16-bit Door 2 %s (%d-symbol chunks, %s)\n",
+                                    set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8,
+                                    set.fw_16_ultra == 1 ? "early-send ap_ofdm4wu.bin" : "overlapped ap_ofdm4w4.bin");
+            else if (set.race && !wide) fprintf(stderr, "open_ofdm (s2): race mode: %s (%d-symbol chunks)\n", set.race == 2 ? "ultra" : "race", set.race == 2 ? 4 : 8);
             if (fol && ofdm_dsp4_doubts(&set)) fprintf(stderr, "open_ofdm (s2): with the slicer's doubts (%s)\n", files.rpc);
             files.ants = 4;
             s2_radio_set_upstream_cal(1);   /* earlynerd RF frontend: dual-port live RC cal + factory Band 4 trims + analog DCOC */

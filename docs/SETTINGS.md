@@ -248,6 +248,7 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 | `dec_split` | `0` (default), `1` | Splits `!hide` row decode into call-free luma/chroma passes with NEON chroma bits (A1, −320 µs/pic). On with `profile=racing`. Bench |
 | `conceal_fast` | `0` (default), `1` | Linear `was` row buffer with lazy `edge_was` and per-row `edge_pic` cache reuse (A3 v3, −486 µs/pic clean, −134 µs weak). On with `profile=racing`. Bench |
 | `fw_k2_early` | `0` (default), `1` | Loads packaged K2 early radio images (`ap_ofdm4f2_k2e.bin` + `dsp_rpc4_k2.bin`, overlapped DDMA + early send, −0.268 ms on battery A-B-B-A). On in `profile=racing` (override with `fw_k2_early=0`). |
+| `fw_16_ultra` | `0` (default), `1`, `2` | With `DSP ultra` / `DSP race` (or menu **`DSP ultra 16`** / `profile=ultra_16`): loads 16-bit Door 2 4/8-symbol AP (`1` = early-send `ap_ofdm4wu.bin`, `2` = overlapped `ap_ofdm4w4.bin`) + `cp_ofdm4w.bin` + `l1c_ofdm4w.bin` + `dsp_rpc4w.bin`. |
 | `genlock_fast` | `0` (default), `1` | Genlock 1+4: pre-locks the panel to 60 Hz immediately at channel open (before video), eliminates mid-video modesets and the Betaflight `DISARMED` requirement, and runs 16 ms control ticks with ±240 ppm coarse `media0_pll` pull-in. On in all 3 profiles (`racing`, `normal`, `long_range`). |
 | `vfp_snap` | `0` (default), `1` | Genlock 1+4 Stage 2: bounded positive VOP0 (`0xf3480000`) shadow-register VFP phase snap (`LCDC_V4_FRAME_FMT3/4` + `CFG_DONE`), self-verifying VSYNC movement with automatic fallback to `media0_pll`. On in all 3 profiles (override `vfp_snap=0` to test PLL-only). |
 | `vfp_step` | `8`..`128` (`32`) | Max extra blank lines per frame added during `vfp_snap` (capped strictly to `VTOTAL <= 1241`). |
@@ -286,6 +287,7 @@ says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the m
 | Profile | Engine | Keys |
 |---|---|---|
 | `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early`, `genlock_fast`, `vfp_snap` (`vfp_step=32`) on, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
+| `ultra_16` | `DSP ultra 16` or `DSP ultra` | Full `racing` stack + 16-bit Door 2 4-symbol AP (`bits16=1`, `fw_16_ultra=1` -> `ap_ofdm4wu.bin`; override `fw_16_ultra=2` for `ap_ofdm4w4.bin`) + `genlock_fast`, `vfp_snap` (`vfp_step=32`) |
 | `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq`, `genlock_fast`, `vfp_snap` (`vfp_step=32`) on |
 | `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd`, `genlock_fast`, `vfp_snap` (`vfp_step=32`) on, the last picture kept (`hold` always) |
 

@@ -42,8 +42,9 @@ static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large
 static const char *const ENGINE[] = { "E3T", "DSP", "DSP 4 antennas", "DSP 4 antennas (upstream)", NULL };
 #define ENGINE_MENU_DSP "DSP (recommended)"
 #define ENGINE_MENU_16  "DSP 16-bit (test)"
-#define ENGINE_MENU_RACE  "DSP race"     /* DSP 4 antennas, race: 8-symbol chunks, panel_90, panel_rows (G3, test) */
-#define ENGINE_MENU_ULTRA "DSP ultra"    /* race and 4-symbol chunks, direct, pll_lock, inline_row */
+#define ENGINE_MENU_RACE    "DSP race"     /* DSP 4 antennas, race: 8-symbol chunks, panel_90, panel_rows (G3, test) */
+#define ENGINE_MENU_ULTRA   "DSP ultra"    /* race and 4-symbol chunks, direct, pll_lock, inline_row */
+#define ENGINE_MENU_ULTRA16 "DSP ultra 16" /* 16-bit Door 2 4-symbol Ultra (ap_ofdm4wu.bin + full Ultra/Genlock 1+4 stack) */
 static const char *const RX[] = { "Flown", "v3", "v4", NULL };
 static const char *const OSD_FONT[] = { OSD_FONT_LABELS, NULL };
 static const char *const WARNINGS[] = { "Off", "Signal and battery", "Recording too", NULL };
@@ -121,16 +122,29 @@ static void profile_apply(ofdm_settings_t *s) {
         s->lost = 0;
         s->hold = -1;
         break;
+    case OFDM_PROFILE_ULTRA_16:
+        s->direct = s->pll_lock = s->inline_row = 1;
+        s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
+        s->screen_noclean = s->dec_split = s->conceal_fast = 1;
+        s->bits16 = 1;
+        s->fw_16_ultra = 1;
+        s->genlock_fast = s->vfp_snap = 1;
+        s->vfp_step = 32;
+        s->pll_pct = 95;
+        s->race_log = 0;
+        break;
     default:
         break;
     }
 }
 
 const char *ofdm_profile_name(int p) {
-    return p == OFDM_PROFILE_NORMAL ? "normal" : p == OFDM_PROFILE_RACING ? "racing" : p == OFDM_PROFILE_LONG_RANGE ? "long_range" : "none";
+    return p == OFDM_PROFILE_NORMAL ? "normal" : p == OFDM_PROFILE_RACING ? "racing"
+         : p == OFDM_PROFILE_LONG_RANGE ? "long_range" : p == OFDM_PROFILE_ULTRA_16 ? "ultra_16" : "none";
 }
 const char *ofdm_profile_engine(int p) {
     return p == OFDM_PROFILE_NORMAL ? ENGINE_MENU_RACE : p == OFDM_PROFILE_RACING ? ENGINE_MENU_ULTRA
+         : p == OFDM_PROFILE_ULTRA_16 ? ENGINE_MENU_ULTRA16 " or " ENGINE_MENU_ULTRA
          : p == OFDM_PROFILE_LONG_RANGE ? ENGINE_MENU_DSP " or " ENGINE_MENU_16 : "";
 }
 
@@ -157,6 +171,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
     s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = s->bc_defer = s->fw_k2_relock = s->agc_over_v2 = s->lr_grey_chroma = 0;
+    s->fw_16_ultra = 0;
     s->genlock_fast = s->vfp_snap = 0;
     s->vfp_step = 32;
     s->lr_snow = (TG_TUNE_LAYOUT == 2) ? 1 : 0; /* preserve N3 default snow_mode=1 (#123) */
@@ -231,7 +246,17 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("manual_sync", manual_sync);
     FLAG("sync_offset", sync_offset);
     /* Race (G3, test): the engine's choice turns the race switches on; a dev.conf key of each still wins below */
-    if (get(&c, "engine", v, sizeof v)) s->race = !strcmp(v, ENGINE_MENU_ULTRA) ? 2 : !strcmp(v, ENGINE_MENU_RACE) ? 1 : 0;
+    if (get(&c, "engine", v, sizeof v)) {
+        const int u16 = !strcmp(v, ENGINE_MENU_ULTRA16);
+        s->race = (u16 || !strcmp(v, ENGINE_MENU_ULTRA)) ? 2 : !strcmp(v, ENGINE_MENU_RACE) ? 1 : 0;
+        if (u16) {
+            s->bits16 = 1;
+            s->fw_16_ultra = 1;
+            s->screen_noclean = s->dec_split = s->conceal_fast = 1;
+            s->genlock_fast = s->vfp_snap = 1;
+            s->vfp_step = 32;
+        }
+    }
     if (s->race >= 1) s->panel_rows = s->panel_90 = 1;
     if (s->race >= 2) s->direct = s->pll_lock = s->inline_row = 1;
     if (s->race >= 2) { s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1; s->pll_pct = 95; }   /* ultra: docs/RESULTS.md, 3.314 ms */
@@ -241,10 +266,11 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->profile_engine = 0;
     if (c.dev && ofdm_conf_value(c.dev, "profile", v, sizeof v)) {
         s->profile = !strcmp(v, "normal") ? OFDM_PROFILE_NORMAL : !strcmp(v, "racing") ? OFDM_PROFILE_RACING
-                   : !strcmp(v, "long_range") ? OFDM_PROFILE_LONG_RANGE : OFDM_PROFILE_NONE;
+                   : !strcmp(v, "long_range") ? OFDM_PROFILE_LONG_RANGE : !strcmp(v, "ultra_16") ? OFDM_PROFILE_ULTRA_16 : OFDM_PROFILE_NONE;
         char eng[96];
         if (!get(&c, "engine", eng, sizeof eng)) snprintf(eng, sizeof eng, "%s", ENGINE_MENU_DSP);
         s->profile_engine = s->profile == OFDM_PROFILE_RACING ? !strcmp(eng, ENGINE_MENU_ULTRA)
+                          : s->profile == OFDM_PROFILE_ULTRA_16 ? (!strcmp(eng, ENGINE_MENU_ULTRA16) || !strcmp(eng, ENGINE_MENU_ULTRA))
                           : s->profile == OFDM_PROFILE_NORMAL ? !strcmp(eng, ENGINE_MENU_RACE)
                           : s->profile == OFDM_PROFILE_LONG_RANGE ? (!strcmp(eng, ENGINE_MENU_DSP) || !strcmp(eng, ENGINE_MENU_16))
                           : 0;
@@ -299,6 +325,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("dec_split", dec_split);
     FLAG("conceal_fast", conceal_fast);
     FLAG("fw_k2_early", fw_k2_early);
+    if (get(&c, "fw_16_ultra", v, sizeof v)) { const int k = atoi(v); s->fw_16_ultra = (k >= 0 && k <= 2) ? k : 0; }
     FLAG("bc_defer", bc_defer);
     FLAG("fw_k2_relock", fw_k2_relock);
     FLAG("agc_over_v2", agc_over_v2);
@@ -333,14 +360,14 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
         look_parse(own, &s->look_set);
     }
 
-    /* the engine: the menu's three, or one of dev.conf's */
+    /* the engine: the menu's options, or one of dev.conf's */
     if (c.dev && ofdm_conf_value(c.dev, "engine", v, sizeof v)) {
         s->iq_rec = !strcmp(v, OFDM_ENGINE_MENU_IQ);
-        s->bits16 = !strcmp(v, ENGINE_MENU_16);
+        s->bits16 = !strcmp(v, ENGINE_MENU_16) || !strcmp(v, ENGINE_MENU_ULTRA16) || (s->fw_16_ultra && s->race >= 1);
         s->engine = s->bits16 || s->race || !strcmp(v, ENGINE_MENU_DSP) ? OFDM_ENGINE_DSP4 : s->iq_rec ? OFDM_ENGINE_E3T : choice(v, ENGINE, s->engine);
     } else if (c.cfg && ofdm_conf_value(c.cfg, "engine", v, sizeof v)) {
         /* the menu has no IQ recorder since v0.2.3: one a 0.2.3-dev menu saved is DSP now (dev.conf can still pick it) */
-        s->bits16 = !strcmp(v, ENGINE_MENU_16);
+        s->bits16 = !strcmp(v, ENGINE_MENU_16) || !strcmp(v, ENGINE_MENU_ULTRA16) || (s->fw_16_ultra && s->race >= 1);
         s->engine = !strcmp(v, "E3T") ? OFDM_ENGINE_E3T : OFDM_ENGINE_DSP4;
     }
     /* the IQ recorder: the menu's engine, or dev.conf's switches (which only dev.conf has) */
@@ -412,7 +439,7 @@ int ofdm_dsp4_doubts(const ofdm_settings_t *s) {
 /* rx_log (Tester Logs > Radio detail in the log) has no 16-bit images: the engine chosen wins, without the extra log.
  * Before, it quietly ran the usual engine instead */
 int ofdm_dsp4_bits16(const ofdm_settings_t *s) {
-    return s->bits16 && s->follow && s->follow_fast && !s->steady && !s->follow_fix;
+    return (s->bits16 || (s->fw_16_ultra && s->race >= 1)) && s->follow && s->follow_fast && !s->steady && !s->follow_fix;
 }
 
 int ofdm_dsp4_images(const ofdm_settings_t *s, const char **ap, const char **cp) {

@@ -70,7 +70,7 @@ static int bat_quiet(void) {
     if (!bat_dev_flag(dev, "health_log", 1)) return 2;
     bat_h->cfg_get(NULL, "engine", engine, sizeof engine);
     bat_h->cfg_get(NULL, "race_log", on, sizeof on);
-    if (strcmp(engine, "DSP race") && strcmp(engine, "DSP ultra")) return 0;
+    if (strcmp(engine, "DSP race") && strcmp(engine, "DSP ultra") && strcmp(engine, "DSP ultra 16")) return 0;
     if (on[0] == '1' || !strcmp(on, "true")) return 0;
     return !bat_dev_flag(dev, "race_log", 0);         /* dev.conf race_log=1, as the view reads it */
 }

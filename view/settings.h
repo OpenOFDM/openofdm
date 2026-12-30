@@ -50,6 +50,7 @@ typedef struct {
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
     int screen_noclean, dec_split, conceal_fast, fw_k2_early, bc_defer, fw_k2_relock, agc_over_v2, lr_snow, lr_grey_chroma; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */
+    int fw_16_ultra;  /* dev.conf fw_16_ultra=1|2 (or engine=DSP ultra 16 / profile=ultra_16): 16-bit Door 2 4/8-sym AP (1=early ap_ofdm4wu.bin, 2=overlapped ap_ofdm4w4.bin) */
     int genlock_fast; /* Genlock 1+4: 60Hz pre-lock at channel open + zero mid-video modesets + fast PLL pull-in (no DISARMED req) */
     int vfp_snap;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP shadow-register coarse phase snap with auto PLL fallback */
     int vfp_step;     /* Genlock 1+4 Stage 2: max extra blank lines per frame during VFP snap (8..128, default 32) */
@@ -135,7 +136,7 @@ int ofdm_dsp4_images(const ofdm_settings_t *s, const char **ap, const char **cp)
 int ofdm_dsp4_bits16(const ofdm_settings_t *s);
 /* DSP race or ultra without "Logs in race modes": no stats lines, IQ stream server, SD log copy, log_rec or cpu lines */
 int ofdm_race_quiet(const ofdm_settings_t *s);
-enum { OFDM_PROFILE_NONE, OFDM_PROFILE_NORMAL, OFDM_PROFILE_RACING, OFDM_PROFILE_LONG_RANGE };
+enum { OFDM_PROFILE_NONE, OFDM_PROFILE_NORMAL, OFDM_PROFILE_RACING, OFDM_PROFILE_LONG_RANGE, OFDM_PROFILE_ULTRA_16 };
 const char *ofdm_profile_name(int profile);
 const char *ofdm_profile_engine(int profile);       /* the engine (menu) the profile is made for */
 /* 1: ofdm_dsp4_images gives the images with the slicer's doubts, which want dsp_rpc4d.bin */
