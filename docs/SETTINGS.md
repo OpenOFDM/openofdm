@@ -249,9 +249,13 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 | `conceal_fast` | `0` (default), `1` | Linear `was` row buffer with lazy `edge_was` and per-row `edge_pic` cache reuse (A3 v3, −486 µs/pic clean, −134 µs weak). On with `profile=racing`. Bench |
 | `fw_k2_early` | `0` (default), `1` | Loads packaged K2 early radio images (`ap_ofdm4f2_k2e.bin` + `dsp_rpc4_k2.bin`, overlapped DDMA + early send, −0.268 ms on battery A-B-B-A). On in `profile=racing` (override with `fw_k2_early=0`). |
 | `fw_16_ultra` | `0` (default), `1`, `2` | With `DSP ultra` / `DSP race` (or menu **`DSP ultra 16`** / `profile=ultra_16`): loads 16-bit Door 2 4/8-symbol AP (`1` = early-send `ap_ofdm4wu.bin`, `2` = overlapped `ap_ofdm4w4.bin`) + `cp_ofdm4w.bin` + `l1c_ofdm4w.bin` + `dsp_rpc4w.bin`. |
-| `genlock_fast` | `0` (default), `1` | Genlock 1+4: pre-locks the panel to 60 Hz immediately at channel open (before video), eliminates mid-video modesets and the Betaflight `DISARMED` requirement, and runs 16 ms control ticks with ±240 ppm coarse `media0_pll` pull-in. On in `racing` and `ultra_16`; off in `normal` and `long_range`, where first light came about 14 ms later with it (bench, 30 Dec 2026). |
-| `vfp_snap` | `0` (default), `1` | Genlock 1+4 Stage 2: bounded positive VOP0 (`0xf3480000`) shadow-register VFP phase snap (`LCDC_V4_FRAME_FMT3/4` + `CFG_DONE`), self-verifying VSYNC movement with automatic fallback to `media0_pll`. On in all 3 profiles (override `vfp_snap=0` to test PLL-only). |
-| `vfp_step` | `8`..`128` (`32`) | Max extra blank lines per frame added during `vfp_snap` (capped strictly to `VTOTAL <= 1241`). |
+| `dem_level` | `1` (default), `0` | DSP 4 antennas: toggles `S2_DEMOD_LEVEL` (>3 dB `pow_avg` snap inside AP demod). A/B bench tuning switch. |
+| `level_fix1` | `0` (default), `1` | Pins the host status/HUD `level` value to `1` (otherwise `(uint32_t)sqrtf(last_bpwr)`). A/B bench tuning switch. |
+| `agc_freeze_lock` | `0` (default), `1` | 16-bit AP (`fw/ant4w`): freezes AP AGC gain once locked, weights valid, and `sym_in >= 64`. A/B bench tuning switch. |
+| `agc_target_m4db` | `0` (default), `1` | 16-bit AP (`fw/ant4w`): shifts AGC target/deadband/panic down by −4 dB (target `177`, deadband `[101..284]`, panic `915`/`1104`). Off by default; A/B bench tuning switch only. |
+| `genlock_fast` | `0` (default), `1` | Pre-locks the panel to 60 Hz immediately at channel open (before video), eliminates mid-video modesets and the Betaflight `DISARMED` requirement, and runs 16 ms control ticks with ±240 ppm `media0_pll` pull-in (buffered modes learn `want` via `gl_second()`). On in all 4 profiles (`racing`, `ultra_16`, `normal`, `long_range`). |
+| `vfp_snap` | `0` (default), `1` | Experimental VOP0 (`0xf3480000`) shadow-register VFP phase snap (`LCDC_V4_FRAME_FMT3/4` + `CFG_DONE`), with automatic fallback to `media0_pll` and `boot_id` + `FMT2` startup recovery guard. **Off by default in all profiles** (live G3 bench confirmed VOP0 writes do not move VSYNC; opt-in only). |
+| `vfp_step` | `8`..`128` (`32`) | Max extra blank lines per frame added when `vfp_snap=1` (capped strictly to `VTOTAL <= 1241`). |
 | `pll_pct` | `50`..`99` (default `90`, `DSP ultra` `95`) | With `pll_lock`: the sync goes after this percentile of what pictures needed |
 | `gain` | dB (`12`) | The receiver's gain at the start and for the scan |
 | `agc_max` | dB (`43`), default the firmware's top, 45 | DSP 4 antennas: the AGC goes no higher. At +45 dB the carriers around the DC hole can come wrong in every symbol: diagonal stripes of broken blocks. Never run on the radio |
@@ -279,17 +283,17 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 
 ### Profiles
 
-`profile=normal`, `profile=racing` or `profile=long_range` in `dev.conf` sets several of the keys above at once, as if they
-were written before the rest of `dev.conf`: a key of its own still wins (`profile=racing` with `pll_ahead=250` keeps 250). The
+`profile=normal`, `profile=racing`, `profile=long_range` or `profile=ultra_16` in `dev.conf` sets several of the keys above at once, as if they
+were written before the rest of `dev.conf`: a key of its own still wins (`profile=racing` with `pll_ahead=250` keeps 250; keep `lo_offset=0` in `dev.conf` if your VTX does not lock at `-92`). The
 engine stays the menu's. A profile applies only with the engine it is made for; with another one it is left out and the log
 says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the menu.
 
 | Profile | Engine | Keys |
 |---|---|---|
-| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early`, `genlock_fast`, `vfp_snap` (`vfp_step=32`) on, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
-| `ultra_16` | `DSP ultra 16` or `DSP ultra` | Full `racing` stack + 16-bit Door 2 4-symbol AP (`bits16=1`, `fw_16_ultra=1` -> `ap_ofdm4wu.bin`; override `fw_16_ultra=2` for `ap_ofdm4w4.bin`) + `genlock_fast`, `vfp_snap` (`vfp_step=32`) |
-| `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq` on, `genlock_fast` and `vfp_snap` off |
-| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, `genlock_fast` and `vfp_snap` off, the last picture kept (`hold` always) |
+| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early`, `genlock_fast` on, `vfp_snap` off, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
+| `ultra_16` | `DSP ultra 16` or `DSP ultra` | Full `racing` stack + 16-bit Door 2 4-symbol AP (`bits16=1`, `fw_16_ultra=1` -> `ap_ofdm4wu.bin`; override `fw_16_ultra=2` for `ap_ofdm4w4.bin`), `genlock_fast` on, `vfp_snap` off |
+| `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio`, `vfp_snap` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq`, `genlock_fast` on |
+| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost`, `vfp_snap` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd`, `genlock_fast` on, the last picture kept (`hold` always) |
 
 ## Known problems
 

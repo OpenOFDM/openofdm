@@ -73,6 +73,8 @@ void ofdm_dsp_count(const ofdm_frontend_t *fe, ofdm_dsp_count_t *out);
 /* Of the symbol pushed last: 1 bad (so the radio says, or worse than -13 dB in a picture), 0 good, -1 none of a picture's;
  * err: its error by its power, 0 outside of one */
 int ofdm_dsp_last(const ofdm_frontend_t *fe, double *err);
+/* Frame-relative symbol index (0..511) of the last pushed symbol, or -1 if outside an active frame. */
+int ofdm_dsp_last_frame_sym(const ofdm_frontend_t *fe);
 
 extern const ofdm_rx_t OFDM_RX_DSP;
 

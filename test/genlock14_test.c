@@ -431,6 +431,49 @@ static int test_540p90_after_60hz_prelock(void) {
     return 0;
 }
 
+/* #215 regression test: buffered modes (Normal / Long Range, pll_lock=0, direct=0) with genlock_fast=1
+ * MUST learn g.req (~3.63 ms, >= GL_HAND) after prelock so gl_follow locks to t_pic + want (NOT t_pic + 0.00 ms!). */
+static int test_buffered_mode_fast_genlock(void) {
+    genlock_t g;
+    memset(&g, 0, sizeof g);
+    g.fast_mode = 1;
+    g.pll_lock = 0; /* Normal / Long Range: buffered gl_follow, NOT pll_lock */
+    gl_lock(&g, 1);
+
+    const double T0 = test_panel_cycle_us(&OFDM_MODE_720P60);
+    const double T_cam = T0 * (1.0 - 5.0e-6);
+    int h = 0, v = 0;
+    gl_timing_rows(T0, 16000.0 / 1080.0, &h, &v);
+    const double T_nom = (double)h * (double)v / BEAM_PIXELS;
+    gl_prelock_done(&g, h, v, T_nom, 180.0);
+    CHECK(g.set == 1 && g.req == 0.0);
+
+    double t_cam = 1000000.0;
+    double t_panel = t_cam + 8000.0;
+    beam_t bm = { .own = T_nom, .at = t_panel, .steady = BEAM_STEADY };
+    const double row_us = (double)h / BEAM_PIXELS;
+    double ppm = 0.0;
+
+    for (int f = 0; f < 300; f++) {
+        gl_begin(&g, T0, t_cam);
+        /* Buffered mode row 0 hand-over requires at least t_cam + GL_HAND (1750 us) + row decode */
+        double need = gl_row(0, 18, row_us, t_cam + 300.0); /* ~t_cam + 2050 us */
+        double last_row = gl_row(59, 18, row_us, t_cam + 15800.0);
+        if (last_row > need) need = last_row;
+        gl_need(&g, need);
+        ppm = gl_follow(&g, &bm, 1, t_cam);
+        t_cam += T_cam;
+        t_panel += T_nom / (1.0 + ppm * 1e-6);
+        bm.at = t_panel;
+    }
+    /* g.req MUST be learnt (>= GL_HAND + GL_AHEAD ~ 2500..4000 us), NEVER stuck at 0.00 ms! */
+    CHECK(g.req >= GL_HAND && g.req <= 6000.0);
+    CHECK(fabs(g.req - g.would) < 300.0);
+    printf("  buffered mode fast_mode (Normal/LR pll_lock=0): PASS (want=%.2f ms, would=%.2f ms, slack=%+.0f us)\n",
+           g.req * 1e-3, g.would * 1e-3, gl_slack(&g, &bm));
+    return 0;
+}
+
 int main(void) {
     printf("test_vfp_registers...\n");
     if (test_vfp_registers()) return 1;
@@ -442,6 +485,8 @@ int main(void) {
     if (test_camera_swap_after_done()) return 1;
     printf("test_540p90_after_60hz_prelock...\n");
     if (test_540p90_after_60hz_prelock()) return 1;
+    printf("test_buffered_mode_fast_genlock...\n");
+    if (test_buffered_mode_fast_genlock()) return 1;
     printf("test_phase_snap_and_no_disarmed (HW VFP active, armed & unknown ground)...\n");
     if (test_phase_snap_and_no_disarmed(-4.0,  0, 1)) return 1;
     if (test_phase_snap_and_no_disarmed(+2.0, -1, 1)) return 1;

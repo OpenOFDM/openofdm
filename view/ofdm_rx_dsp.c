@@ -498,6 +498,7 @@ struct ofdm_frontend {
     int                doubt;                           /* ofdm_dsp_set_doubt */
     int                verdict;                         /* ofdm_dsp_last */
     double             verdict_err;
+    int                verdict_frame_sym;               /* frame-relative symbol index (0..511), or -1 */
 
     int                seq_on;                          /* 0: as it was (OFDM_SEQ=0 in the environment) */
     int                upstream;                        /* ofdm_dsp_set_upstream */
@@ -862,6 +863,7 @@ void ofdm_dsp_set_mode(ofdm_frontend_t *fe, int which) {
 void ofdm_dsp_count(const ofdm_frontend_t *fe, ofdm_dsp_count_t *out) { *out = fe->count; }
 
 int ofdm_dsp_last(const ofdm_frontend_t *fe, double *err) { *err = fe->verdict_err; return fe->verdict; }
+int ofdm_dsp_last_frame_sym(const ofdm_frontend_t *fe) { return fe ? fe->verdict_frame_sym : -1; }
 
 const ofdm_osd_t *ofdm_dsp_osd(const ofdm_frontend_t *fe) {
     return &fe->dl.osd;
@@ -1093,6 +1095,8 @@ void ofdm_dsp_push_doubts(ofdm_frontend_t *fe, uint32_t sym_idx, uint8_t ph, uin
     }
 
     fe_start_frame(fe, s, picture);
+    fe->verdict_frame_sym = (fe->in_frame && s >= fe->frame_start && (s - fe->frame_start) < 512u)
+                          ? (int)(s - fe->frame_start) : -1;
     if (fe->in_frame && !fe->frame_sched && !vm_symbol(&fe->vtx_mode, (int)(s - fe->frame_start), picture, fe->seq_left > 0)) {
         if (fe->snow_mode && fe->fly_keep && (fe->vtx_mode.told || fe->frames > 0u)) {
             fe->vtx_mode.agreed = 1;    /* the mode is known: a noisy header does not end a snowy picture */

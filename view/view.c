@@ -1597,7 +1597,7 @@ static void *panel_fn(void *arg) {
             if (do_pre) (void)panel_prelock(pre_h, pre_v);
         }
         beam_t bm;
-        if (direct || (fast_en && screen_is_ours())) screen_tick(); /* fresh VSYNC timestamp every tick for VFP + PLL */
+        if (direct || (fast_en && __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED) && screen_is_ours())) screen_tick(); /* fresh VSYNC for direct/VFP; buffered screen_show() already timestamps VSYNC */
         {   /* Ultra: lat_pin, lat_irq (above) */
             static uint64_t pinned;
             const int pin = __atomic_load_n(&g_lat_pin, __ATOMIC_RELAXED), irq = __atomic_load_n(&g_lat_irq, __ATOMIC_RELAXED);
@@ -1658,7 +1658,7 @@ static void *panel_fn(void *arg) {
         /* Genlock 1+4 Stage 2 (bounded VOP0 VFP snap) + lock metrics */
         int vfp_active = 0;
         int log_vfp_fallback = 0, log_vfp_done = 0, log_locked = 0;
-        double log_exp = 0.0, log_meas = 0.0, log_snap_ms = 0.0, log_ttl_ms = 0.0, log_init_x = 0.0, log_fin_x = 0.0, log_ppm = 0.0, log_pre_ms = 0.0;
+        double log_exp = 0.0, log_meas = 0.0, log_snap_ms = 0.0, log_ttl_ms = 0.0, log_init_x = 0.0, log_fin_x = 0.0, log_ppm = 0.0, log_pre_ms = 0.0, log_want_ms = 0.0;
         uint32_t log_steps = 0, log_lines = 0, log_blinks = 0;
         int log_ver = 0, log_vfp_st = G.g.vfp_state;
 
@@ -1731,7 +1731,8 @@ static void *panel_fn(void *arg) {
                     }
                 }
             }
-            if (!vfp_active && fabs(x_cur) <= GL_LOCK_BAND_US) {
+            const int req_ready = G.g.req > 0.0 && (direct || G.g.req >= GL_HAND);
+            if (!vfp_active && req_ready && fabs(x_cur) <= GL_LOCK_BAND_US) {
                 if (++G.g.lock_streak >= GL_LOCK_STREAK && !G.g.locked_once) {
                     G.g.locked_once = 1;
                     G.g.time_to_lock_ms = (double)(now - G.g.first_video_us) * 1e-3;
@@ -1740,6 +1741,7 @@ static void *panel_fn(void *arg) {
                     log_pre_ms = G.g.prelock_ms;
                     log_init_x = G.g.init_slack_us;
                     log_fin_x  = x_cur;
+                    log_want_ms = G.g.req * 1e-3;
                     log_blinks = G.g.blinks_after_video;
                     log_vfp_st = G.g.vfp_state;
                     log_steps  = G.g.vfp_steps;
@@ -1780,8 +1782,8 @@ static void *panel_fn(void *arg) {
             fprintf(stderr, "open_ofdm: genlock14: vfp_snap DONE in %.0f ms (steps=%u lines=%u exp=+%.0fus meas=%+.0fus verified=%d)\n",
                     log_snap_ms, log_steps, log_lines, log_exp, log_meas, log_ver);
         if (log_locked)
-            fprintf(stderr, "open_ofdm: genlock14: LOCKED time_to_lock=%.0fms prelock=%.0fms init_slack=%+.2fms final_slack=%+.0fus blinks_after_video=%u vfp=%s(steps=%u,lines=%u,exp=%.0fus,meas=%.0fus,ver=%d) pll=%+.1fppm gnd=%d disarmed_req=0\n",
-                    log_ttl_ms, log_pre_ms, log_init_x * 1e-3, log_fin_x, log_blinks, vfp_snap_state_name(log_vfp_st),
+            fprintf(stderr, "open_ofdm: genlock14: LOCKED time_to_lock=%.0fms prelock=%.0fms want=%.2fms init_slack=%+.2fms final_slack=%+.0fus blinks_after_video=%u vfp=%s(steps=%u,lines=%u,exp=%.0fus,meas=%.0fus,ver=%d) pll=%+.1fppm gnd=%d disarmed_req=0\n",
+                    log_ttl_ms, log_pre_ms, log_want_ms, log_init_x * 1e-3, log_fin_x, log_blinks, vfp_snap_state_name(log_vfp_st),
                     log_steps, log_lines, log_exp, log_meas, log_ver, log_ppm, ground);
         if (no_use) fprintf(stderr, "open_ofdm: panel clock: does not move the panel, left alone from now on\n");
         if (clock && !pll && !panel_clock_set(ppm)) {          /* DJI's camera view has, or had, the panel: from its own rate */
@@ -5139,6 +5141,11 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
             int diag_gain[4] = { 0, 0, 0, 0 };
             uint32_t diag_rms[4] = { 0, 0, 0, 0 };
             int diag_gstep_prev = -1;
+            /* #216(3) Bad-symbol histogram by chunk index (0..3), frame symbol index (0..511), and sym_idx spacing (race_log=1 only) */
+            uint32_t bad_c[4] = { 0 }, bad_fsym[512] = { 0 };
+            uint32_t bad_h_tot = 0u, bad_d1 = 0u, bad_d4 = 0u, bad_d62 = 0u;
+            uint32_t bad_prev_sym = 0u;
+            int      bad_have_prev = 0;
             link_evm_t evm_was = { { 0 } };
             ofdm_dsp_count_t cw = { 0 };
             static rl_t rl;                 /* stays empty with an image that says nothing (rxlog.h) */
@@ -5243,6 +5250,20 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                                          pkts[i].band_pwr, pkts[i].dl_iq, pkts[i].nib, dbt ? dq : NULL, on_live_frame, &pic);
                     double err;
                     const int bad = ofdm_dsp_last(fe, &err);
+                    if (set.race_log && bad > 0) {
+                        bad_h_tot++;
+                        bad_c[i & 3u]++;
+                        const int fsym = ofdm_dsp_last_frame_sym(fe);
+                        if (fsym >= 0 && fsym < 512) bad_fsym[fsym]++;
+                        if (bad_have_prev) {
+                            const uint32_t ds = pkts[i].sym_idx - bad_prev_sym;
+                            if (ds == 1u) bad_d1++;
+                            else if (ds == 4u) bad_d4++;
+                            else if (ds >= 61u && ds <= 63u) bad_d62++;
+                        }
+                        bad_prev_sym = pkts[i].sym_idx;
+                        bad_have_prev = 1;
+                    }
                     rl_symbol(&rl, pkts[i].sym_idx, pkts[i].flags & S2_OFDM_SYM_FLAG_LOCK_RESET, bad, err);
                     dw_sym(&wd, pkts[i].band_pwr, pkts[i].flags & S2_OFDM_SYM_FLAG_GOOD, err);
                     if (pkts[i].flags & S2_OFDM_SYM_FLAG_LOCK_RESET) dw_reset(&wd);
@@ -5422,7 +5443,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     const ofdm_osd_t *osd = ofdm_dsp_osd(fe);
                     /* rt: of the symbols sent in this time how many arrived demodulated; 100 % is keeping up */
                     const double sent = (double)(now - logged) * ofdm_band_msps(band) / OFDM_T;
-                    char logline[1500], pt[520], lk[128];
+                    char logline[1850], pt[520], lk[128];
                     pic_times(&pic, pt, sizeof pt);
                     link_line(&pic, &st.evm, &evm_was, lk, sizeof lk);
                     /* pwr: the mean power in the band; ng: symbols the radio calls bad. pics: short of cells/of more than a
@@ -5435,33 +5456,64 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     static uint32_t bc_looks_was, bc_found_was;
                     uint32_t bc_looks, bc_found;
                     const int bc_now = ofdm_dsp_bad_carriers(fe, &bc_looks, &bc_found);
-                    char dcx[48], diag_buf[256];
+                    char dcx[48], diag_buf[448];
                     snprintf(dcx, sizeof dcx, " dcx=%d/%u/%u", bc_now, bc_found - bc_found_was, bc_looks - bc_looks_was);
                     bc_looks_was = bc_looks;
                     bc_found_was = bc_found;
                     diag_buf[0] = 0;
-                    if (set.race_log && diag_seen) {
-                        static const char *const RN[16] = {
-                            "?", "reacq", "lap", "jump", "nogood", "lowcp", "tg_dn", "tg_up", "recov", "ksh", "cold",
-                            "r11", "r12", "r13", "r14", "r15"
-                        };
-                        static const char *const GN[16] = {
-                            "?", "rms+", "rms-", "p_lo", "p_hi", "lna+", "lna-", "back", "over",
-                            "g9", "g10", "g11", "g12", "g13", "g14", "g15"
-                        };
-                        char rb[96] = "none", gb[96] = "none";
-                        size_t rp = 0, gp = 0;
-                        for (int ri = 1; ri < 16; ri++) if (diag_rst[ri])
-                            rp += (size_t)snprintf(rb + rp, sizeof rb - rp, "%s%s:%u", rp ? "," : "", RN[ri], diag_rst[ri]);
-                        for (int gi = 1; gi < 16; gi++) if (diag_gst[gi])
-                            gp += (size_t)snprintf(gb + gp, sizeof gb - gp, "%s%s:%u", gp ? "," : "", GN[gi], diag_gst[gi]);
-                        snprintf(diag_buf, sizeof diag_buf, " rst_why=%s gstep=%u(%s) g16=%+d/%+d/%+d/%+ddB lna=0x%x rms=%u/%u/%u/%u",
-                                 rb, diag_gstep_tot, gb, diag_gain[0], diag_gain[1], diag_gain[2], diag_gain[3],
-                                 diag_lna, diag_rms[0], diag_rms[1], diag_rms[2], diag_rms[3]);
+                    if (set.race_log && (diag_seen || bad_h_tot)) {
+                        size_t dp = 0u;
+                        if (diag_seen) {
+                            static const char *const RN[16] = {
+                                "?", "reacq", "lap", "jump", "nogood", "lowcp", "tg_dn", "tg_up", "recov", "ksh", "cold",
+                                "r11", "r12", "r13", "r14", "r15"
+                            };
+                            static const char *const GN[16] = {
+                                "?", "rms+", "rms-", "p_lo", "p_hi", "lna+", "lna-", "back", "over",
+                                "g9", "g10", "g11", "g12", "g13", "g14", "g15"
+                            };
+                            char rb[96] = "none", gb[96] = "none";
+                            size_t rp = 0, gp = 0;
+                            for (int ri = 1; ri < 16; ri++) if (diag_rst[ri])
+                                rp += (size_t)snprintf(rb + rp, sizeof rb - rp, "%s%s:%u", rp ? "," : "", RN[ri], diag_rst[ri]);
+                            for (int gi = 1; gi < 16; gi++) if (diag_gst[gi])
+                                gp += (size_t)snprintf(gb + gp, sizeof gb - gp, "%s%s:%u", gp ? "," : "", GN[gi], diag_gst[gi]);
+                            dp += (size_t)snprintf(diag_buf + dp, sizeof diag_buf - dp,
+                                     " rst_why=%s gstep=%u(%s) g16=%+d/%+d/%+d/%+ddB lna=0x%x rms=%u/%u/%u/%u",
+                                     rb, diag_gstep_tot, gb, diag_gain[0], diag_gain[1], diag_gain[2], diag_gain[3],
+                                     diag_lna, diag_rms[0], diag_rms[1], diag_rms[2], diag_rms[3]);
+                        }
+                        if (bad_h_tot && dp + 80u < sizeof diag_buf) {
+                            int top_idx[4] = { -1, -1, -1, -1 };
+                            uint32_t top_cnt[4] = { 0, 0, 0, 0 }, uniq_f = 0u;
+                            for (int fi = 0; fi < 512; fi++) {
+                                const uint32_t c_f = bad_fsym[fi];
+                                if (!c_f) continue;
+                                uniq_f++;
+                                for (int ti = 0; ti < 4; ti++) {
+                                    if (c_f > top_cnt[ti]) {
+                                        for (int sj = 3; sj > ti; sj--) { top_cnt[sj] = top_cnt[sj - 1]; top_idx[sj] = top_idx[sj - 1]; }
+                                        top_cnt[ti] = c_f; top_idx[ti] = fi;
+                                        break;
+                                    }
+                                }
+                            }
+                            char fb[72] = "none";
+                            size_t fp = 0u;
+                            for (int ti = 0; ti < 4 && top_idx[ti] >= 0; ti++)
+                                fp += (size_t)snprintf(fb + fp, sizeof fb - fp, "%s%d:%u", fp ? "," : "", top_idx[ti], top_cnt[ti]);
+                            dp += (size_t)snprintf(diag_buf + dp, sizeof diag_buf - dp,
+                                     " bad_h=c[%u/%u/%u/%u] f[%s](u=%u) d[1:%u,4:%u,62:%u]",
+                                     bad_c[0], bad_c[1], bad_c[2], bad_c[3], fb, uniq_f, bad_d1, bad_d4, bad_d62);
+                        }
                     }
                     memset(diag_rst, 0, sizeof diag_rst);
                     memset(diag_gst, 0, sizeof diag_gst);
                     diag_gstep_tot = 0u;
+                    memset(bad_c, 0, sizeof bad_c);
+                    memset(bad_fsym, 0, sizeof bad_fsym);
+                    bad_h_tot = bad_d1 = bad_d4 = bad_d62 = 0u;
+                    bad_have_prev = 0;
                     snprintf(logline, sizeof logline,
                              "open_ofdm (s2): %dMHz engine=dsp ants=%d rt=%.1f%% chunks/2s=%u rdrop=%u lost=%u skips=%u resets=%u revived=%u locked=%d mode=%s frames=%llu shown=%llu rep=%llu evm=%.1fdB drop=%llu(+%llu) level=%u %s osd=%d/%llu/%llu pwr=%.1fdB ng=%.1f%% pics=%llu/%llu kept=%llu(%llu) gaps=%llu(%llu) twice=%llu ph=%llu/%llu%s%s%s\n",
                              freq_mhz, n_ants, sent > 0.0 ? 100.0 * flow.got / sent : 0.0,

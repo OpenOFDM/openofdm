@@ -310,8 +310,8 @@ static inline void gl_second(genlock_t *g) {
     for (int i = 0; i < g->m; i++) if (!g->lj[i] || !clear) r[nr++] = g->lr[i] - g->a - g->b * g->lk[i];
     gl_sort(r, nr);
     g->would = r[((nr - 1) * 3) / 4] + (g->pll_lock ? GL_AHEAD_PLL : GL_AHEAD); /* of two or three seconds never the worst */
-    if (!g->set) g->req = g->would;
-    else if (g->pll_lock) {
+    if (!g->set || (g->fast_mode && g->req <= 0.0)) g->req = g->would;
+    else if (g->pll_lock || g->fast_mode) {
         /* Instant upward protection against line-fit shifts/jams; smooth downward glide once rate is established. */
         const double dr = g->would - g->req;
         if (dr > 0.0) g->req = g->would;
@@ -532,8 +532,8 @@ static inline int gl_panel(genlock_t *g, const beam_t *b, int ours, int ground, 
         }
         if (b->steady >= BEAM_STEADY && g->m >= 1) g->slack = gl_slack(g, b);
         g->due = g->bad = g->fresh = g->wrong = g->better = 0;
+        if (!g->set) g->based = 0;
         g->set = 1;
-        g->based = 0;
         if (g->lock) g->quick = g->m < GL_FIRST;
         return GL_HELD;
     }
