@@ -99,6 +99,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "camera_view.h"
 #include "picstream.h"
 #include "genlock.h"
+#include "vfp_snap.h"
 #include "panel_clock.h"
 #include "display_sync.h"
 #include "ofdm_tables.h"
@@ -647,6 +648,9 @@ static int      g_video_mode = 0;  /* menu Video mode, ofdm_dsp_set_mode */
 static int      g_panel_90 = 1;    /* 540p90 gets a panel of 90 Hz too (gl_can) */
 static int      g_direct = 1;      /* rows go into the picture that is on the panel */
 static int      g_pll_lock = 1;    /* closed-loop media0_pll fractional pixel-clock tracking */
+static int      g_genlock_fast = 0; /* Genlock 1+4: 60Hz pre-lock at open + zero mid-video modesets + fast pull-in */
+static int      g_vfp_snap = 0;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP coarse phase snap with auto PLL fallback */
+static int      g_vfp_step = 32;    /* Genlock 1+4 Stage 2: max extra blank lines/frame (8..128) */
 static int      g_inline_row = 1;  /* zero-hop inline DSP row decode directly into front buffer */
 static int      g_early = 1;       /* hand pictures to the display before their last rows are written */
 static int      g_lost = 0;        /* after a lost signal only a whole picture is shown (SIGNAL LOST itself: hud_warn.h) */
@@ -866,6 +870,9 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_video_mode, set->video_mode, __ATOMIC_RELAXED);
     __atomic_store_n(&g_direct, set->direct, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pll_lock, set->pll_lock, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_genlock_fast, set->genlock_fast, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_vfp_snap, set->vfp_snap, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_vfp_step, set->vfp_step, __ATOMIC_RELAXED);
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lat_prio, set->lat_prio, __ATOMIC_RELAXED);
@@ -1310,6 +1317,47 @@ static int panel_hides(void) {
     return r;
 }
 
+/* Genlock 1+4 Stage 1: single-shot 60 Hz modeset immediately at channel open (before video), so the panel is
+ * already at 60 Hz from frame 0 and NEVER needs a mid-video/in-flight modeset or DISARMED check. */
+static int panel_prelock(int h, int v) {
+    const uint64_t t0 = now_us();
+    double t[5];
+    if (screen_panel_begin() < 0) return 0;
+    vfp_snap_close();
+    panel_clock_own();
+    const double T = h * (double)v / BEAM_PIXELS;
+    int h0 = SCREEN_H100, v0 = SCREEN_V100;
+    (void)screen_timing(&h0, &v0);
+    const double was = h0 * (double)v0 / BEAM_PIXELS;
+    int ok = screen_stop(h, v, 0) == 0;
+    ok = screen_start() == 0 && ok;
+    int n = 0;
+    if (ok) {
+        screen_vsync();
+        for (int i = 0; i < 10 && n < 5; i++) if (screen_vsync() == 0) t[n++] = (double)now_us();
+    }
+    const int took = ok && n == 5 && beam_took(t, n, T, was);
+    screen_rhythm(took ? T : 0.0);
+    if (!took) screen_own_rate();
+    screen_panel_end();
+    const double took_ms = (double)(now_us() - t0) * 1e-3;
+    int vfp_st = VFP_STATE_OFF;
+    if (took && __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED)) {
+        vfp_st = vfp_snap_open(h, v) == 0 ? VFP_STATE_IDLE : VFP_STATE_UNSUPPORTED;
+    }
+    pthread_mutex_lock(&G.mu);
+    if (took) {
+        gl_prelock_done(&G.g, h, v, T, took_ms);
+        G.g.vfp_state = vfp_st;
+    } else {
+        gl_refused(&G.g);
+    }
+    pthread_mutex_unlock(&G.mu);
+    fprintf(stderr, "open_ofdm: genlock14: prelock 60Hz %s %dx%d (%.3f Hz) in %.1f ms, vfp=%s, disarmed_req=0\n",
+            took ? "OK" : "REFUSED", h, v, 1e6 / T, took_ms, vfp_snap_state_name(vfp_st));
+    return took;
+}
+
 /* As the Analog mod's pace_now(), with empirical turn-on residual learning so VOP bimodal start settles <= 0.55 ms */
 #define PANEL_STARTS 8
 #define PANEL_SYNCS  7
@@ -1318,8 +1366,10 @@ static int panel_set(void) {
     int ok = 0, tries = 0, fast = 0, took = 1, have_fast = 0, have_slow = 0;
     char all[96] = "";
     if (screen_panel_begin() < 0) return 0;                   /* DJI's camera view has the panel */
+    vfp_snap_close();
     panel_clock_own();                                         /* calibrate VOP start at the clock's own rate */
     pthread_mutex_lock(&G.mu);
+    if (G.g.first_video_us) G.g.blinks_after_video++;
     gl_take(&G.g);
     const int h = G.g.h, v = G.g.v;
     const double at = gl_sync(&G.g), ppm = gl_ppm(&G.g), T = h * (double)v / BEAM_PIXELS;
@@ -1499,16 +1549,40 @@ static void *panel_fn(void *arg) {
     int told = screen_refresh() > 14000 ? PANEL_SLOW : PANEL_FREE;
     word_write(panel_file, told);
     uint64_t pll_t = now_us();
+    uint64_t vfp_t0 = 0;
+    double vfp_prev_at = 0.0;
+    int vfp_prev_dv = 0;
     int was_direct = __atomic_load_n(&g_direct, __ATOMIC_RELAXED), was_native = __atomic_load_n(&g_aspect, __ATOMIC_RELAXED) == 1, locked = 0;
     for (;;) {
-        usleep(50000);
+        const int fast_en = __atomic_load_n(&g_genlock_fast, __ATOMIC_RELAXED);
+        usleep((fast_en && __atomic_load_n(&g_match, __ATOMIC_RELAXED)) ? 16000 : 50000);
         const uint64_t request = __atomic_exchange_n(&g_sync_request, 0, __ATOMIC_ACQUIRE);
         const uint64_t now = now_us();       /* (SIGNAL LOST: hud_sample, from the last picture) */
         /* while DJI's camera view has the screen the panel is DJI's: as with the setting off, learnt anew after it */
         const int ours = screen_is_ours(), want = __atomic_load_n(&g_match, __ATOMIC_RELAXED) && !screen_is_away();
         const int direct = __atomic_load_n(&g_direct, __ATOMIC_RELAXED), native = __atomic_load_n(&g_aspect, __ATOMIC_RELAXED) == 1;
+        /* Genlock 1+4 Stage 1: pre-lock 60 Hz immediately at channel open (before video) so no mid-video modeset ever occurs */
+        if (fast_en && want && !TG_PANEL_FIXED && !ours && !__atomic_load_n(&G.quit, __ATOMIC_RELAXED)) {
+            int do_pre = 0, pre_h = 0, pre_v = 0;
+            const int rec_now = word_read(rec_file);
+            if (rec_now != REC_RUNS) {
+                pthread_mutex_lock(&G.mu);
+                G.g.fast_mode = 1;
+                if (!G.g.prelocked && !G.g.off && !G.plain) {
+                    double T_nom = 16683.333, ppm = 0.0;
+                    if (rate_get(&G.rates, 16683.333, &ppm)) T_nom *= (1.0 + ppm * 1e-6);
+                    else if (rate_get(&G.rates, 16666.667, &ppm)) T_nom = 16666.667 * (1.0 + ppm * 1e-6);
+                    const double in_nom = 16000.0 / 1080.0;
+                    const int rows_opt = __atomic_load_n(&g_rows, __ATOMIC_RELAXED) && !direct;
+                    (rows_opt ? gl_timing_rows : gl_timing)(T_nom, in_nom, &pre_h, &pre_v);
+                    do_pre = (pre_h > 0 && pre_v > 0);
+                }
+                pthread_mutex_unlock(&G.mu);
+            }
+            if (do_pre) (void)panel_prelock(pre_h, pre_v);
+        }
         beam_t bm;
-        if (direct) screen_tick();                             /* nothing is handed over that would tell the rhythm */
+        if (direct || (fast_en && screen_is_ours())) screen_tick(); /* fresh VSYNC timestamp every tick for VFP + PLL */
         {   /* Ultra: lat_pin, lat_irq (above) */
             static uint64_t pinned;
             const int pin = __atomic_load_n(&g_lat_pin, __ATOMIC_RELAXED), irq = __atomic_load_n(&g_lat_irq, __ATOMIC_RELAXED);
@@ -1526,6 +1600,7 @@ static void *panel_fn(void *arg) {
         if (opened) fprintf(stderr, "open_ofdm: panel clock: %s\n", __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) ? "PLL genlock (pll_lock, race-ultra)" : "follows the camera (panel_follow)");
         const int clock = panel_clock_is_open();
         pthread_mutex_lock(&G.mu);
+        G.g.fast_mode = fast_en;
         const int pll_want = __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) && clock;
         if (G.g.pll_lock != pll_want) {
             G.g.pll_lock = pll_want;
@@ -1561,26 +1636,132 @@ static void *panel_fn(void *arg) {
                                     gl_panel(&G.g, &bm, runs_so, ground, (double)now) : GL_LEAVE;
         G.held += act == GL_HELD;
         if (G.plain) G.g.set = 0;
-        const double ppm = clock && !pll ? gl_follow(&G.g, &bm, shows, (double)now) : 0.0;
-        const int no_use = locked && !G.g.lock;                /* gl_vain: the sync did not go where it should have */
-        locked = G.g.lock;
         const int due = pf_step(&G.pf, __atomic_load_n(&g_match_first, __ATOMIC_RELAXED), act == GL_SET && shows && !quit, shows && !quit && panel_soon(now), rec, ground, now, &say);
         /* while the recorder runs the panel would not take that either */
         const int back = ours && (rec != REC_RUNS || quit) && ((ground == 1 && !runs_so && bm.steady >= BEAM_STEADY) || (quit && !G.keep) || !want || other || G.plain || act == GL_OWN);
+
+        /* Genlock 1+4 Stage 2 (bounded VOP0 VFP snap) + lock metrics */
+        int vfp_active = 0;
+        int log_vfp_fallback = 0, log_vfp_done = 0, log_locked = 0;
+        double log_exp = 0.0, log_meas = 0.0, log_snap_ms = 0.0, log_ttl_ms = 0.0, log_init_x = 0.0, log_fin_x = 0.0, log_ppm = 0.0, log_pre_ms = 0.0;
+        uint32_t log_steps = 0, log_lines = 0, log_blinks = 0;
+        int log_ver = 0, log_vfp_st = G.g.vfp_state;
+
+        if (G.g.fast_mode && want && G.g.set && runs_so && shows && !quit && !back && !other && !G.plain && bm.steady >= BEAM_STEADY && G.g.m >= 2) {
+            const double T_cur = beam_nominal(&bm);
+            const double x_cur = gl_slack(&G.g, &bm);
+            G.g.slack = x_cur;
+            if (!G.g.first_video_us) {
+                G.g.first_video_us = now;
+                G.g.init_slack_us = x_cur;
+                G.g.init_slack_set = 1;
+            }
+            const int vfp_want = __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED);
+            if (vfp_want && vfp_snap_is_open() &&
+                G.g.vfp_state != VFP_STATE_DONE && G.g.vfp_state != VFP_STATE_FALLBACK_PLL && G.g.vfp_state != VFP_STATE_UNSUPPORTED) {
+                const double row_us = G.g.ran > 0.0 ? G.g.ran : (G.g.h > 0 ? G.g.h / BEAM_PIXELS : 14.58);
+                if (vfp_prev_dv > 0 && vfp_prev_at > 0.0 && bm.at > vfp_prev_at && T_cur > 8000.0) {
+                    const double dt_v = bm.at - vfp_prev_at;
+                    const double n_f  = floor(dt_v / T_cur + 0.5);
+                    if (n_f >= 1.0 && n_f <= 4.0) {
+                        const double meas_step = dt_v - n_f * T_cur;
+                        G.g.vfp_exp_us  += (double)vfp_prev_dv * row_us;
+                        G.g.vfp_meas_us += meas_step;
+                        if (G.g.vfp_exp_us >= 1200.0 && G.g.vfp_meas_us < 0.20 * G.g.vfp_exp_us) {
+                            vfp_snap_restore();
+                            vfp_prev_dv = 0;
+                            G.g.vfp_state = VFP_STATE_FALLBACK_PLL;
+                            G.g.vfp_verified = -1;
+                            log_vfp_fallback = 1;
+                            log_exp = G.g.vfp_exp_us; log_meas = G.g.vfp_meas_us;
+                        } else if (G.g.vfp_exp_us >= 800.0 && G.g.vfp_meas_us >= 0.35 * G.g.vfp_exp_us) {
+                            G.g.vfp_verified = 1;
+                        }
+                    }
+                }
+                if (G.g.vfp_state != VFP_STATE_FALLBACK_PLL) {
+                    const int dv = gl_vfp_plan(x_cur, T_cur, row_us, __atomic_load_n(&g_vfp_step, __ATOMIC_RELAXED));
+                    if (dv > 0) {
+                        if (!vfp_t0) vfp_t0 = now;
+                        const int applied = vfp_snap_set_delta(dv);
+                        if (applied < 0) {
+                            vfp_snap_restore();
+                            vfp_prev_dv = 0;
+                            G.g.vfp_state = VFP_STATE_FALLBACK_PLL;
+                            G.g.vfp_verified = -1;
+                            log_vfp_fallback = 1;
+                            log_exp = G.g.vfp_exp_us; log_meas = G.g.vfp_meas_us;
+                        } else {
+                            vfp_active = 1;
+                            vfp_prev_dv = applied;
+                            vfp_prev_at = bm.at;
+                            G.g.vfp_steps++;
+                            G.g.vfp_lines_total += (uint32_t)applied;
+                            G.g.vfp_state = VFP_STATE_ACTIVE;
+                        }
+                    } else {
+                        vfp_snap_restore();
+                        vfp_prev_dv = 0;
+                        G.g.vfp_state = VFP_STATE_DONE;
+                        G.g.vfp_snap_ms = vfp_t0 ? (double)(now - vfp_t0) * 1e-3 : 0.0;
+                        log_vfp_done = 1;
+                        log_snap_ms = G.g.vfp_snap_ms; log_steps = G.g.vfp_steps; log_lines = G.g.vfp_lines_total;
+                        log_exp = G.g.vfp_exp_us; log_meas = G.g.vfp_meas_us; log_ver = G.g.vfp_verified;
+                    }
+                }
+            }
+            if (!vfp_active && fabs(x_cur) <= GL_LOCK_BAND_US) {
+                if (++G.g.lock_streak >= GL_LOCK_STREAK && !G.g.locked_once) {
+                    G.g.locked_once = 1;
+                    G.g.time_to_lock_ms = (double)(now - G.g.first_video_us) * 1e-3;
+                    log_locked = 1;
+                    log_ttl_ms = G.g.time_to_lock_ms;
+                    log_pre_ms = G.g.prelock_ms;
+                    log_init_x = G.g.init_slack_us;
+                    log_fin_x  = x_cur;
+                    log_blinks = G.g.blinks_after_video;
+                    log_vfp_st = G.g.vfp_state;
+                    log_steps  = G.g.vfp_steps;
+                    log_lines  = G.g.vfp_lines_total;
+                    log_exp    = G.g.vfp_exp_us;
+                    log_meas   = G.g.vfp_meas_us;
+                    log_ver    = G.g.vfp_verified;
+                    log_ppm    = G.g.pll_lock ? G.g.pll_clock : G.g.clock;
+                }
+            } else if (!vfp_active) {
+                G.g.lock_streak = 0;
+            }
+        } else if (vfp_prev_dv > 0) {
+            vfp_snap_restore();
+            vfp_prev_dv = 0;
+        }
+
+        const double ppm = (clock && !pll && !vfp_active) ? gl_follow(&G.g, &bm, shows, (double)now) : 0.0;
+        const int no_use = locked && !G.g.lock;                /* gl_vain: the sync did not go where it should have */
+        locked = G.g.lock;
         int do_pll = 0;
         double pll_ppm = 0.0;
-        if (G.g.pll_lock && G.g.set && runs_so && shows && !quit && !back && !due && !other && !G.plain && want) {
+        if (!vfp_active && G.g.pll_lock && G.g.set && runs_so && shows && !quit && !back && !due && !other && !G.plain && want) {
             double dt_s = (double)(now - pll_t) * 1e-6;
             if (dt_s < 0.01) dt_s = 0.01;
             if (dt_s > 0.25) dt_s = 0.25;
             pll_ppm = gl_pll_step(&G.g, &bm, dt_s);
             do_pll = 1;
-        } else if (G.g.pll_clock != 0.0) {
+        } else if (!vfp_active && G.g.pll_clock != 0.0) {
             G.g.pll_trim = G.g.pll_learnt = G.g.pll_clock = 0.0;
             do_pll = -1;
         }
         pll_t = now;
         pthread_mutex_unlock(&G.mu);
+        if (log_vfp_fallback)
+            fprintf(stderr, "open_ofdm: genlock14: vfp_snap did not move VSYNC (exp=+%.0fus meas=%+.0fus) -> fallback to media0_pll\n", log_exp, log_meas);
+        if (log_vfp_done)
+            fprintf(stderr, "open_ofdm: genlock14: vfp_snap DONE in %.0f ms (steps=%u lines=%u exp=+%.0fus meas=%+.0fus verified=%d)\n",
+                    log_snap_ms, log_steps, log_lines, log_exp, log_meas, log_ver);
+        if (log_locked)
+            fprintf(stderr, "open_ofdm: genlock14: LOCKED time_to_lock=%.0fms prelock=%.0fms init_slack=%+.2fms final_slack=%+.0fus blinks_after_video=%u vfp=%s(steps=%u,lines=%u,exp=%.0fus,meas=%.0fus,ver=%d) pll=%+.1fppm gnd=%d disarmed_req=0\n",
+                    log_ttl_ms, log_pre_ms, log_init_x * 1e-3, log_fin_x, log_blinks, vfp_snap_state_name(log_vfp_st),
+                    log_steps, log_lines, log_exp, log_meas, log_ver, log_ppm, ground);
         if (no_use) fprintf(stderr, "open_ofdm: panel clock: does not move the panel, left alone from now on\n");
         if (clock && !pll && !panel_clock_set(ppm)) {          /* DJI's camera view has, or had, the panel: from its own rate */
             pthread_mutex_lock(&G.mu);
@@ -1617,8 +1798,10 @@ static void *panel_fn(void *arg) {
             panel_clock_own();
         }
         if (quit) {
+            vfp_snap_restore();
             /* The same camera again (keep): the panel keeps its timing, so the clock its rate. Else the next tune begins at 0 */
             if (!keep) {
+                vfp_snap_close();
                 panel_clock_own();
                 pthread_mutex_lock(&G.mu);
                 gl_unclock(&G.g);
@@ -2010,6 +2193,13 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
     } else if (panel_clock_is_open()) {                        /* ppm: as it runs, of that learnt; 0: found of no use */
         at = strlen(out);
         snprintf(out + at, n - at, " clock=%+.1f/%+.2fppm/%d", G.g.clock, G.g.learnt, G.g.lock);
+    }
+    if (G.g.fast_mode) {
+        at = strlen(out);
+        snprintf(out + at, n - at, " g14=%s/vfp=%s/ttl=%.0fms/blinks=%u/pre=%.0fms",
+                 G.g.locked_once ? "LOCK" : (G.g.prelocked ? "PULL" : "WAIT"),
+                 vfp_snap_state_name(G.g.vfp_state),
+                 G.g.time_to_lock_ms, G.g.blinks_after_video, G.g.prelock_ms);
     }
     pthread_mutex_unlock(&G.mu);
     pthread_mutex_unlock(&w->mu);

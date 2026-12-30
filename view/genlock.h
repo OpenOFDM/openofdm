@@ -46,8 +46,12 @@ static int gl_pll_pct = 90;         /* percentile of the needs with the PLL, dev
 static int gl_match_in = 0;         /* dev.conf lat_match (ultra: on), with the PLL only: the panel as fast as the rows come in */
 #define GL_MATCH_PPM 150.0          /* lat_match: the most a choice may be off the camera's rate; the PLL takes that up */
 #define GL_HAND     1750.0      /* from the first row written to the sync: BEAM_LATCH and thermal drift margin */
-#define GL_PLL_MAX_PPM  200.0   /* max pixel-clock trim (+-200 ppm around GL_BASE..0, safely inside TRIM_MOST=250 ppm) */
-#define GL_PLL_STEP_PPM 4.0     /* max ppm change per control tick (smooth MIPI DSI tracking) */
+#define GL_PLL_MAX_PPM       200.0   /* max steady-state pixel-clock trim (+-200 ppm, safely inside TRIM_MOST=250 ppm) */
+#define GL_PLL_STEP_PPM      4.0     /* max ppm change per control tick in steady state */
+#define GL_PLL_FAST_MAX_PPM  240.0   /* Genlock 1+4 coarse pull-in ceiling (inside TRIM_MOST=250 ppm) */
+#define GL_PLL_FAST_STEP_PPM 12.0    /* Genlock 1+4 coarse pull-in slew per 16 ms tick */
+#define GL_LOCK_BAND_US      250.0   /* |slack| <= 250 us counts as phase-locked */
+#define GL_LOCK_STREAK       5       /* consecutive ticks inside GL_LOCK_BAND_US to latch time_to_lock */
 #define GL_SLOWER   2e-6        /* rather a little slow: the sync then comes later, not too early */
 #define GL_STRAY    1000.0      /* a beginning this much before the line is not one of this camera's; after it: twice that */
 #define GL_JUMP     300.0       /* nor are GL_BAD seconds this far off it */
@@ -118,6 +122,21 @@ typedef struct {
                                              * sure; gl_follow was last here */
     int pll_lock;                           /* 1: closed-loop media0_pll fractional pixel-clock tracking active */
     double pll_trim, pll_learnt, pll_clock; /* ppm: target trim, integral drift term, slew-limited applied trim */
+    /* Genlock 1+4 (pre-lock 60Hz at channel open + bounded VOP0 VFP snap + media0_pll fine tracking, no DISARMED req) */
+    int fast_mode;                          /* 1: 60 Hz at open, zero mid-video modesets, fast PLL/VFP pull-in */
+    int prelocked;                          /* 1: panel was pre-locked to 60 Hz at channel open */
+    int vfp_state;                          /* VFP_STATE_* (0=off, 1=idle, 2=active, 3=done, 4=fallback_pll, 5=unsupported) */
+    int vfp_verified;                       /* 0=pending, 1=confirmed VSYNC moved, -1=failed */
+    uint32_t vfp_steps, vfp_lines_total;    /* frames with VFP extended, total blank lines added */
+    double vfp_exp_us, vfp_meas_us;         /* expected vs measured cumulative VSYNC shift during VFP snap */
+    double vfp_snap_ms;                     /* wall time spent in VFP snap stage (ms) */
+    double prelock_ms;                      /* wall time of initial 1-shot 60 Hz pre-lock (ms) */
+    uint32_t blinks_after_video;            /* mid-video panel_set() count (target: 0) */
+    uint64_t first_video_us;                /* monotonic us when camera phase anchor first became valid */
+    double init_slack_us;                   /* initial |slack| when camera first locked */
+    int init_slack_set;                     /* 1 once init_slack_us recorded */
+    double time_to_lock_ms;                 /* ms from first video anchor to |slack| <= 250 us (5 ticks) */
+    int lock_streak, locked_once;           /* consecutive ticks in lock band; latched lock flag */
 } genlock_t;
 
 /* Whether the panel is given a camera's rate (us a refresh, panel_every() applied). 60 Hz is what it is known to do;
@@ -136,6 +155,14 @@ static inline void gl_camera(genlock_t *g, double T0) {     /* from the beginnin
     memset(g, 0, sizeof *g);
     g->T0 = T0; g->sets = o.sets; g->off = o.off; g->h = o.h; g->v = o.v; g->every = o.every;
     g->pll_lock = o.pll_lock;
+    g->fast_mode = o.fast_mode; g->prelocked = o.prelocked; g->prelock_ms = o.prelock_ms;
+    g->vfp_state = o.vfp_state; g->vfp_verified = o.vfp_verified;
+    g->vfp_steps = o.vfp_steps; g->vfp_lines_total = o.vfp_lines_total;
+    g->vfp_exp_us = o.vfp_exp_us; g->vfp_meas_us = o.vfp_meas_us; g->vfp_snap_ms = o.vfp_snap_ms;
+    g->blinks_after_video = o.blinks_after_video;
+    g->first_video_us = o.first_video_us; g->init_slack_us = o.init_slack_us; g->init_slack_set = o.init_slack_set;
+    g->time_to_lock_ms = o.time_to_lock_ms; g->lock_streak = o.lock_streak; g->locked_once = o.locked_once;
+    if (o.fast_mode && o.prelocked) { g->set = o.set; }
     g->rate = o.rate; g->was = o.was; g->lost = o.lost; g->came = o.came;
     g->seeded = o.seeded; g->known = o.known; g->fresh = o.fresh; g->wrong = o.wrong; g->quick = o.quick;
     g->looked = o.looked; g->moved = o.moved; g->ran = o.ran;
@@ -348,8 +375,38 @@ static inline void gl_refused(genlock_t *g) {
     g->pll_trim = g->pll_learnt = g->pll_clock = 0.0;
 }
 
-static inline double gl_pll_bound(double ppm) {
-    return ppm > GL_PLL_MAX_PPM ? GL_PLL_MAX_PPM : ppm < GL_BASE - GL_PLL_MAX_PPM ? GL_BASE - GL_PLL_MAX_PPM : ppm;
+static inline double gl_pll_bound_lim(double ppm, double lim) {
+    return ppm > lim ? lim : ppm < GL_BASE - lim ? GL_BASE - lim : ppm;
+}
+static inline double gl_pll_bound(double ppm) { return gl_pll_bound_lim(ppm, GL_PLL_MAX_PPM); }
+
+/* Genlock 1+4 Stage 1: mark the panel as pre-locked at 60 Hz during channel open (before video arrives). */
+static inline void gl_prelock_done(genlock_t *g, int h, int v, double T, double took_ms) {
+    g->h = h; g->v = v;
+    g->set = 1; g->sets = 1; g->prelocked = 1; g->prelock_ms = took_ms;
+    g->due = g->bad = g->good = g->fresh = g->wrong = g->better = 0;
+    g->ran = h / BEAM_PIXELS;
+    g->given = T;
+    g->based = 0;
+    g->pll_trim = g->pll_learnt = g->pll_clock = 0.0;
+}
+
+/* Genlock 1+4 Stage 2: compute bounded positive VFP extension (+dv lines) to snap phase error slack_us toward 0
+ * without ever shrinking VFP below nominal.
+ *   slack_us = panel_vsync - wanted_sync (in [-0.3*T, +0.7*T]).
+ * Adding +dv blank lines delays the next panel VSYNC by +dv * row_us:
+ *   - If slack_us < -GL_LOCK_BAND_US: need_delay = -slack_us (pushes early VSYNC later directly to 0).
+ *   - If slack_us > +GL_LOCK_BAND_US: need_delay = T_us - slack_us (wraps late VSYNC smoothly to 0).
+ *   - If |slack_us| <= GL_LOCK_BAND_US: returns 0 (snap complete; hand off to media0_pll). */
+static inline int gl_vfp_plan(double slack_us, double T_us, double row_us, int max_dv) {
+    if (max_dv <= 0 || row_us <= 1.0 || T_us < 8000.0) return 0;
+    if (fabs(slack_us) <= GL_LOCK_BAND_US) return 0;
+    double need_delay = slack_us < 0.0 ? -slack_us : (T_us - slack_us);
+    if (need_delay <= GL_LOCK_BAND_US * 0.5) return 0;
+    int dv = (int)floor(need_delay / row_us);
+    if (dv < 1) dv = 1;
+    if (dv > max_dv) dv = max_dv;
+    return dv;
 }
 
 /* Closed-loop PI step for media0_pll pixel clock (+ppm = faster clock = shorter period = earlier sync).
@@ -368,20 +425,23 @@ static inline double gl_pll_step(genlock_t *g, const beam_t *b, double dt_s) {
     const double x     = gl_slack(g, b);          /* >0: sync late (need +ppm faster); <0: sync early (need -ppm slower) */
     g->slack = x;
     const double ax   = fabs(x);
+    const int fast_pull = g->fast_mode && ax > GL_LOCK_BAND_US;
+    const double lim  = fast_pull ? GL_PLL_FAST_MAX_PPM : GL_PLL_MAX_PPM;
+    const double step = fast_pull ? GL_PLL_FAST_STEP_PPM : GL_PLL_STEP_PPM;
     const double soft = 350.0;
     /* Critically damped PI (Kp=0.25 ppm/us, Ki=0.015 ppm/(us*s) -> zeta ~ 1.02, tau ~ 4 s). */
     const double pull = (ax > soft ? (0.25 * soft + 0.35 * (ax - soft)) : 0.25 * ax) * (x < 0.0 ? -1.0 : 1.0);
     const double near = x > 400.0 ? 400.0 : x < -400.0 ? -400.0 : x;
     const double next_l = g->pll_learnt + 0.015 * near * dt_s;
     const double cand   = fit + next_l + pull;
-    if ((cand < GL_PLL_MAX_PPM && cand > GL_BASE - GL_PLL_MAX_PPM) || (cand >= GL_PLL_MAX_PPM ? near < 0.0 : near > 0.0)) {
+    if ((cand < lim && cand > GL_BASE - lim) || (cand >= lim ? near < 0.0 : near > 0.0)) {
         g->pll_learnt = next_l > 140.0 ? 140.0 : next_l < -140.0 ? -140.0 : next_l;
     }
-    g->pll_trim = gl_pll_bound(fit + g->pll_learnt + pull);
+    g->pll_trim = gl_pll_bound_lim(fit + g->pll_learnt + pull, lim);
     /* A fixed panel needs most of 1000 ppm for NTSC: from its own rate that goes at once, not in small steps over seconds */
-    if (GL_FIXED && g->pll_clock == 0.0) g->pll_clock = gl_pll_bound(fit);
+    if (GL_FIXED && g->pll_clock == 0.0) g->pll_clock = gl_pll_bound_lim(fit, lim);
     const double d = g->pll_trim - g->pll_clock;
-    g->pll_clock += d > GL_PLL_STEP_PPM ? GL_PLL_STEP_PPM : d < -GL_PLL_STEP_PPM ? -GL_PLL_STEP_PPM : d;
+    g->pll_clock += d > step ? step : d < -step ? -step : d;
     return g->pll_clock;
 }
 
@@ -415,6 +475,16 @@ static inline void gl_done(genlock_t *g, int ok) {
 enum { GL_LEAVE, GL_HELD, GL_SET, GL_OWN };                     /* GL_HELD: go on with the timing it has; GL_OWN: 100 Hz */
 static inline int gl_panel(genlock_t *g, const beam_t *b, int ours, int ground, double now) {
     if (g->off == 2) return ours ? GL_OWN : GL_LEAVE;
+    /* Genlock 1+4: once pre-locked at 60 Hz, NEVER blink/re-modeset in flight (regardless of DISARMED/ground).
+     * Stage 2 (VFP snap) + Stage 3 (media0_pll) handle all phase/rate alignment seamlessly. */
+    if (g->fast_mode && ours && !g->off) {
+        if (b->steady >= BEAM_STEADY && g->m >= 1) g->slack = gl_slack(g, b);
+        g->due = g->bad = g->fresh = g->wrong = g->better = 0;
+        g->set = 1;
+        g->based = 0;
+        if (g->lock) g->quick = g->m < GL_FIRST;
+        return GL_HELD;
+    }
     if (!g->due && !g->off) return GL_LEAVE;
     const int may = ground >= 0 ? ground : now - g->came < (ours || g->seeded ? GL_SOON : GL_LATEST) && g->lost >= GL_LOST;
     if (!ours) return g->due && may ? GL_SET : GL_LEAVE;
@@ -445,6 +515,10 @@ static inline int gl_watch(genlock_t *g, const beam_t *b) {
     if (!g->set || b->steady < BEAM_STEADY || g->m < 1) return 0;
     const double x = gl_slack(g, b);
     g->slack = x;
+    if (g->fast_mode) {                                         /* Genlock 1+4: VFP snap + PLL handle all phase offsets without modeset */
+        if (fabs(x) <= GL_LOCK_BAND_US) { g->bad = 0; g->good++; }
+        return 0;
+    }
     if (g->wrong) return 0;                                     /* known, and due: it drifts until it can be set */
     if (gl_reach(g)) {                                          /* nothing that the clock does not put right */
         if (!g->looked && g->m >= GL_LOOK) {
@@ -502,7 +576,7 @@ static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double 
     gone = gone < 0.0 ? 0.0 : gone;
     const double dt = gone > 0.2 ? 0.2 : gone;
     if (g->lock && b->own > 0.0 && !g->off) {
-        const int sure = g->set && g->known && g->m >= GL_AGAIN && !g->strays && !g->jumps;
+        const int sure = g->set && (g->known || (g->fast_mode && g->m >= GL_AGAIN)) && g->m >= GL_AGAIN && !g->strays && !g->jumps;
         if (sure) g->per = gl_period(g);
         const double fit = gl_fit(b->own, g->per);
         g->told += g->clock * gone; g->drift += (fit + g->learnt) * gone;

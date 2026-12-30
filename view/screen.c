@@ -20,6 +20,7 @@
 #include "tg_contract.h"
 #include "quickkey.h"
 #include "panel_clock.h"
+#include "vfp_snap.h"
 #include "c2d.h"
 
 #define PANEL_W 1920
@@ -314,6 +315,7 @@ static int mode_set(uint32_t mode) { uint32_t w[64] = { mode }; return H.mode_se
 static const int CRASH[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
 static struct sigaction g_crash_old[sizeof CRASH / sizeof *CRASH];
 static void on_crash(int sig) {
+    vfp_snap_crash();                   /* restore VOP0 FMT3/FMT4 first (async-signal-safe) */
     panel_clock_crash();                /* first: what follows may hang */
     if (S.own && S.disp) {
         S.own = 0;
@@ -322,6 +324,7 @@ static void on_crash(int sig) {
         (void)mode_set(TG_PANEL_FIXED ? S.mode : MODE_PANEL);     /* a fixed panel: its own mode */
         (void)H.output(S.disp, 1);
     }
+    vfp_snap_crash();
     panel_clock_crash();                /* another thread may have been about to write it: that is done by now */
     for (size_t i = 0; i < sizeof CRASH / sizeof *CRASH; i++) sigaction(CRASH[i], &g_crash_old[i], NULL);
     raise(sig);
@@ -426,6 +429,7 @@ void screen_rhythm(double own) {
 }
 
 int screen_own_rate(void) {
+    vfp_snap_close();                   /* restore VOP0 VFP before leaving 60 Hz */
     panel_clock_own();                  /* race-ultra: the PLL genlock leaves the clock at its own rate with the panel */
     if (!S.disp || !S.own) return 0;
     if (TG_PANEL_FIXED) {               /* DJI's mode all along: only its phase was ours */
@@ -636,6 +640,7 @@ void screen_stats(screen_stats_t *s) {
 
 void screen_close(void) {
     pthread_mutex_lock(&S.panel_mu);
+    vfp_snap_close();                   /* restore VOP0 VFP before closing display */
     panel_clock_give();                 /* DJI's panel from here on */
     if (S.disp) {
         if (TG_PANEL_FIXED ? (S.h && S.v != (int)NTSC[T_V]) : (S.own || S.h)) {
@@ -678,6 +683,7 @@ static void set_away(int away) {
 
 int screen_away(void) {
     pthread_mutex_lock(&S.panel_mu);
+    vfp_snap_close();                   /* restore VOP0 VFP before giving display to DJI camera view */
     if (S.away || !S.disp) {            /* not open yet: screen_open() leaves the panel alone */
         panel_clock_give();
         __atomic_store_n(&S.away, 1, __ATOMIC_RELEASE);

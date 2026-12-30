@@ -50,6 +50,9 @@ typedef struct {
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
     int screen_noclean, dec_split, conceal_fast, fw_k2_early, bc_defer, fw_k2_relock, agc_over_v2, lr_snow, lr_grey_chroma; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */
+    int genlock_fast; /* Genlock 1+4: 60Hz pre-lock at channel open + zero mid-video modesets + fast PLL pull-in (no DISARMED req) */
+    int vfp_snap;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP shadow-register coarse phase snap with auto PLL fallback */
+    int vfp_step;     /* Genlock 1+4 Stage 2: max extra blank lines per frame during VFP snap (8..128, default 32) */
     int lost;       /* 1 = SIGNAL LOST on the last picture after 0.3 s, and only a whole picture ends it */
     int hold;       /* "On signal loss" (hold.h): seconds the last picture stays before the status page; 0 at once, -1 always */
     int panel_rows; /* with match: the panel reads its rows faster than they come (gl_timing_rows, default 1 in Race Mode) */

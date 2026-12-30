@@ -96,6 +96,9 @@ static void profile_apply(ofdm_settings_t *s) {
         s->direct = s->pll_lock = s->inline_row = 1;
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
+        s->fw_k2_early = 1;
+        s->genlock_fast = s->vfp_snap = 1;
+        s->vfp_step = 32;
         s->pll_pct = 95;
         s->race_log = 0;
         break;
@@ -104,6 +107,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->early = s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->lat_match = s->lat_prio = 0;
+        s->genlock_fast = s->vfp_snap = 1;
+        s->vfp_step = 32;
         break;
     case OFDM_PROFILE_LONG_RANGE:
         s->direct = s->pll_lock = s->inline_row = 0;
@@ -111,6 +116,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->fly_keep = s->soft_reacq = s->hide_odd = 1;
+        s->genlock_fast = s->vfp_snap = 1;
+        s->vfp_step = 32;
         s->lost = 0;
         s->hold = -1;
         break;
@@ -150,6 +157,8 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
     s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = s->bc_defer = s->fw_k2_relock = s->agc_over_v2 = s->lr_grey_chroma = 0;
+    s->genlock_fast = s->vfp_snap = 0;
+    s->vfp_step = 32;
     s->lr_snow = (TG_TUNE_LAYOUT == 2) ? 1 : 0; /* preserve N3 default snow_mode=1 (#123) */
     s->panel_rows = 0;
     s->match_first = 0;
@@ -295,6 +304,9 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("agc_over_v2", agc_over_v2);
     FLAG("lr_snow", lr_snow);
     FLAG("lr_grey_chroma", lr_grey_chroma);
+    FLAG("genlock_fast", genlock_fast);
+    FLAG("vfp_snap", vfp_snap);
+    if (get(&c, "vfp_step", v, sizeof v)) { const int k = atoi(v); if (k >= 8 && k <= 128) s->vfp_step = k; }
     if (get(&c, "pll_pct", v, sizeof v)) { const int k = atoi(v); if (k >= 50 && k <= 99) s->pll_pct = k; }
     if (get(&c, "lo_offset", v, sizeof v)) {    /* kHz, -500..500, instead of the default (never added to it); unknown: the default */
         const int k = atoi(v);
