@@ -4,17 +4,20 @@
 #include <string.h>
 #include "dsp_watch.h"
 
-/* S stuck (strong band, symbols carry nothing), N a slice cut by a demod restart (few symbols measured),
- * H healthy, Q silence (no transmitter), F fade (weak band, bad symbols) */
+/* S stuck (strong band, 60 % bad), B stuck with >= 86 % bad (95 % bad, strong band, +1 dB err),
+ * N a slice cut by a demod restart (few symbols measured), H healthy, Q silence (no transmitter, -8 dB, 89 % bad),
+ * F fade (weak band -5 dB, bad symbols), W deep fade (weak band -4 dB, 92 % bad) */
 static void slice(dsp_watch_t *w, char c) {
     const int n = c == 'N' ? 40 : 6000;
     for (int i = 0; i < n; i++) {
         switch (c) {
         case 'S': dw_sym(w, 4.0f, i % 10 < 4, 0.45); break;
+        case 'B': dw_sym(w, 1.0f, i % 20 == 0, i % 3 ? 0.0 : 1.26); break;
         case 'N': dw_sym(w, 4.0f, 0, 0.45); break;
         case 'H': dw_sym(w, 2.0f, 1, 0.02); break;
-        case 'Q': dw_sym(w, 0.1f, i % 100 >= 89, i % 3 ? 0.0 : 1.2); break;
+        case 'Q': dw_sym(w, 0.16f, i % 100 >= 89, i % 3 ? 0.0 : 1.26); break;
         case 'F': dw_sym(w, 0.3f, i % 2, 0.5); break;
+        case 'W': dw_sym(w, 0.4f, i % 100 >= 92, i % 3 ? 0.0 : 1.26); break;
         }
     }
 }
@@ -86,10 +89,14 @@ int main(void) {
         /* 20481-84, 20494-95: stuck between restarts, about 3 of 8 slices cut */
         { "stuck, 3 restarts/2 s", "SSNSNSSNSSNSNSSNSSNSNSSN", 1 },
         { "stuck, no restart", "SSSSSSSS", 1 },
+        { "stuck, >=86% bad strong", "BBBBBBBB", 1 },
+        { "stuck, >=86% bad w/ restarts", "BNBNBNBNBNBNBN", 1 },
+        { "brief >=86% bad then healthy", "BBBBHHHHHHHH", 0 },
         { "healthy", "HHHHHHHHHHHHHHHHHHHHHHHH", 0 },
         { "healthy with restarts", "HNHHNHNHHHNHHNHNHHHNHHNH", 0 },
         { "silence", "QQQQQQQQQQQQQQQQQQQQQQQQ", 0 },
         { "fade", "FFFFFFFFFFFFFFFFFFFFFFFF", 0 },
+        { "deep weak fade (92% bad)", "WWWWWWWWWWWWWWWWWWWWWWWW", 0 },
         { "fade into silence and back", "HHFFFQQQQQQQQNNFFHHHHHHH", 0 },
         { "short stuck bursts", "SSSSHHHHSSSSHHHHSSSSHHHHSSSSHHHH", 0 },
         { "one in three stuck", "SHHSHHSHHSHHSHHSHHSHHSHH", 0 },

@@ -3,11 +3,12 @@
  * nothing (the band 3 to 10 dB above its usual level, error near -4 dB, resets every half second), while after a real loss it
  * finds the signal again within one log window. When that lasts DW_SLICES slices of DW_SLICE_US in a row, the viewer starts
  * the stream anew, the same way as after a change of antennas: a new acquisition with a new gain, without kept shift,
- * weights or corrections. Then it waits DW_QUIET_US. A slice counts as stuck only with DW_MIN_ERR symbols measured, a mean
- * band power above DW_PWR (-3 dB), fewer than 85 % symbols the radio calls bad (with no signal at all it calls 89 % bad) and
- * more than 90 % of the measured symbols worse than -6.5 dB (stuck ones lie near -4 dB). A weak but true signal stays below -3 dB, so it never counts.
- * The radio restarts its demodulator two to six times in 2 s while stuck, and each restart leaves a slice with too few
- * measured symbols or too many bad ones. Such a slice says neither yes nor no and is left out; a healthy slice counts no.
+ * weights or corrections. Then it waits DW_QUIET_US. A slice counts as stuck with DW_MIN_ERR symbols measured, a mean
+ * band power above DW_PWR (-3 dB) and more than 90 % of the measured symbols worse than -6.5 dB (stuck ones lie near -4 dB
+ * or worse, regardless of whether the radio flags 30 % or >= 86 % of the symbols bad). A weak or absent signal stays below
+ * -3 dB, so it never counts.
+ * The radio restarts its demodulator two to six times in 2 s while stuck, and each restart can leave a slice with too few
+ * measured symbols (w->ne < DW_MIN_ERR). Such a slice says neither yes nor no and is left out; a healthy slice counts no.
  * It starts the stream anew when DW_SLICES of the last DW_OF slices that said something were stuck.
  *
  * Storm (setting watch_storm, off by default): the stuck state of the flights of 2026-12-21 was slices the test above
@@ -73,18 +74,20 @@ static inline int dw_tick(dsp_watch_t *w, uint64_t now) {
     w->shist = ((w->shist << 1) | (uint32_t)storm) & ((1u << DW_STORM_OF) - 1u);
     w->shown_t0 = w->shown;
     w->nreset = 0u;
-    const int stuck = w->ne >= DW_MIN_ERR && w->pw > DW_PWR * w->n && 100u * w->ng < 85u * w->n && 10u * w->nbad > 9u * w->ne;
+    const int strong = w->n && w->pw > DW_PWR * w->n;
+    const int stuck = w->ne >= DW_MIN_ERR && strong && 10u * w->nbad > 9u * w->ne;
     w->last_pwr_db = w->n && w->pw > 0.0 ? 10.0 * __builtin_log10(w->pw / w->n) : -99.0;
     w->last_bad = w->ne ? 100.0 * w->nbad / w->ne : 0.0;
-    const int neutral = !stuck && (w->ne < DW_MIN_ERR || 100u * w->ng >= 85u * w->n);
+    const int neutral = !stuck && w->ne < DW_MIN_ERR;
     if (!neutral) w->hist = ((w->hist << 1) | (uint32_t)stuck) & ((1u << DW_OF) - 1u);
     w->run = __builtin_popcount(w->hist);
     w->t0 = now;
     w->n = w->ng = w->ne = w->nbad = 0;
     w->pw = w->esum = 0.0;
+    const int stuck_fire = w->run >= DW_SLICES && stuck;
     const int stormy = __builtin_popcount(w->shist) >= DW_STORM;
-    if ((w->run < DW_SLICES && !stormy) || now < w->quiet_until) return 0;
-    const int kind = w->run >= DW_SLICES ? 1 : 2;
+    if ((!stuck_fire && !stormy) || now < w->quiet_until) return 0;
+    const int kind = stuck_fire ? 1 : 2;
     w->run = 0;
     w->hist = 0u;
     w->shist = 0u;
