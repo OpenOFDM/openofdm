@@ -5188,9 +5188,10 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
             int diag_gain[4] = { 0, 0, 0, 0 };
             uint32_t diag_rms[4] = { 0, 0, 0, 0 };
             int diag_gstep_prev = -1;
-            /* #216(3) Bad-symbol histogram by chunk index (0..3), frame symbol index (0..511), and sym_idx spacing (race_log=1 only) */
+            /* #216(3)/#223 Bad-symbol histogram + burst length/spacing buckets (race_log=1 only) */
             uint32_t bad_c[4] = { 0 }, bad_fsym[512] = { 0 };
             uint32_t bad_h_tot = 0u, bad_d1 = 0u, bad_d4 = 0u, bad_d62 = 0u;
+            uint32_t bad_bursts = 0u, bad_blen = 0u, bad_bmax = 0u, bad_g[4] = { 0 }; /* <2ms, 2-5ms, 5-15ms, >=15ms */
             uint32_t bad_prev_sym = 0u;
             int      bad_have_prev = 0;
             link_evm_t evm_was = { { 0 } };
@@ -5304,9 +5305,25 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                         if (fsym >= 0 && fsym < 512) bad_fsym[fsym]++;
                         if (bad_have_prev) {
                             const uint32_t ds = pkts[i].sym_idx - bad_prev_sym;
-                            if (ds == 1u) bad_d1++;
-                            else if (ds == 4u) bad_d4++;
-                            else if (ds >= 61u && ds <= 63u) bad_d62++;
+                            if (ds == 1u) {
+                                bad_d1++;
+                                bad_blen++;
+                                if (bad_blen > bad_bmax) bad_bmax = bad_blen;
+                            } else {
+                                if (ds == 4u) bad_d4++;
+                                else if (ds >= 61u && ds <= 63u) bad_d62++;
+                                /* Inter-burst gap in symbols @ 39.11 us/sym: <51 (<2ms), 51..127 (2-5ms), 128..383 (5-15ms), >=384 (>=15ms) */
+                                if (ds < 51u) bad_g[0]++;
+                                else if (ds < 128u) bad_g[1]++;
+                                else if (ds < 384u) bad_g[2]++;
+                                else bad_g[3]++;
+                                bad_bursts++;
+                                bad_blen = 1u;
+                            }
+                        } else {
+                            bad_bursts = 1u;
+                            bad_blen = 1u;
+                            if (bad_bmax < 1u) bad_bmax = 1u;
                         }
                         bad_prev_sym = pkts[i].sym_idx;
                         bad_have_prev = 1;
@@ -5550,8 +5567,9 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                             for (int ti = 0; ti < 4 && top_idx[ti] >= 0; ti++)
                                 fp += (size_t)snprintf(fb + fp, sizeof fb - fp, "%s%d:%u", fp ? "," : "", top_idx[ti], top_cnt[ti]);
                             dp += (size_t)snprintf(diag_buf + dp, sizeof diag_buf - dp,
-                                     " bad_h=c[%u/%u/%u/%u] f[%s](u=%u) d[1:%u,4:%u,62:%u]",
-                                     bad_c[0], bad_c[1], bad_c[2], bad_c[3], fb, uniq_f, bad_d1, bad_d4, bad_d62);
+                                     " bad_h=c[%u/%u/%u/%u] f[%s](u=%u) d[1:%u,4:%u,62:%u] b=%u(max=%u) g[%u/%u/%u/%u]",
+                                     bad_c[0], bad_c[1], bad_c[2], bad_c[3], fb, uniq_f, bad_d1, bad_d4, bad_d62,
+                                     bad_bursts, bad_bmax, bad_g[0], bad_g[1], bad_g[2], bad_g[3]);
                         }
                     }
                     memset(diag_rst, 0, sizeof diag_rst);
@@ -5560,6 +5578,8 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     memset(bad_c, 0, sizeof bad_c);
                     memset(bad_fsym, 0, sizeof bad_fsym);
                     bad_h_tot = bad_d1 = bad_d4 = bad_d62 = 0u;
+                    bad_bursts = bad_blen = bad_bmax = 0u;
+                    memset(bad_g, 0, sizeof bad_g);
                     bad_have_prev = 0;
                     snprintf(logline, sizeof logline,
                              "open_ofdm (s2): %dMHz engine=dsp ants=%d rt=%.1f%% chunks/2s=%u rdrop=%u lost=%u skips=%u resets=%u revived=%u locked=%d mode=%s frames=%llu shown=%llu rep=%llu evm=%.1fdB drop=%llu(+%llu) level=%u %s osd=%d/%llu/%llu pwr=%.1fdB ng=%.1f%% pics=%llu/%llu kept=%llu(%llu) gaps=%llu(%llu) twice=%llu ph=%llu/%llu%s%s%s\n",

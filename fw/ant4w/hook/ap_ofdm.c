@@ -1063,19 +1063,13 @@ static void s2_demod_push_p16(struct s2_dsp_batch_cmd *cmds, uint32_t *nc, const
  *   (c) Pull any newly published CP weights (`w_gen`), then if `run_mrc && weights_valid`, run
  *       [opt DDMA_IN W0..W(ants-1)] + [opt SLIP_RAMP] + MRC4/MRC2 + GATHER_POST(68) + DDMA_OUT(GPST).
  */
-/* Door 2 early-send prefetch state: tracks whether symbol 0 of the next bank was already copied
- * into DEM_DMEM_P16_RAW(0..3) overlapped with s2_demod_kick_rot_slice() for exact rd_samp. */
-static uint32_t g_dem_p16_pf_valid;
-static uint32_t g_dem_p16_pf_rd;
-
 static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b,
                                      uint32_t src_axi0, uint32_t len0,
                                      uint32_t src_axi1, uint32_t len1,
                                      uint32_t n_syms, uint32_t stride, uint32_t cp_skip,
                                      uint32_t ants, uint32_t ant_word_off, uint32_t do_shl3,
                                      uint32_t run_mrc, uint32_t pkt_base_axi,
-                                     uint32_t p16_lane_stride, uint32_t p16_pad,
-                                     uint32_t p16_rd_samp)
+                                     uint32_t p16_lane_stride, uint32_t p16_pad)
 {
     struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
     struct s2_dsp_mrc_params *mp  = (struct s2_dsp_mrc_params *)(uintptr_t)(DEM_SRAM_BATCH + DEM_BATCH_OFF_MRC);
@@ -1092,8 +1086,7 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
     s2_cp_mrc_pull_weights();
 
     const struct s2_dem_p16 p16 = { src_axi0, len0, src_axi1, len1, p16_lane_stride, p16_pad };
-    uint32_t p16_a = (p16_lane_stride != 0u && g_dem_p16_pf_valid && p16_rd_samp == g_dem_p16_pf_rd) ? 4u : 0u;
-    g_dem_p16_pf_valid = 0u;
+    uint32_t p16_a = 0u;        /* lanes of the first symbol that are on their way */
 
     /* (a) Drain pending ROT_SLICE on Bank `b` (from step k-2) BEFORE reusing Bank `b`! */
     if (bm->need_rot_slice) {
@@ -1360,24 +1353,21 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
 
 #ifdef S2_ULTRA_EARLY
 /* Ultra, sent a bank earlier: kick the pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting.
- * When `p16_pf` is non-NULL (Door 2 16-bit and next bank's symbol 0 is already written in the ring), overlap all 4 lanes of
- * symbol 0's DDMA_IN with the 4 ROT_SLICE ops — restoring 100% of 4w4's DDMA overlap so 4wu stays inside 156.4 us! */
-static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b,
-                                   const struct s2_dem_p16 *p16_pf, uint32_t stride, uint32_t cp_skip,
-                                   uint32_t pf_rd_samp)
+ * It runs while the AP waits for the next bank's samples, and the chunk goes to USB the moment the DSP is done, instead of
+ * waiting in the next bank's batch (a whole bank, 156 us, later). Keep lean (~20 us; no Door 2 p16 prefetch here — #223
+ * proved prefetching sym 0 at av_pf>=stride+4 raced Door 2's 1024-samp bursts and added +15 us to the serial critical path). */
+static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
 {
     struct s2_dem_bank_meta *bm = &g_dem_bank[b];
     if (!bm->need_rot_slice) return 0;
     struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
     struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + DEM_BATCH_OFF_ROT);
     uint32_t nc = 0u;
-    uint32_t pf_a = 0u;
 #ifdef S2_AP_REFINE
     dem_batch_push_fix(cmds, &nc, bm, b);
 #endif
 #ifdef S2_AP_DOUBT
     for (uint32_t f = 0u; f < bm->n_syms; f++) {
-        if (p16_pf && pf_a < 4u) s2_demod_push_p16(cmds, &nc, p16_pf, 0u, stride, cp_skip, pf_a++);
         rp[f] = bm->rot_p[f];
         dem_batch_push_slice(cmds, &nc, &rp[f], b, f, bm->pkt_axi[f]);
     }
@@ -1386,7 +1376,6 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
     }
 #else
     for (uint32_t f = 0u; f < bm->n_syms; f++) {
-        if (p16_pf && pf_a < 4u) s2_demod_push_p16(cmds, &nc, p16_pf, 0u, stride, cp_skip, pf_a++);
         rp[f] = bm->rot_p[f];
         dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_ROT_SLICE,
                        DEM_DMEM_BATCH_ROT + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
@@ -1395,12 +1384,6 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
                        bm->pkt_axi[f] + 32u, 448u, 0u);
     }
 #endif
-    if (p16_pf && pf_a == 4u) {
-        g_dem_p16_pf_valid = 1u;
-        g_dem_p16_pf_rd    = pf_rd_samp;
-    } else {
-        g_dem_p16_pf_valid = 0u;
-    }
     bm->need_rot_slice = 0u;
     cm7_dsb();
     dsp_kick_async4(mb, S2_DSP_OP_EXEC_BATCH, DEM_DMEM_BATCH, nc, DEM_SRAM_BATCH, DEM_DMEM_BATCH_SZ);
@@ -1886,6 +1869,10 @@ static int32_t s2_demod_drain(volatile struct s2_dsp_rpc_mbox *mb, uint32_t pend
     uint32_t idx_tmp[4];
     int32_t  sl_ret   = 0;
     uint32_t dummy_ap = 0u, dummy_dsp = 0u;
+#ifdef S2_ULTRA_EARLY
+    /* Finish any in-flight early ROT_SLICE batch before touching DEM_SRAM_BATCH below! */
+    if (mb->cmd_op != 0u) (void)dsp_wait_done_poll_usb(mb);
+#endif
     /* Never synchronously wait on CP during drain (avoids 1.8-2.3 ms restart stall that wraps RXDFE ring!) */
     int nb_p = s2_demod_ap_process_bank(pend_b, ants, 0, c_tmp, g_tmp, good_tmp,
                                         ph_tmp, bp_tmp, idx_tmp, &sl_ret, &dummy_ap);
@@ -1897,7 +1884,6 @@ static int32_t s2_demod_drain(volatile struct s2_dsp_rpc_mbox *mb, uint32_t pend
     (void)s2_demod_flush_rot_slice(mb, 1u);
     s2_demod_bank_clear(0u);
     s2_demod_bank_clear(1u);
-    g_dem_p16_pf_valid = 0u;
     return sl_ret;
 }
 
@@ -3218,7 +3204,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
             uint32_t td0 = cm7_cycles();
             s2_demod_kick_bank_async(mb, cur_b, src0, len0, src1, len1,
                                      sub, stride, cp_skip, ants, ant_word_off, do_shl3,
-                                     1u, pkt_axi, 0u, 0u, 0u);
+                                     1u, pkt_axi, 0u, 0u);
 
             int need_boot = s2_demod_ap_process_bank(prev_b, ants, 1, c_tmp, g_tmp, good_tmp,
                                                      ph_tmp, bp_tmp, idx_tmp, &slip_sum, &ap_cyc);
@@ -3462,7 +3448,6 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         s2_dsp_nco_reset();
         s2_dsp_nco_set_hz_q4(16);
         g_dem_gtbls_uploaded = 0u;
-        g_dem_p16_pf_valid   = 0u;
         s2_demod_reset_weights_state(ants);
         s2_demod_bank_clear(0u);
         s2_demod_bank_clear(1u);
@@ -3885,7 +3870,6 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         }
                     }
                 }
-                uint32_t rd_start_samp = rd_samp;
                 rd_samp = (rd_samp + batch_samps) & ring_mask;
 
                 uint32_t prev_b  = cur_b ^ 1u;
@@ -3915,7 +3899,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 s2_demod_kick_bank_async(mb, cur_b, src0, len0, src1, len1,
                                          4u, stride, cp_skip, ants, ant_word_off, do_shl3,
                                          1u, pkt_axi,
-                                         is_door2 ? S2_DOOR2_LANE_STRIDE : 0u, p16_pad, rd_start_samp);
+                                         is_door2 ? S2_DOOR2_LANE_STRIDE : 0u, p16_pad);
 
                 /* CONCURRENTLY on AP: process Bank `prev_b` while DSP executes Bank `cur_b`!
                  * Never block on CP weight build inside the live streaming loop (allow_sync_wait=0). */
@@ -3955,29 +3939,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #ifdef S2_ULTRA_EARLY
                 if (ultra_chunk) {
                     if (k >= 1u && prev_slot < n_slots) {
-                        struct s2_dem_p16 pf_p16;
-                        const struct s2_dem_p16 *pf_ptr = (const struct s2_dem_p16 *)0;
-                        if (is_door2 && agc.pending_slip == 0 && pi_slip_pend == 0 && cp_anchor_pend == 0) {
-                            uint32_t wr_pf = 0u;
-                            if (s2_rxdfe_read_wr_samp(rx_ring_base, rx_ring_len, ring_mask, is_door2, &wr_pf)) {
-                                uint32_t av_pf = (wr_pf - rd_samp) & ring_mask;
-                                if (av_pf >= stride + 4u && av_pf < ring_samps - 4096u) {
-                                    uint32_t rd_aln = rd_samp & ~3u;
-                                    uint32_t pad_pf = rd_samp - rd_aln;
-                                    uint32_t copy_s = (batch_samps + pad_pf + 3u) & ~3u;
-                                    uint32_t tail_s = ring_samps - rd_aln;
-                                    pf_p16.src0   = rx_ring_base + (rd_aln << 2);
-                                    pf_p16.len0   = (tail_s >= copy_s) ? (copy_s << 2) : (tail_s << 2);
-                                    pf_p16.src1   = rx_ring_base;
-                                    pf_p16.len1   = (tail_s >= copy_s) ? 0u : ((copy_s - tail_s) << 2);
-                                    pf_p16.stride = S2_DOOR2_LANE_STRIDE;
-                                    pf_p16.pad    = pad_pf;
-                                    pf_ptr        = &pf_p16;
-                                }
-                            }
-                        }
-                        (void)s2_demod_kick_rot_slice(mb, prev_b, pf_ptr, stride, cp_skip, rd_samp);
-                        early_slot = prev_slot;
+                        if (s2_demod_kick_rot_slice(mb, prev_b)) early_slot = prev_slot;
                     }
                 } else
 #endif
