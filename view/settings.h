@@ -105,6 +105,10 @@ typedef struct {
     int iq_port;    /* TCP port for IQ Capture phone streaming (default 47820) */
     int iq_net;     /* dev.conf iq_net=1: the stream also over the network, without a password (default 0) */
     int race_log;   /* 1 = "Logs in race modes": DSP race/ultra keep the logs of the other engines; 0 (default) they are off, ofdm_race_quiet */
+    int dem_level;  /* dev.conf dem_level=0|1 (default 1): S2_DEMOD_LEVEL (>3 dB pow_avg snap in AP demod) */
+    int level_fix1; /* dev.conf level_fix1=1 (default 0): clamp host status/HUD level to 1 for A/B bench tests */
+    int agc_freeze_lock; /* dev.conf agc_freeze_lock=1 (default 0): freeze AP AGC once demod locked & weights valid */
+    int agc_target_m4db; /* dev.conf agc_target_m4db=1 (default 0): shift AP AGC target/deadband/panic -4 dB (A/B only) */
     int iq_live;    /* 1 = while watching, stream the same raw IQ to a phone or PC (video + IQ; needs the E3T engine) */
     int testmode;   /* dev.conf testmode=1: "What do these do?" also offers Next test and Restart tests */
     int iq_rec;     /* 1 = the IQ recorder (iq_rec.h) instead of a picture: Engine "IQ recorder", or dev.conf iq_rec=1 */

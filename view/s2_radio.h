@@ -49,6 +49,8 @@ typedef struct {
     int skip_ahead;    /* S2_DEMOD_SKIP_AHEAD (default 1) */
     int agc_peaks;
     int agc_over_v2; /* D1: per-antenna overload recovery, default 0 */     /* S2_DEMOD_AGC_PEAKS (default 1) */
+    int agc_freeze_lock; /* A/B tune: S2_DEMOD_AGC_FREEZE_LOCK (default 0) */
+    int agc_target_m4db; /* A/B tune: S2_DEMOD_AGC_TARGET_M4DB (default 0) */
     int no_relock;     /* S2_DEMOD_NO_RELOCK: the Goggles N3's images without their background search (default 0) */
     int gain_hold_db;  /* S2_GAIN_HOLD_OFF or -15..45 */
     int agc_max_db;    /* 0: the firmware's top (45 dB); else the AGC goes no higher (4 antennas, fw/ant4/ images; S2_DEMOD_AGC_MAX_SHIFT) */

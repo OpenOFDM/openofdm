@@ -48,6 +48,22 @@
 #define S2_FFT_FLAG_CMUL             (1u << 8)  /* chain stock OP_CMUL_CONJ after FFT */
 #define S2_FFT_FLAG_SHL3             (1u << 9)  /* run 16-bit SIMD <<3 (OP_VSHL3_16) before FFT (+18 dB SQNR) */
 #define S2_FFT_FLAG_AUTO_FE          (1u << 10) /* Phase B autonomous Sparrow2 AP front-end (AGC/CP/slip/NCO) */
+#define S2_DEMOD_AGC_FREEZE_LOCK     (1u << 12) /* A/B tune: freeze AGC once demod locked & weights valid */
+#define S2_DEMOD_AGC_TARGET_M4DB     (1u << 13) /* A/B tune: shift AGC target/deadband/panic -4 dB (x0.631) */
+
+/* Compact 32-bit diag word carried in s2_ofdm_sym_pkt.reserved when neither S2_RXLOG nor S2_AP_LEVEL is built */
+#define S2_DIAG_MAGIC                0x50000000u
+#define S2_DIAG_MASK                 0xf0000000u
+enum {
+    S2_RST_NONE = 0, S2_RST_HOST_REACQ = 1, S2_RST_RING_LAP = 2, S2_RST_TIMING_JUMP = 3,
+    S2_RST_NO_GOOD = 4, S2_RST_LOW_CP = 5, S2_RST_TG_DROP = 6, S2_RST_TG_BACK = 7,
+    S2_RST_RECOVER = 8, S2_RST_KEEP_SHIFT = 9, S2_RST_COLD = 10,
+};
+enum {
+    S2_GSTEP_NONE = 0, S2_GSTEP_RMS_UP = 1, S2_GSTEP_RMS_DN = 2, S2_GSTEP_PANIC_LO = 3,
+    S2_GSTEP_PANIC_HI = 4, S2_GSTEP_LNA_UP = 5, S2_GSTEP_LNA_DN = 6,
+    S2_GSTEP_AGC_BACK = 7, S2_GSTEP_AGC_OVER = 8,
+};
 
 /* S2_USB_OP_DEMOD_STREAM a0 feature flags (compatible with lukdmine's Sparrow2 DSP profile) */
 #define S2_DEMOD_TRACK_SHIFT         16u

@@ -167,6 +167,10 @@ struct s2_auto_fe {
     uint32_t share_q8;       /* packed 4 x uint8 combining share */
     uint32_t agc_peaks;      /* S2_DEMOD_AGC_PEAKS: panic needs >=3 samples & >=2 ticks post-change */
     uint32_t gain_hold;      /* S2_DEMOD_GAIN_HOLD: lock gain at gain_hold_db */
+    uint32_t agc_freeze_lock;/* S2_DEMOD_AGC_FREEZE_LOCK: freeze AGC once locked & weights_valid */
+    uint32_t agc_frozen;     /* 1 once locked and AGC frozen */
+    uint32_t agc_target_m4db;/* S2_DEMOD_AGC_TARGET_M4DB: -4 dB AGC target/deadband/panic (x0.631) */
+    uint32_t last_gain_why;  /* S2_GSTEP_* reason of most recent AGC update */
     int32_t  gain_hold_db;
     int32_t  good_db;        /* last gain that carried a clean signal (tune gain at first), see s2_agc_back */
     int32_t  good_last;
@@ -444,39 +448,57 @@ static inline void s2_auto_iqmc_cal_shareram(uint32_t ring_base, uint32_t nsamps
     if (out_a3) *out_a3 = packed[1];
 }
 
-/* Compute damped AGC step (dB) around target = 280 LSB (wide 9 dB deadband [160..450]) */
-static inline int32_t s2_agc_step_db(uint32_t rms, uint32_t peak)
+/* Compute damped AGC step (dB) around target = 280 LSB (wide 9 dB deadband [160..450]).
+ * When m4db != 0 (S2_DEMOD_AGC_TARGET_M4DB), shifts target/deadband/panic down by -4 dB (x0.631):
+ * target 177, deadband [101..284], panic 915, hard 1104. */
+static inline int32_t s2_agc_step_db_ex(uint32_t rms, uint32_t peak, uint32_t m4db, uint32_t *why)
 {
-    if (peak >= 1750u) return -12;
-    if (peak >= S2_AGC_PANIC_PEAK) return -8;
-    if (rms >= S2_AGC_DEAD_LO && rms <= S2_AGC_DEAD_HI) return 0;
+    const uint32_t p_hard = m4db ? 1104u : 1750u;
+    const uint32_t p_soft = m4db ?  915u : S2_AGC_PANIC_PEAK;
+    const uint32_t d_lo   = m4db ?  101u : S2_AGC_DEAD_LO;
+    const uint32_t d_hi   = m4db ?  284u : S2_AGC_DEAD_HI;
+    if (peak >= p_hard) { if (why) *why = S2_GSTEP_PANIC_HI; return -12; }
+    if (peak >= p_soft) { if (why) *why = S2_GSTEP_PANIC_LO; return -8; }
+    if (rms >= d_lo && rms <= d_hi) { if (why) *why = S2_GSTEP_NONE; return 0; }
 
-    if (rms > S2_AGC_DEAD_HI) {
-        if (rms > 1579u) return -12;
-        if (rms > 1117u) return -9;
-        if (rms >  790u) return -6;
-        if (rms >  580u) return -4;
+    if (rms > d_hi) {
+        if (why) *why = S2_GSTEP_RMS_DN;
+        if (rms > (m4db ? 996u : 1579u)) return -12;
+        if (rms > (m4db ? 705u : 1117u)) return -9;
+        if (rms > (m4db ? 498u :  790u)) return -6;
+        if (rms > (m4db ? 366u :  580u)) return -4;
         return -2;
     } else {
-        if (rms <  50u) return 10;
-        if (rms <  85u) return 6;
-        if (rms < 120u) return 4;
+        if (why) *why = S2_GSTEP_RMS_UP;
+        if (rms < (m4db ?  32u :  50u)) return 10;
+        if (rms < (m4db ?  54u :  85u)) return 6;
+        if (rms < (m4db ?  76u : 120u)) return 4;
         return 2;
     }
+}
+
+static inline int32_t s2_agc_step_db(uint32_t rms, uint32_t peak)
+{
+    return s2_agc_step_db_ex(rms, peak, 0u, (uint32_t *)0);
 }
 
 #define S2_AGC_PANIC_HARD   1750u
 #define S2_AGC_PEAK_MIN     3u
 #define S2_AGC_PANIC_AFTER  2u
 
-static inline int32_t s2_agc_step_db_peaks(uint32_t rms, uint32_t over)
+static inline int32_t s2_agc_step_db_peaks_ex(uint32_t rms, uint32_t over, uint32_t m4db, uint32_t *why)
 {
-    if ((over >> 16) >= S2_AGC_PEAK_MIN) return -12;
-    if ((over & 0xffffu) >= S2_AGC_PEAK_MIN) return -8;
-    return s2_agc_step_db(rms, 0u);
+    if ((over >> 16) >= S2_AGC_PEAK_MIN)     { if (why) *why = S2_GSTEP_PANIC_HI; return -12; }
+    if ((over & 0xffffu) >= S2_AGC_PEAK_MIN) { if (why) *why = S2_GSTEP_PANIC_LO; return -8; }
+    return s2_agc_step_db_ex(rms, 0u, m4db, why);
 }
 
-static inline int s2_agc_ch_apply(struct s2_agc_ch *ch, int32_t step)
+static inline int32_t s2_agc_step_db_peaks(uint32_t rms, uint32_t over)
+{
+    return s2_agc_step_db_peaks_ex(rms, over, 0u, (uint32_t *)0);
+}
+
+static inline int s2_agc_ch_apply_ex(struct s2_agc_ch *ch, int32_t step, uint32_t *why)
 {
     if (step == 0) return 0;
 
@@ -485,6 +507,7 @@ static inline int s2_agc_ch_apply(struct s2_agc_ch *ch, int32_t step)
     if (desired > g_s2_agc_top_db) desired = g_s2_agc_top_db;
 
     int32_t next_g = desired;
+    const uint32_t prev_lna = ch->lna_high;
     if (!ch->lna_high) {
         /* Currently in external FEM bypassed regime [-33..+8 dB] */
         if (desired >= S2_AGC_LNA_UP_THR && ch->lna_cd == 0u) {
@@ -508,28 +531,45 @@ static inline int s2_agc_ch_apply(struct s2_agc_ch *ch, int32_t step)
     }
 
     if (next_g == ch->gain_db) return 0;
+    if (why && ch->lna_high != prev_lna) *why = ch->lna_high ? S2_GSTEP_LNA_UP : S2_GSTEP_LNA_DN;
     const int stepping_down = (next_g < ch->gain_db);
     ch->gain_db     = next_g;
     ch->settle_hold = stepping_down ? S2_AGC_SETTLE_DN_TICKS : S2_AGC_SETTLE_TICKS;
     return 1;
 }
 
-/* One tick (1.25 ms * dt) of independent per-antenna two-regime hysteresis AGC */
-static inline int s2_agc_ch_tick_dt(struct s2_agc_ch *ch, uint32_t rms, uint32_t peak, uint32_t dt)
+static inline int s2_agc_ch_apply(struct s2_agc_ch *ch, int32_t step)
 {
+    return s2_agc_ch_apply_ex(ch, step, (uint32_t *)0);
+}
+
+/* One tick (1.25 ms * dt) of independent per-antenna two-regime hysteresis AGC */
+static inline int s2_agc_ch_tick_dt_ex(struct s2_agc_ch *ch, uint32_t rms, uint32_t peak, uint32_t dt,
+                                       uint32_t m4db, uint32_t *why)
+{
+    const uint32_t p_hard = m4db ? 1104u : 1750u;
     if (dt == 0u) dt = 1u;
     if (ch->lna_cd > 0u) ch->lna_cd = (ch->lna_cd > dt) ? (ch->lna_cd - dt) : 0u;
     if (ch->settle_hold > 0u) {
         ch->settle_hold = (ch->settle_hold > dt) ? (ch->settle_hold - dt) : 0u;
         /* Allow immediate panic drop even during settle_hold if severely clipping */
-        if (peak < 1750u) return 0;
+        if (peak < p_hard) return 0;
     }
-    return s2_agc_ch_apply(ch, s2_agc_step_db(rms, peak));
+    uint32_t w = S2_GSTEP_NONE;
+    int chg = s2_agc_ch_apply_ex(ch, s2_agc_step_db_ex(rms, peak, m4db, &w), &w);
+    if (chg && why) *why = w;
+    return chg;
+}
+
+static inline int s2_agc_ch_tick_dt(struct s2_agc_ch *ch, uint32_t rms, uint32_t peak, uint32_t dt)
+{
+    return s2_agc_ch_tick_dt_ex(ch, rms, peak, dt, 0u, (uint32_t *)0);
 }
 
 /* Impulse-debounced AGC tick (S2_DEMOD_AGC_PEAKS): rejects single-tick interference bursts by
  * requiring 3 consecutive ticks (15 ms) of soft panic or 2 consecutive ticks (10 ms) of hard clip! */
-static inline int s2_agc_ch_tick_peaks_dt(struct s2_agc_ch *ch, uint32_t rms, uint32_t over, uint32_t dt)
+static inline int s2_agc_ch_tick_peaks_dt_ex(struct s2_agc_ch *ch, uint32_t rms, uint32_t over, uint32_t dt,
+                                             uint32_t m4db, uint32_t *why)
 {
     if (dt == 0u) dt = 1u;
     if (ch->lna_cd > 0u) ch->lna_cd = (ch->lna_cd > dt) ? (ch->lna_cd - dt) : 0u;
@@ -558,9 +598,18 @@ static inline int s2_agc_ch_tick_peaks_dt(struct s2_agc_ch *ch, uint32_t rms, ui
             return 0;
         }
     }
-    int changed = s2_agc_ch_apply(ch, s2_agc_step_db_peaks(rms, eff_over));
-    if (changed) ch->panic_streak = 0u;
+    uint32_t w = S2_GSTEP_NONE;
+    int changed = s2_agc_ch_apply_ex(ch, s2_agc_step_db_peaks_ex(rms, eff_over, m4db, &w), &w);
+    if (changed) {
+        ch->panic_streak = 0u;
+        if (why) *why = w;
+    }
     return changed;
+}
+
+static inline int s2_agc_ch_tick_peaks_dt(struct s2_agc_ch *ch, uint32_t rms, uint32_t over, uint32_t dt)
+{
+    return s2_agc_ch_tick_peaks_dt_ex(ch, rms, over, dt, 0u, (uint32_t *)0);
 }
 
 static inline int s2_agc_ch_tick(struct s2_agc_ch *ch, uint32_t rms, uint32_t peak)
@@ -634,12 +683,14 @@ static inline void s2_agc_set_all(struct s2_auto_fe *fe, int32_t g)
  * near by), by at most 12 dB, and only with a good_db that is recent. */
 static inline int s2_agc_back(struct s2_auto_fe *fe)
 {
-    if (fe->gain_hold || fe->good_age >= S2_AGC_GOOD_TICKS || fe->agc_a2.gain_db <= fe->good_db + S2_AGC_BACK_DB ||
+    if (fe->gain_hold || (fe->agc_freeze_lock && fe->agc_frozen) ||
+        fe->good_age >= S2_AGC_GOOD_TICKS || fe->agc_a2.gain_db <= fe->good_db + S2_AGC_BACK_DB ||
         s2_agc_max_rms(fe) < S2_AGC_STRONG_RMS) return 0;
     int32_t g = fe->good_db;
     if (g < fe->agc_a2.gain_db - S2_AGC_BACK_MAX_DB) g = fe->agc_a2.gain_db - S2_AGC_BACK_MAX_DB;
     s2_agc_set_all(fe, g);
     fe->agc_backs++;
+    fe->last_gain_why = S2_GSTEP_AGC_BACK;
     return 1;
 }
 
@@ -665,7 +716,7 @@ static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int los
     const int32_t g   = fe->agc_a2.gain_db;
     const int32_t min = fe->over_chain ? S2_AGC_LNA_HI_MIN : S2_AGC_OVER_DB;
     const int bad     = lost || evm_avg < 0.0f || evm_avg >= S2_AGC_OVER_EVM;
-    if (fe->gain_hold || g < min || s2_agc_max_rms(fe) < S2_AGC_STRONG_RMS) {
+    if (fe->gain_hold || (fe->agc_freeze_lock && fe->agc_frozen) || g < min || s2_agc_max_rms(fe) < S2_AGC_STRONG_RMS) {
         fe->over_n = fe->over_bad = 0u;
         return 0;
     }
@@ -681,6 +732,7 @@ static inline int s2_agc_over_note(struct s2_auto_fe *fe, float evm_avg, int los
     s2_agc_set_all(fe, to);
     fe->over_steps++;
     fe->over_chain = S2_AGC_OVER_CHAIN;
+    fe->last_gain_why = S2_GSTEP_AGC_OVER;
     return 1;
 }
 
@@ -974,6 +1026,8 @@ static inline void s2_auto_fe_measure_rms(struct s2_auto_fe *fe, uint32_t ring_b
         uint32_t ov[4] = { 0u, 0u, 0u, 0u };
         uint32_t rms_out[4] = { 0u, 0u, 0u, 0u };
         const uint32_t lstr = fe->lane_stride ? fe->lane_stride : S2_DOOR2_LANE_STRIDE;
+        const uint32_t p_lo = fe->agc_target_m4db ?  915u : S2_AGC_PANIC_PEAK;
+        const uint32_t p_hi = fe->agc_target_m4db ? 1104u : S2_AGC_PANIC_HARD;
         for (uint32_t a = 0u; a < 4u; a++) {
             const volatile uint32_t *lring = (const volatile uint32_t *)(uintptr_t)(ring_base + a * lstr);
             uint64_t s2 = 0ULL;
@@ -988,7 +1042,7 @@ static inline void s2_auto_fe_measure_rms(struct s2_auto_fe *fe, uint32_t ring_b
                 uint32_t ai  = s2_abs32(iv), aq = s2_abs32(qv);
                 uint32_t m   = (ai > aq) ? ai : aq;
                 if (m > pk[a]) pk[a] = m;
-                if (m >= S2_AGC_PANIC_PEAK) ov[a] += 1u + ((m >= S2_AGC_PANIC_HARD) ? 0x10000u : 0u);
+                if (m >= p_lo) ov[a] += 1u + ((m >= p_hi) ? 0x10000u : 0u);
                 if (m >= 1800u) cl++;
                 si += iv;
                 sq += qv;
@@ -1728,7 +1782,7 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
         }
     }
     uint32_t prev_agc_updates = fe->agc_updates;
-    if (!fe->gain_hold) {
+    if (!fe->gain_hold && !(fe->agc_freeze_lock && fe->agc_frozen)) {
         if ((fe->fmt_4x8b || fe->fmt_4x16p) && s2_amt_lite_active()) {
             /* Independent per-antenna RFIC gain control on standalone L1C (Door 2 4x16p or 4x8b):
              * keeps all 4 chains at optimal 280 LSB linear sweet spot even with 12+ dB patch/omni mismatch! */
@@ -1739,25 +1793,31 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
             const uint32_t rm_mul = fe->fmt_4x8b ? S2_AGC_8B_RMS_MUL : 1u;
             const uint32_t pk_mul = fe->fmt_4x8b ? S2_AGC_8B_PK_MUL  : 1u;
             int chg[4] = { 0, 0, 0, 0 };
+            uint32_t why = S2_GSTEP_NONE;
             for (uint32_t a = 0u; a < 4u; a++) {
                 uint32_t ra = rm[a] * rm_mul;
                 uint32_t pa = pk[a] * pk_mul;
+                uint32_t wa = S2_GSTEP_NONE;
                 chg[a] = fe->agc_peaks
-                       ? s2_agc_ch_tick_peaks_dt(chs[a], ra, ov[a], dt)
-                       : s2_agc_ch_tick_dt(chs[a], ra, pa, dt);
+                       ? s2_agc_ch_tick_peaks_dt_ex(chs[a], ra, ov[a], dt, fe->agc_target_m4db, &wa)
+                       : s2_agc_ch_tick_dt_ex(chs[a], ra, pa, dt, fe->agc_target_m4db, &wa);
+                if (chg[a] && wa != S2_GSTEP_NONE) why = wa;
             }
             if (chg[0] || chg[1]) {
                 s2_auto_apply_gain_pair(0x03u, fe->agc_a0.gain_db, fe->agc_a1.gain_db);
                 fe->agc_updates++;
+                if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }
             if (chg[2] || chg[3]) {
                 s2_auto_apply_gain_pair(0x0cu, fe->agc_a2.gain_db, fe->agc_a3.gain_db);
                 fe->agc_updates++;
+                if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }
         } else {
+            uint32_t why = S2_GSTEP_NONE;
             int changed = fe->agc_peaks
-                        ? s2_agc_ch_tick_peaks_dt(&fe->agc_a2, rms_ctl, ov_lo | (ov_hi << 16), dt)
-                        : s2_agc_ch_tick_dt(&fe->agc_a2, rms_ctl, pk_ctl, dt);
+                        ? s2_agc_ch_tick_peaks_dt_ex(&fe->agc_a2, rms_ctl, ov_lo | (ov_hi << 16), dt, fe->agc_target_m4db, &why)
+                        : s2_agc_ch_tick_dt_ex(&fe->agc_a2, rms_ctl, pk_ctl, dt, fe->agc_target_m4db, &why);
             if (changed) {
                 fe->agc_a0.gain_db  = fe->agc_a2.gain_db;
                 fe->agc_a0.lna_high = fe->agc_a2.lna_high;
@@ -1767,6 +1827,7 @@ static inline void s2_auto_fe_tick(struct s2_auto_fe *fe, uint32_t ring_base, ui
                 fe->agc_a3.lna_high = fe->agc_a2.lna_high;
                 s2_auto_apply_gain(fe->ant_mask, fe->agc_a2.gain_db);
                 fe->agc_updates++;
+                if (why != S2_GSTEP_NONE) fe->last_gain_why = why;
             }
         }
     }

@@ -5134,6 +5134,11 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
 #endif
             double bpwr_sum = 0.0;
             uint32_t not_good = 0;
+            uint32_t diag_rst[16] = { 0 }, diag_gst[16] = { 0 };
+            uint32_t diag_seen = 0u, diag_gstep_tot = 0u, diag_lna = 0u;
+            int diag_gain[4] = { 0, 0, 0, 0 };
+            uint32_t diag_rms[4] = { 0, 0, 0, 0 };
+            int diag_gstep_prev = -1;
             link_evm_t evm_was = { { 0 } };
             ofdm_dsp_count_t cw = { 0 };
             static rl_t rl;                 /* stays empty with an image that says nothing (rxlog.h) */
@@ -5204,6 +5209,21 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                 for (size_t i = 0; i < cnt; i++) {
                     if (pkts[i].magic != S2_OFDM_SYM_PKT_MAGIC) continue;
                     last_bpwr = pkts[i].band_pwr;
+                    if ((pkts[i].reserved & S2_DIAG_MASK) == S2_DIAG_MAGIC) {
+                        const uint32_t dw = pkts[i].reserved;
+                        const uint32_t rwhy = (dw >> 24) & 0xfu;
+                        const uint32_t gwhy = (dw >> 20) & 0xfu;
+                        const uint32_t gmod = (dw >> 16) & 0xfu;
+                        const uint32_t a = pkts[i].sym_idx & 3u;
+                        diag_seen = 1u;
+                        if (rwhy) diag_rst[rwhy]++;
+                        if (gwhy) diag_gst[gwhy]++;
+                        if (diag_gstep_prev >= 0) diag_gstep_tot += (gmod - (uint32_t)diag_gstep_prev) & 0xfu;
+                        diag_gstep_prev = (int)gmod;
+                        diag_lna = (dw >> 12) & 0xfu;
+                        diag_gain[a] = (int)((dw >> 5) & 0x7fu) - 33;
+                        diag_rms[a] = (dw & 0x1fu) << 4;
+                    }
 #if TG_TUNE_LAYOUT == 2
                     if (g_n3_s2_level && (pkts[i].reserved & 0x80000000u)) lv[(pkts[i].reserved >> 24) & 3u] = pkts[i].reserved;
 #endif
@@ -5283,6 +5303,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                 }
                 uint32_t level = (last_bpwr > 1.0f) ? (uint32_t)sqrtf(last_bpwr) : 0u;    /* not the E3T engine's scale */
                 if (level > 2048u) level = 2048u;
+                if (set.level_fix1) level = 1u;
 #if TG_TUNE_LAYOUT == 2
                 /* N3: the band power does not follow the signal (it read -107 dBm with a clean picture). Only the AP test
                  * image (s2_level) sends a level: the antenna with the strongest input, its level and its gain. */
@@ -5414,12 +5435,35 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                     static uint32_t bc_looks_was, bc_found_was;
                     uint32_t bc_looks, bc_found;
                     const int bc_now = ofdm_dsp_bad_carriers(fe, &bc_looks, &bc_found);
-                    char dcx[48];
+                    char dcx[48], diag_buf[256];
                     snprintf(dcx, sizeof dcx, " dcx=%d/%u/%u", bc_now, bc_found - bc_found_was, bc_looks - bc_looks_was);
                     bc_looks_was = bc_looks;
                     bc_found_was = bc_found;
+                    diag_buf[0] = 0;
+                    if (set.race_log && diag_seen) {
+                        static const char *const RN[16] = {
+                            "?", "reacq", "lap", "jump", "nogood", "lowcp", "tg_dn", "tg_up", "recov", "ksh", "cold",
+                            "r11", "r12", "r13", "r14", "r15"
+                        };
+                        static const char *const GN[16] = {
+                            "?", "rms+", "rms-", "p_lo", "p_hi", "lna+", "lna-", "back", "over",
+                            "g9", "g10", "g11", "g12", "g13", "g14", "g15"
+                        };
+                        char rb[96] = "none", gb[96] = "none";
+                        size_t rp = 0, gp = 0;
+                        for (int ri = 1; ri < 16; ri++) if (diag_rst[ri])
+                            rp += (size_t)snprintf(rb + rp, sizeof rb - rp, "%s%s:%u", rp ? "," : "", RN[ri], diag_rst[ri]);
+                        for (int gi = 1; gi < 16; gi++) if (diag_gst[gi])
+                            gp += (size_t)snprintf(gb + gp, sizeof gb - gp, "%s%s:%u", gp ? "," : "", GN[gi], diag_gst[gi]);
+                        snprintf(diag_buf, sizeof diag_buf, " rst_why=%s gstep=%u(%s) g16=%+d/%+d/%+d/%+ddB lna=0x%x rms=%u/%u/%u/%u",
+                                 rb, diag_gstep_tot, gb, diag_gain[0], diag_gain[1], diag_gain[2], diag_gain[3],
+                                 diag_lna, diag_rms[0], diag_rms[1], diag_rms[2], diag_rms[3]);
+                    }
+                    memset(diag_rst, 0, sizeof diag_rst);
+                    memset(diag_gst, 0, sizeof diag_gst);
+                    diag_gstep_tot = 0u;
                     snprintf(logline, sizeof logline,
-                             "open_ofdm (s2): %dMHz engine=dsp ants=%d rt=%.1f%% chunks/2s=%u rdrop=%u lost=%u skips=%u resets=%u revived=%u locked=%d mode=%s frames=%llu shown=%llu rep=%llu evm=%.1fdB drop=%llu(+%llu) level=%u %s osd=%d/%llu/%llu pwr=%.1fdB ng=%.1f%% pics=%llu/%llu kept=%llu(%llu) gaps=%llu(%llu) twice=%llu ph=%llu/%llu%s%s\n",
+                             "open_ofdm (s2): %dMHz engine=dsp ants=%d rt=%.1f%% chunks/2s=%u rdrop=%u lost=%u skips=%u resets=%u revived=%u locked=%d mode=%s frames=%llu shown=%llu rep=%llu evm=%.1fdB drop=%llu(+%llu) level=%u %s osd=%d/%llu/%llu pwr=%.1fdB ng=%.1f%% pics=%llu/%llu kept=%llu(%llu) gaps=%llu(%llu) twice=%llu ph=%llu/%llu%s%s%s\n",
                              freq_mhz, n_ants, sent > 0.0 ? 100.0 * flow.got / sent : 0.0,
                              rst.chunks && rst.syms >= rst.chunks ? (unsigned)(flow.got / (rst.syms / rst.chunks)) : (flow.got / S2_DEMOD_CHUNK_SYMS),
                              rst.ring_drops, flow.lost, flow.skips, flow.resets, revived, st.locked, st.mode ? st.mode->name : "?",
@@ -5432,7 +5476,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
                              (unsigned long long)(c.saved_pics - cw.saved_pics), (unsigned long long)(c.kept - cw.kept),
                              (unsigned long long)(c.gap_pics - cw.gap_pics), (unsigned long long)(c.filled - cw.filled),
                              (unsigned long long)(c.twice - cw.twice), (unsigned long long)(c.ph_odd - cw.ph_odd),
-                             (unsigned long long)(c.ph_turns - cw.ph_turns), dcx, lk);
+                             (unsigned long long)(c.ph_turns - cw.ph_turns), dcx, lk, diag_buf);
                     cw = c;
                     bpwr_sum = 0.0;
                     not_good = 0;
@@ -6040,6 +6084,9 @@ static int viewer_main(int argc, char **argv) {
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
     if (set.agc_max > 0 && s2_opts.agc_max_db == 0) s2_opts.agc_max_db = set.agc_max;
     if (set.agc_over_v2) s2_opts.agc_over_v2 = 1;      /* (--agc-max wins) */
+    if (!set.dem_level) s2_opts.level = 0;
+    if (set.agc_freeze_lock) s2_opts.agc_freeze_lock = 1;
+    if (set.agc_target_m4db) s2_opts.agc_target_m4db = 1;
 #if TG_TUNE_LAYOUT != 2
     s2_radio_set_lna(-1);                       /* only DSP's L1C knows it, below */
 #endif

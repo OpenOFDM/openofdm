@@ -98,7 +98,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 1;
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->fw_k2_early = 1;
-        s->genlock_fast = s->vfp_snap = 1;
+        s->genlock_fast = 1;
+        s->vfp_snap = 0;
         s->vfp_step = 32;
         s->pll_pct = 95;
         s->race_log = 0;
@@ -108,7 +109,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->early = s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->lat_match = s->lat_prio = 0;
-        s->genlock_fast = s->vfp_snap = 1;
+        s->genlock_fast = 1;
+        s->vfp_snap = 0;
         s->vfp_step = 32;
         break;
     case OFDM_PROFILE_LONG_RANGE:
@@ -117,7 +119,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->match = 1;
         s->lat_pin = s->lat_irq = 1;
         s->fly_keep = s->soft_reacq = s->hide_odd = 1;
-        s->genlock_fast = s->vfp_snap = 1;
+        s->genlock_fast = 1;
+        s->vfp_snap = 0;
         s->vfp_step = 32;
         s->lost = 0;
         s->hold = -1;
@@ -128,7 +131,8 @@ static void profile_apply(ofdm_settings_t *s) {
         s->screen_noclean = s->dec_split = s->conceal_fast = 1;
         s->bits16 = 1;
         s->fw_16_ultra = 1;
-        s->genlock_fast = s->vfp_snap = 1;
+        s->genlock_fast = 1;
+        s->vfp_snap = 0;
         s->vfp_step = 32;
         s->pll_pct = 95;
         s->race_log = 0;
@@ -219,6 +223,10 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->iq_port = 47820;
     s->iq_live = 0;
     s->race_log = 0;
+    s->dem_level = 1;
+    s->level_fix1 = 0;
+    s->agc_freeze_lock = 0;
+    s->agc_target_m4db = 0;
     s->iq_net = 0;
     s->testmode = 0;
     s->iq_rec = 0;
@@ -253,7 +261,8 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
             s->bits16 = 1;
             s->fw_16_ultra = 1;
             s->screen_noclean = s->dec_split = s->conceal_fast = 1;
-            s->genlock_fast = s->vfp_snap = 1;
+            s->genlock_fast = 1;
+            s->vfp_snap = 0;
             s->vfp_step = 32;
         }
     }
@@ -344,6 +353,10 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("iq_fast_gain", iq_fast_gain);
     FLAG("iq_live", iq_live);
     FLAG("race_log", race_log);
+    FLAG("dem_level", dem_level);
+    FLAG("level_fix1", level_fix1);
+    FLAG("agc_freeze_lock", agc_freeze_lock);
+    FLAG("agc_target_m4db", agc_target_m4db);
     FLAG("iq_net", iq_net);
     if (get(&c, "iq_port", v, sizeof v)) {
         const int p = atoi(v);

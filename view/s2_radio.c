@@ -1127,6 +1127,8 @@ int s2_radio_start(int two_ant, int auto_fe) {
                 | (g_s2_opts.skip_ahead ? S2_DEMOD_SKIP_AHEAD : 0u)
                 | (g_s2_opts.agc_peaks  ? S2_DEMOD_AGC_PEAKS  : 0u)
                 | (g_s2_opts.agc_over_v2 ? S2_DEMOD_AGC_OVER_V2 : 0u)
+                | (g_s2_opts.agc_freeze_lock ? S2_DEMOD_AGC_FREEZE_LOCK : 0u)
+                | (g_s2_opts.agc_target_m4db ? S2_DEMOD_AGC_TARGET_M4DB : 0u)
                 | (g_s2_opts.no_relock  ? S2_DEMOD_NO_RELOCK  : 0u)
                 | (do_hold              ? S2_DEMOD_GAIN_HOLD  : 0u)
                 | (dc_hole              ? S2_DEMOD_DC_HOLE    : 0u);
@@ -1178,7 +1180,7 @@ int s2_radio_start(int two_ant, int auto_fe) {
     const int agc_over_v2_ack = (rsp.v2 & S2_DEMOD_RSP2_AGC_OVER_V2) ? 1 : 0;
     fprintf(stderr,
             "s2_radio: DEMOD_STREAM started (%d-ant%s %u-sym/%uB track=%u slip=%d level=%d catchup=%d keep_shift=%d "
-            "skip_ahead=%d agc_peaks=%d agc_over_v2=%d dc_hole=%d%s)\n",
+            "skip_ahead=%d agc_peaks=%d agc_over_v2=%d agc_freeze=%d agc_m4db=%d dc_hole=%d%s)\n",
             n_ants, !g_s2_bits16 ? "" : (rsp.v2 & (1u << 2)) ? " 16-bit" : " 8-bit",     /* ant4w: S2_DEMOD_RSP2_DOOR2 */
             g_s2.chunk_syms, g_s2.chunk_sz, (rsp.v3 >> 27) & 0x1fu,
             (rsp.v3 & S2_DEMOD_RSP_SLIP) ? 1 : 0,
@@ -1188,6 +1190,8 @@ int s2_radio_start(int two_ant, int auto_fe) {
             (rsp.v2 & S2_DEMOD_RSP2_SKIP_AHEAD) ? 1 : 0,
             g_s2_opts.agc_peaks ? 1 : 0,
             agc_over_v2_ack,
+            g_s2_opts.agc_freeze_lock ? 1 : 0,
+            g_s2_opts.agc_target_m4db ? 1 : 0,
             (rsp.v2 & S2_DEMOD_RSP2_DC_HOLE) ? 1 : 0,
             (rsp.v3 & S2_DEMOD_RSP_GAIN_HOLD) ? " gain_hold=1" : "");
     if (g_s2_opts.agc_over_v2 && !agc_over_v2_ack) {

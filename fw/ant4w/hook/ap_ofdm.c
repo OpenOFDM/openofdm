@@ -1467,6 +1467,31 @@ static void s2_cp_follow_request(uint32_t gs, const struct s2_dem_bank_meta *bm,
  *   - Submits Bank `b` asynchronously to CP (or runs fallback `g_ap_mrc_fb` if CP not loaded)!
  *   - Returns 1 if `has_mrc == 0` (cold-start bootstrap bank needs synchronous MRC_PREP after DSP finishes).
  */
+static uint32_t g_ap_diag_rst_why;     /* S2_RST_* reason for next LOCK_RESET packet */
+static uint32_t g_ap_diag_gstep_why;   /* S2_GSTEP_* reason pending emission */
+static uint32_t g_ap_diag_gstep_cnt;   /* fe.agc_updates snapshot */
+static uint32_t g_ap_diag_lna_mask;    /* 4-bit lna_high mask */
+
+#if !defined(S2_RXLOG) && !defined(S2_AP_LEVEL)
+static inline void s2_diag_put_pkt(struct s2_ofdm_sym_pkt *pkt)
+{
+    const uint32_t a   = pkt->sym_idx & 3u;
+    uint32_t rst       = (pkt->flags & S2_OFDM_SYM_FLAG_LOCK_RESET) ? g_ap_diag_rst_why : 0u;
+    uint32_t gst       = g_ap_diag_gstep_why;
+    g_ap_diag_gstep_why = 0u;
+    if (pkt->flags & S2_OFDM_SYM_FLAG_LOCK_RESET) g_ap_diag_rst_why = 0u;
+    int32_t gdb        = g_ap_csi_gain_db[a] + 33;
+    if (gdb < 0) gdb = 0; else if (gdb > 127) gdb = 127;
+    uint32_t rms4      = g_ap_csi_rms[a] >> 4;
+    if (rms4 > 31u) rms4 = 31u;
+    pkt->reserved = S2_DIAG_MAGIC | ((rst & 0xfu) << 24) | ((gst & 0xfu) << 20) |
+                    ((g_ap_diag_gstep_cnt & 0xfu) << 16) | ((g_ap_diag_lna_mask & 0xfu) << 12) |
+                    (((uint32_t)gdb & 0x7fu) << 5) | (rms4 & 0x1fu);
+}
+#else
+static inline void s2_diag_put_pkt(struct s2_ofdm_sym_pkt *pkt) { (void)pkt; }
+#endif
+
 static int s2_demod_ap_process_bank(uint32_t b, uint32_t ants, int allow_sync_wait,
                                     float c_out[4], float g_out[4], int good_out[4],
                                     uint8_t ph_out[4], float bp_out[4], uint32_t idx_out[4],
@@ -1592,6 +1617,7 @@ static int s2_demod_ap_process_bank(uint32_t b, uint32_t ants, int allow_sync_wa
             s2_ofdm_demod_prep_slice_dg(&g_ofdm_dem, zp, g_dem_post_half,
                                         c_out[f], dg, good_out[f], ph_out[f], bp_out[f],
                                         idx_out[f] + g_dem_idx_off, pkt, rp);
+            s2_diag_put_pkt(pkt);
         }
         if (g_dem_skip_note) {
             ((struct s2_ofdm_sym_pkt *)(uintptr_t)bm->pkt_axi[0])->flags |= g_dem_skip_note;
@@ -1611,6 +1637,7 @@ static int s2_demod_ap_process_bank(uint32_t b, uint32_t ants, int allow_sync_wa
             pkt->evm_q15   = 65535u;
             pkt->band_pwr  = bp_out[f];
             S2_LEVEL_PUT(pkt);
+            s2_diag_put_pkt(pkt);
             pkt->dl_iq[0]  = 0u; pkt->dl_iq[1] = 0u; pkt->dl_iq[2] = 0u;
         }
         cm7_dsb();
@@ -3359,6 +3386,8 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         g_dem_chunk_syms           = chunk_syms;
         const uint32_t hold        = (c->a0 & S2_DEMOD_GAIN_HOLD) ? 1u : 0u;
         const uint32_t agc_peaks   = (c->a0 & S2_DEMOD_AGC_PEAKS) ? 1u : 0u;
+        const uint32_t agc_freeze  = (c->a0 & S2_DEMOD_AGC_FREEZE_LOCK) ? 1u : 0u;
+        const uint32_t agc_m4db    = (c->a0 & S2_DEMOD_AGC_TARGET_M4DB) ? 1u : 0u;
         int32_t hold_db          = (int32_t)(int8_t)((c->a3 >> S2_DEMOD_HOLD_SHIFT) & 0xffu);
         if (hold_db < S2_DEMOD_HOLD_MIN) hold_db = S2_DEMOD_HOLD_MIN;
         if (hold_db > S2_DEMOD_HOLD_MAX) hold_db = S2_DEMOD_HOLD_MAX;
@@ -3472,11 +3501,18 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         rd_samp &= ~3u;
         if (do_auto_fe) {
             s2_auto_fe_init(&fe, ant_mask);
-            fe.use_dsp_nco  = 1u;
-            fe.tick_stride  = 4u;
-            fe.agc_peaks    = agc_peaks;
-            fe.gain_hold    = hold;
-            fe.gain_hold_db = hold_db;
+            fe.use_dsp_nco     = 1u;
+            fe.tick_stride     = 4u;
+            fe.agc_peaks       = agc_peaks;
+            fe.gain_hold       = hold;
+            fe.agc_freeze_lock = agc_freeze;
+            fe.agc_frozen      = 0u;
+            fe.agc_target_m4db = agc_m4db;
+            fe.gain_hold_db    = hold_db;
+            g_ap_diag_rst_why   = S2_RST_COLD;
+            g_ap_diag_gstep_why = 0u;
+            g_ap_diag_gstep_cnt = 0u;
+            g_ap_diag_lna_mask  = 0u;
             g_dsp_nco_fs_hz = fe.fs_hz;
             if (fe.dsp_nco_base_hz != 0) {
                 s2_dsp_nco_set_hz_q4(fe.dsp_nco_base_hz << 4);
@@ -3537,8 +3573,8 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                             chs[a]->lna_cd       = 0u;
                             chs[a]->panic_streak = 3u;
                             chg[a] = agc_peaks
-                                   ? s2_agc_ch_tick_peaks_dt(chs[a], rm[a] * rm_mul, ov[a], 1u)
-                                   : s2_agc_ch_tick(chs[a], rm[a] * rm_mul, pk[a] * pk_mul);
+                                   ? s2_agc_ch_tick_peaks_dt_ex(chs[a], rm[a] * rm_mul, ov[a], 1u, fe.agc_target_m4db, (uint32_t *)0)
+                                   : s2_agc_ch_tick_dt_ex(chs[a], rm[a] * rm_mul, pk[a] * pk_mul, 1u, fe.agc_target_m4db, (uint32_t *)0);
                         }
                         if (chg[0] || chg[1]) {
                             s2_auto_apply_gain_pair(0x03u, fe.agc_a0.gain_db, fe.agc_a1.gain_db);
@@ -3555,8 +3591,8 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         fe.agc_a2.lna_cd       = 0u;
                         fe.agc_a2.panic_streak = 3u;
                         changed = agc_peaks
-                                ? s2_agc_ch_tick_peaks_dt(&fe.agc_a2, rms_c, ov_lo | (ov_hi << 16), 1u)
-                                : s2_agc_ch_tick(&fe.agc_a2, rms_c, pk_c);
+                                ? s2_agc_ch_tick_peaks_dt_ex(&fe.agc_a2, rms_c, ov_lo | (ov_hi << 16), 1u, fe.agc_target_m4db, (uint32_t *)0)
+                                : s2_agc_ch_tick_dt_ex(&fe.agc_a2, rms_c, pk_c, 1u, fe.agc_target_m4db, (uint32_t *)0);
                         if (changed) {
                             fe.agc_a0.gain_db = fe.agc_a1.gain_db = fe.agc_a3.gain_db = fe.agc_a2.gain_db;
                             fe.agc_a0.lna_high = fe.agc_a1.lna_high = fe.agc_a3.lna_high = fe.agc_a2.lna_high;
@@ -3979,6 +4015,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     fe.acq_cd    = 0u;
                 }
                 s2_demod_restart(mb, cur_b ^ 1u, ants, 0);
+                g_ap_diag_rst_why = S2_RST_HOST_REACQ;
                 kp.verified     = 0u;
                 kp.pending      = 0u;
                 ck_restarted    = 1;
@@ -4166,6 +4203,11 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         /* Relock demod whenever 16-sym CP acquire locks: always re-detect integer shift `sh`
                          * cleanly (stale pre-drop/drifted `sh` must never stick) and preserve mod-1056 boundary! */
                         if (acq_ok && fe.cp_coh_q10 >= cp_acq_thr && relock_cd == 0u) {
+                            g_ap_diag_rst_why = host_reacq ? S2_RST_HOST_REACQ
+                                              : ring_lapped ? S2_RST_RING_LAP
+                                              : jump_reanchor ? S2_RST_TIMING_JUMP
+                                              : (no_good_chunks >= max_no_good) ? S2_RST_NO_GOOD
+                                              : S2_RST_LOW_CP;
                             s2_demod_restart(mb, cur_b ^ 1u, ants, 0);
                             kp.verified     = 0u;
                             kp.pending      = 0u;
@@ -4220,11 +4262,25 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         }
                     }
                     /* Sync clipping mask & CSI snapshot metadata for CP */
+                    if (fe.agc_freeze_lock && !fe.agc_frozen &&
+                        g_ofdm_dem.locked && g_ofdm_dem.weights_valid &&
+                        fe.state == 2u && g_ofdm_dem.sym_in >= 64u) {
+                        fe.agc_frozen = 1u;
+                    }
                     g_ofdm_dem.clip_mask = fe.clip_mask;
                     if (g_ofdm_dem.weights_valid && !g_ofdm_dem.lost_ref) s2_agc_good_note(&fe, g_ofdm_dem.evm_avg);
                     g_ap_csi_nco_hz      = fe.nco_hz;
                     g_ap_csi_gain_db[0]  = fe.agc_a0.gain_db; g_ap_csi_gain_db[1] = fe.agc_a1.gain_db;
                     g_ap_csi_gain_db[2]  = fe.agc_a2.gain_db; g_ap_csi_gain_db[3] = fe.agc_a3.gain_db;
+                    g_ap_diag_lna_mask   = (fe.agc_a0.lna_high ? 1u : 0u) | (fe.agc_a1.lna_high ? 2u : 0u) |
+                                           (fe.agc_a2.lna_high ? 4u : 0u) | (fe.agc_a3.lna_high ? 8u : 0u);
+                    if (fe.agc_updates != g_ap_diag_gstep_cnt) {
+                        g_ap_diag_gstep_cnt = fe.agc_updates;
+                        if (fe.last_gain_why != S2_GSTEP_NONE) {
+                            g_ap_diag_gstep_why = fe.last_gain_why;
+                            fe.last_gain_why    = S2_GSTEP_NONE;
+                        }
+                    }
 #ifdef S2_AP_LEVEL
                     s2_level_note(&fe);
 #endif
@@ -4247,12 +4303,14 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     track            = track_asked;
                     g_ofdm_dem.track = track;
                     (void)s2_stream_restart(mb, cur_b ^ 1u, ants, &kp, do_auto_fe ? &fe : 0);
+                    g_ap_diag_rst_why = S2_RST_TG_BACK;
                     ck_restarted     = 1;
                 } else if (kept != track) {
                     if (fol) tg = (struct s2_track_guard){ k32, overruns, 0u, 0u, k32, overruns };
                     track            = kept;
                     g_ofdm_dem.track = track;
                     (void)s2_stream_restart(mb, cur_b ^ 1u, ants, &kp, do_auto_fe ? &fe : 0);
+                    g_ap_diag_rst_why = S2_RST_TG_DROP;
                     ck_restarted     = 1;
                 }
             }
@@ -4260,12 +4318,14 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
             if ((track & S2_DEMOD_TRACK_RECOVER) && g_ofdm_dem.lost_ref &&
                 g_ofdm_dem.bad_streak == 0u && (good_32 >= 16u || (fast_chunk && good_k >= 6u) || (ultra_chunk && good_k >= 3u)) && !ck_restarted) {
                 (void)s2_stream_restart(mb, cur_b ^ 1u, ants, &kp, do_auto_fe ? &fe : 0);
+                g_ap_diag_rst_why = S2_RST_RECOVER;
                 ck_restarted = 1;
             }
             if (super_end || ck_restarted) good_32 = 0u;
             /* KEEP_SHIFT fallback: if kept shift failed to confirm on a coherent signal, re-detect */
             if (shift_wrong && !ck_restarted) {
                 (void)s2_stream_restart(mb, cur_b ^ 1u, ants, &kp, do_auto_fe ? &fe : 0);
+                g_ap_diag_rst_why = S2_RST_KEEP_SHIFT;
                 ck_restarted = 1;
             }
             /* Catch-up after reset + skip-ahead before ring overrun mark (preserves frame alignment via sym_idx!) */

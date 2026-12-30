@@ -45,7 +45,7 @@ int main(void) {
     CHECK(same(&s, &plain));
     CHECK(s.race == 2 && s.direct && s.pll_lock && s.inline_row && s.lat_prio && s.pll_pct == 95 && s.pll_ahead == 150 && !s.race_log);
     CHECK(s.screen_noclean && s.dec_split && s.conceal_fast && s.fw_k2_early);
-    CHECK(s.genlock_fast && s.vfp_snap && s.vfp_step == 32);
+    CHECK(s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     CHECK(plain.lr_snow == (TG_TUNE_LAYOUT == 2 ? 1 : 0) && !plain.agc_over_v2 && !plain.lr_grey_chroma && !plain.bc_defer);
     CHECK(!plain.screen_noclean && !plain.dec_split && !plain.conceal_fast && !plain.fw_k2_early && !plain.genlock_fast && !plain.vfp_snap);
     /* a key of its own wins over the profile, wherever it is in the file */
@@ -59,7 +59,7 @@ int main(void) {
     CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine);
     CHECK(s.race == 1 && !s.direct && !s.pll_lock && !s.inline_row && s.early && s.match && s.lat_pin && s.lat_irq && !s.lat_prio);
     CHECK(s.panel_rows && s.pll_ahead == 250);
-    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && s.genlock_fast && s.vfp_snap && s.vfp_step == 32);
+    CHECK(!s.screen_noclean && !s.dec_split && !s.conceal_fast && !s.fw_k2_early && s.genlock_fast && !s.vfp_snap && s.vfp_step == 32);
     s = both("engine=DSP race\nearly=0\n", "profile=normal\n");
     CHECK(!s.early);                                    /* the menu's early (read before the profile) still wins */
     s = both("engine=DSP race\n", "profile=normal\ndirect=1\n");
@@ -68,7 +68,7 @@ int main(void) {
     /* long range: the 32-symbol engines, never the search page */
     s = both("engine=DSP (recommended)\n", "profile=long_range\n");
     CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine);
-    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && s.genlock_fast && s.vfp_snap);
+    CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP 16-bit (test)\n", "profile=long_range\n");
     CHECK(s.profile_engine && s.bits16 && s.fly_keep && s.hold == -1);
     s = both("", "profile=long_range\n");                /* no engine in the menu's file: DSP (recommended) */
@@ -89,12 +89,16 @@ int main(void) {
     /* ultra_16: menu "DSP ultra 16" and profile=ultra_16 */
     s = both("engine=DSP ultra 16\n", "");
     CHECK(s.race == 2 && s.bits16 && s.fw_16_ultra == 1 && ofdm_dsp4_bits16(&s));
-    CHECK(s.direct && s.pll_lock && s.inline_row && s.screen_noclean && s.dec_split && s.conceal_fast && s.genlock_fast && s.vfp_snap);
+    CHECK(s.direct && s.pll_lock && s.inline_row && s.screen_noclean && s.dec_split && s.conceal_fast && s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP ultra\n", "profile=ultra_16\n");
     CHECK(s.profile == OFDM_PROFILE_ULTRA_16 && s.profile_engine && s.race == 2 && s.bits16 && s.fw_16_ultra == 1 && ofdm_dsp4_bits16(&s));
     s = both("engine=DSP ultra 16\n", "fw_16_ultra=2\n");
     CHECK(s.fw_16_ultra == 2 && ofdm_dsp4_bits16(&s));
     CHECK(!strcmp(ofdm_profile_name(OFDM_PROFILE_ULTRA_16), "ultra_16"));
+    /* 16-bit A/B tuning switches (defaults off / dem_level=1; explicit dev.conf overrides) */
+    CHECK(s.dem_level == 1 && !s.level_fix1 && !s.agc_freeze_lock && !s.agc_target_m4db);
+    s = both("engine=DSP ultra 16\n", "dem_level=0\nlevel_fix1=1\nagc_freeze_lock=1\nagc_target_m4db=1\nvfp_snap=1\n");
+    CHECK(!s.dem_level && s.level_fix1 && s.agc_freeze_lock && s.agc_target_m4db && s.vfp_snap);
 
     /* an unknown name: no profile */
     s = both("engine=DSP ultra\n", "profile=fast\n");
