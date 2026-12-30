@@ -54,6 +54,7 @@ typedef struct {
     int genlock_fast; /* Genlock 1+4: 60Hz pre-lock at channel open + zero mid-video modesets + fast PLL pull-in (no DISARMED req) */
     int vfp_snap;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP shadow-register coarse phase snap with auto PLL fallback */
     int vfp_step;     /* Genlock 1+4 Stage 2: max extra blank lines per frame during VFP snap (8..128, default 32) */
+    int pll_pull_ppm; /* Genlock 1+4: temporary tapered media0_pll pull-in cap (0=default 240/250 ppm, or 250..1800 ppm; steady-state stays <=200 ppm) */
     int lost;       /* 1 = SIGNAL LOST on the last picture after 0.3 s, and only a whole picture ends it */
     int hold;       /* "On signal loss" (hold.h): seconds the last picture stays before the status page; 0 at once, -1 always */
     int panel_rows; /* with match: the panel reads its rows faster than they come (gl_timing_rows, default 1 in Race Mode) */

@@ -96,9 +96,11 @@ int main(void) {
     CHECK(s.fw_16_ultra == 2 && ofdm_dsp4_bits16(&s));
     CHECK(!strcmp(ofdm_profile_name(OFDM_PROFILE_ULTRA_16), "ultra_16"));
     /* 16-bit A/B tuning switches (defaults off / dem_level=1; explicit dev.conf overrides) */
-    CHECK(s.dem_level == 1 && !s.level_fix1 && !s.agc_freeze_lock && !s.agc_target_m4db);
-    s = both("engine=DSP ultra 16\n", "dem_level=0\nlevel_fix1=1\nagc_freeze_lock=1\nagc_target_m4db=1\nvfp_snap=1\n");
-    CHECK(!s.dem_level && s.level_fix1 && s.agc_freeze_lock && s.agc_target_m4db && s.vfp_snap);
+    CHECK(s.dem_level == 1 && !s.level_fix1 && !s.agc_freeze_lock && !s.agc_target_m4db && s.pll_pull_ppm == 0);
+    s = both("engine=DSP ultra 16\n", "dem_level=0\nlevel_fix1=1\nagc_freeze_lock=1\nagc_target_m4db=1\nvfp_snap=1\npll_pull_ppm=1500\n");
+    CHECK(!s.dem_level && s.level_fix1 && s.agc_freeze_lock && s.agc_target_m4db && s.vfp_snap && s.pll_pull_ppm == 1500);
+    s = both("engine=DSP ultra\n", "profile=racing\npll_pull_ppm=9999\n");
+    CHECK(s.pll_pull_ppm == 0);                         /* out-of-range (>1800) rejected, stays default 0 */
 
     /* an unknown name: no profile */
     s = both("engine=DSP ultra\n", "profile=fast\n");

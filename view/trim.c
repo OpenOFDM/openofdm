@@ -22,8 +22,15 @@
 enum { FRACTION_ON = 1u << 27, FRACTION = 0xffffff };
 
 /* reg is set last and cleared first: a signal handler that finds it finds the rest too. own: the fraction of its own rate, and
- * most: how far from it, in steps; a_ppm: steps */
-static struct { volatile uint32_t *reg; void *map; size_t size; int32_t own, most, least; double a_ppm; } T;
+ * most/least: active step bounds (base_most/base_least are the default TRIM_MOST/TRIM_LEAST bounds); a_ppm: steps per ppm;
+ * hw_hi_ppm/hw_lo_ppm: single-M fractional headroom with 0.5% margin; lim_abs: active |ppm| bit-check ceiling for -ffast-math. */
+static struct {
+    volatile uint32_t *reg;
+    void *map;
+    size_t size;
+    int32_t own, most, least, base_most, base_least;
+    double a_ppm, hw_hi_ppm, hw_lo_ppm, lim_abs;
+} T;
 
 /* Big-endian words of a property */
 static int words(const char *path, uint32_t *w, int n) {
@@ -45,7 +52,7 @@ static void put(int32_t f) {
     if (is != was) r[2] = is;
 }
 
-int trim_open(void) {
+static int trim_open_with(double recover_ppm) {
     uint32_t reg[2], shift[4], version, rate, tcxo;
     if (T.reg) { trim_own(); return 0; }
     if (words(NODE "reg", reg, 2) || words(NODE "dji,reg-shift", shift, 4) || words(NODE "dji,clk-version", &version, 1) ||
@@ -69,11 +76,19 @@ int trim_open(void) {
         const double own = (double)rate * N * P1 * P2 / tcxo - M;
         const double now = (double)tcxo * (M + f / 16777216.0) / N / P1 / P2;
         const double span = (M + own) * -TRIM_LEAST * 1e-6;       /* M stays as it is over the whole range */
-        if (own >= span && own <= 1 - span && fabs(now / rate - 1) <= (TRIM_MOST - TRIM_LEAST) * 1e-6) {
+        const double base_tol = TRIM_MOST - TRIM_LEAST;
+        const double rec = recover_ppm > TRIM_PULL_MAX_PPM ? TRIM_PULL_MAX_PPM : recover_ppm > 0.0 ? recover_ppm : 0.0;
+        const double base_neg = TG_CLOCK_BASE_PPM < 0 ? -(double)TG_CLOCK_BASE_PPM : 0.0;
+        const double tol = (rec > 0.0 && (rec + base_neg + 250.0) > base_tol ? (rec + base_neg + 250.0) : base_tol) * 1e-6;
+        if (own >= span && own <= 1 - span && fabs(now / rate - 1) <= tol) {
             T.own = (int32_t)lround(own * 16777216.0);
             T.a_ppm = (M + own) * 16.777216;
-            T.most = (int32_t)(TRIM_MOST * T.a_ppm) + 1;
-            T.least = (int32_t)(TRIM_LEAST * T.a_ppm) - 1;
+            T.base_most = T.most = (int32_t)(TRIM_MOST * T.a_ppm) + 1;
+            T.base_least = T.least = (int32_t)(TRIM_LEAST * T.a_ppm) - 1;
+            T.lim_abs = -TRIM_LEAST;
+            /* Dynamic single-M fractional headroom with 0.5% margin at each end of the 24-bit F word */
+            T.hw_hi_ppm = own < 0.995 ? (0.995 - own) * 16777216.0 / T.a_ppm : 0.0;
+            T.hw_lo_ppm = own > 0.005 ? -(own - 0.005) * 16777216.0 / T.a_ppm : 0.0;
             ok = 1;
         }
     }
@@ -88,10 +103,37 @@ int trim_open(void) {
     return 0;
 }
 
+int trim_open(void) { return trim_open_with(0.0); }
+int trim_open_recover(double max_ppm) { return trim_open_with(max_ppm); }
+
+double trim_set_pull_cap(double cap_ppm) {
+    if (!T.reg) return 0.0;
+    /* -ffast-math-safe NaN/Inf reject */
+    volatile union { double d; uint64_t u; } v;
+    v.d = cap_ppm;
+    if ((v.u & ~(1ull << 63)) >= 0x7ff0000000000000ull) {
+        T.most = T.base_most; T.least = T.base_least; T.lim_abs = -TRIM_LEAST;
+        return 0.0;
+    }
+    const double base_neg = TG_CLOCK_BASE_PPM < 0 ? (double)TG_CLOCK_BASE_PPM : 0.0;
+    double max_sym = TRIM_PULL_MAX_PPM;
+    if (T.hw_hi_ppm < max_sym) max_sym = T.hw_hi_ppm;
+    if (base_neg - T.hw_lo_ppm < max_sym) max_sym = base_neg - T.hw_lo_ppm;
+    double eff = cap_ppm > max_sym ? max_sym : cap_ppm;
+    if (eff <= TRIM_MOST) {
+        T.most = T.base_most; T.least = T.base_least; T.lim_abs = -TRIM_LEAST;
+        return 0.0;
+    }
+    T.most = (int32_t)(eff * T.a_ppm) + 1;
+    T.least = (int32_t)((base_neg - eff) * T.a_ppm) - 1;
+    T.lim_abs = eff - base_neg;
+    return eff;
+}
+
 void trim_set(double ppm) {
     /* With -ffast-math the compiler takes it that there is no NaN and drops a test for one: the bits are compared, as it
      * finds them in memory. Without the sign they are in the order of the numbers, inf and NaN above all */
-    const double most = -TRIM_LEAST;          /* the larger of the two; each end is looked at in steps below */
+    const double most = T.lim_abs;            /* active |ppm| bound; each end is looked at in steps below */
     volatile union { double d; uint64_t u; } v;
     uint64_t top;
     v.d = ppm;
@@ -108,5 +150,7 @@ void trim_close(void) {
     if (!T.reg) return;
     trim_own();
     __atomic_store_n(&T.reg, NULL, __ATOMIC_SEQ_CST);
+    T.most = T.least = T.base_most = T.base_least = 0;
+    T.lim_abs = T.hw_hi_ppm = T.hw_lo_ppm = 0.0;
     munmap(T.map, T.size);
 }

@@ -187,7 +187,52 @@ int main(void) {
     trim_set(10); trim_own(); trim_close();
     unlink("mem"); rename("away", "mem");
     CHECK(rf == -2 && same(), "mem cannot be mapped: %d, registers untouched", rf);
-    CHECK(trim_open() == 0 && same(), "and the known one still opens"); trim_close();
+    CHECK(trim_open() == 0 && same(), "and the known one still opens");
+
+    /* Dynamic temporary pull-in cap (Genlock 1+4): single-M headroom, exact precision, NaN guard, SIGKILL recovery */
+    {
+        CHECK(trim_set_pull_cap(250.0) == 0.0, "pull cap <= TRIM_MOST keeps default 250 ppm");
+        const double cap1500 = trim_set_pull_cap(1500.0);
+        CHECK(fabs(cap1500 - 1500.0) < 0.01, "pull cap 1500 ppm granted on G3 (%.1f)", cap1500);
+        trim_set(1500.0);
+        CHECK(fabs(ppm_of(word()) - 1500.0) < 0.001 && rest_same(), "+1500 ppm exact (%.4f)", ppm_of(word()));
+        trim_set(-1500.0);
+        CHECK(fabs(ppm_of(word()) + 1500.0) < 0.001 && rest_same(), "-1500 ppm exact (%.4f)", ppm_of(word()));
+        const uint32_t at1500 = word();
+        trim_set(1500.5); trim_set(-1500.5);
+        CHECK(word() == at1500, "beyond 1500 ppm pull cap: ignored");
+        const double cap_hi = trim_set_pull_cap(5000.0);
+        CHECK(fabs(cap_hi - TRIM_PULL_MAX_PPM) < 0.01, "pull cap 5000 clamped to TRIM_PULL_MAX_PPM (%.1f)", cap_hi);
+        trim_set(1800.0);
+        CHECK(fabs(ppm_of(word()) - 1800.0) < 0.001 && rest_same(), "+1800 ppm exact (%.4f)", ppm_of(word()));
+        trim_set(1800.5);
+        CHECK(fabs(ppm_of(word()) - 1800.0) < 0.001, "beyond 1800 ppm: ignored");
+        /* NaN/Inf pull cap resets to default 250 ppm */
+        volatile double nan_d = bits(0x7ff8000000000000ull);
+        CHECK(trim_set_pull_cap(nan_d) == 0.0, "NaN pull cap rejected and resets to default");
+        trim_own();
+        trim_set(600.0);
+        CHECK(same(), "after pull cap reset to 0, 600 ppm is ignored again");
+        trim_close();
+
+        /* SIGKILL recovery at +1500 ppm: plain trim_open() still refuses, trim_open_recover(1800) restores own rate! */
+        registers(CTRL, TOP | (uint32_t)lround(OWN + 1500e-6 * (M_ + 0.75) * 16777216.0));
+        CHECK(trim_open() == -1, "plain trim_open() still refuses unknown +1500 ppm");
+        CHECK(trim_open_recover(TRIM_PULL_MAX_PPM) == 0 && word() == (TOP | OWN) && rest_same(),
+              "trim_open_recover(1800) restores +1500 ppm left by SIGKILL");
+        trim_close();
+        good();
+
+        /* Dynamic single-M headroom clamp when own=0.90 (upward headroom ~768 ppm < 1500 ppm) */
+        const uint32_t rate90 = (uint32_t)llround((double)TCXO * (M_ + 0.90) / 2.0);
+        PROP("pll/dji,def-rate", rate90);
+        registers(CTRL, TOP | (uint32_t)lround(0.90 * 16777216.0));
+        CHECK(trim_open() == 0, "own=0.90 PLL opens");
+        const double cap90 = trim_set_pull_cap(1500.0);
+        CHECK(cap90 > 700.0 && cap90 < 800.0, "own=0.90 pull cap dynamically clamped to single-M headroom (%.1f ppm)", cap90);
+        trim_close();
+        good();
+    }
 
     for (int i = 0; i < 5; i++) unlink(FILES[i]);
     unlink("pll/" TG_CLOCK_FIXED); rmdir("pll"); unlink("mem"); unlink("log");

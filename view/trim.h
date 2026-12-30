@@ -7,10 +7,14 @@
 #include "../gen/tg_open_ofdm_contract.h"
 int  trim_open(void);           /* 0: the clock can be moved, and runs at its own rate; -1: not the PLL that is known, nothing to do;
                                  * -2: it is, and could not be reached. Nothing was touched then */
-void trim_set(double ppm);      /* faster by that much than its own rate; ignored beyond TRIM_MOST, and while not open */
+int  trim_open_recover(double max_ppm); /* like trim_open(), for SIGKILL recovery when a mark exists (tolerates F left up to max_ppm) */
+double trim_set_pull_cap(double cap_ppm); /* raise temporary pull-in cap up to min(cap_ppm, TRIM_PULL_MAX_PPM, single-M headroom);
+                                           * <= TRIM_MOST resets to default TRIM_MOST/TRIM_LEAST and returns 0.0 */
+void trim_set(double ppm);      /* faster by that much than its own rate; ignored beyond active cap, and while not open */
 void trim_own(void);            /* its own rate; one register write, may be called from a crash handler */
 void trim_close(void);          /* its own rate, and unmapped */
 #define TRIM_MOST ((double)TG_CLOCK_MOST_PPM)
+#define TRIM_PULL_MAX_PPM 1800.0 /* hard symmetric single-M ceiling for temporary Genlock 1+4 pull-in (G3 headroom: +2020/-6060 ppm) */
 /* The slowest: a panel whose own mode is 60.000 Hz (the N3) needs base_ppm more for a camera of 59.94; elsewhere -TRIM_MOST */
 #define TRIM_LEAST ((double)((TG_CLOCK_BASE_PPM < 0 ? TG_CLOCK_BASE_PPM : 0) - TG_CLOCK_MOST_PPM))
 #endif

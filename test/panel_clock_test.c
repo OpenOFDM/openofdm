@@ -15,11 +15,18 @@ static int fails;
 
 /* trim.c's part */
 static _Atomic int g_ppm, g_mapped;
-static int g_opens, g_open_rc, g_slow;
-int trim_open(void) { g_opens++; if (g_open_rc) return g_open_rc; g_mapped = 1; g_ppm = 0; return 0; }
+static int g_opens, g_recovers, g_open_rc, g_slow;
+static double g_pull_cap;
+int trim_open(void) { g_opens++; if (g_open_rc) return g_open_rc; g_mapped = 1; g_ppm = 0; g_pull_cap = 0.0; return 0; }
+int trim_open_recover(double max_ppm) { (void)max_ppm; g_recovers++; return trim_open(); }
+double trim_set_pull_cap(double cap_ppm) {
+    if (!g_mapped || cap_ppm <= TRIM_MOST) { g_pull_cap = 0.0; return 0.0; }
+    g_pull_cap = cap_ppm > TRIM_PULL_MAX_PPM ? TRIM_PULL_MAX_PPM : cap_ppm;
+    return g_pull_cap;
+}
 void trim_set(double ppm) { if (!g_mapped) return; if (g_slow) usleep(20); g_ppm = (int)ppm; }
 void trim_own(void) { if (g_mapped) g_ppm = 0; }
-void trim_close(void) { trim_own(); g_mapped = 0; }
+void trim_close(void) { trim_own(); g_mapped = 0; g_pull_cap = 0.0; }
 
 static char g_mark[64];
 static int marked(void) { return access(g_mark, F_OK) == 0; }
@@ -40,7 +47,7 @@ int main(void) {
 
     leave_mark(); g_ppm = 77;
     panel_clock_start(g_mark, 0);
-    CHECK(g_opens == 1 && !g_mapped && !g_ppm && !marked() && !panel_clock_is_open(), "off, but the last one was killed: its own rate, the mark gone");
+    CHECK(g_opens == 1 && g_recovers == 1 && !g_mapped && !g_ppm && !marked() && !panel_clock_is_open(), "off, but the last one was killed: its own rate, the mark gone");
     leave_mark(); g_open_rc = -2;
     panel_clock_start(g_mark, 0);
     CHECK(marked(), "it cannot be reached: the mark stays");
@@ -57,6 +64,8 @@ int main(void) {
 
     panel_clock_start(g_mark, 1);
     CHECK(panel_clock_open() && marked() && !panel_clock_open() && panel_clock_is_open(), "opens once, with the mark");
+    CHECK(panel_clock_set_pull_cap(1500.0) == 1500.0 && g_pull_cap == 1500.0, "pull cap raised while open");
+    CHECK(panel_clock_set_pull_cap(0.0) == 0.0 && g_pull_cap == 0.0, "pull cap cleared");
     CHECK(panel_clock_set(30) && g_ppm == 30, "moved");
     panel_clock_give();
     CHECK(!g_ppm && !panel_clock_set(40) && !g_ppm, "DJI's camera view: its own rate, and it stays so");

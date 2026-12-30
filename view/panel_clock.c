@@ -16,7 +16,7 @@ void panel_clock_start(const char *mark, int on) {
     snprintf(P.mark, sizeof P.mark, "%s", mark);
     P.on = on;
     if (access(P.mark, F_OK) == 0) {
-        if (trim_open() == 0) {
+        if (trim_open_recover(TRIM_PULL_MAX_PPM) == 0) {
             trim_close();
             unlink(P.mark);
             fprintf(stderr, "open_ofdm: panel clock: the last viewer was killed, at its own rate again\n");
@@ -60,6 +60,13 @@ int panel_clock_set(double ppm) {
     }
     pthread_mutex_unlock(&P.mu);
     return ok;
+}
+
+double panel_clock_set_pull_cap(double cap_ppm) {
+    pthread_mutex_lock(&P.mu);
+    const double eff = (P.open && !crashed()) ? trim_set_pull_cap(cap_ppm) : 0.0;
+    pthread_mutex_unlock(&P.mu);
+    return eff;
 }
 
 static void own(int given) {

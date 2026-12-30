@@ -178,6 +178,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->fw_16_ultra = 0;
     s->genlock_fast = s->vfp_snap = 0;
     s->vfp_step = 32;
+    s->pll_pull_ppm = 0;
     s->lr_snow = (TG_TUNE_LAYOUT == 2) ? 1 : 0; /* preserve N3 default snow_mode=1 (#123) */
     s->panel_rows = 0;
     s->match_first = 0;
@@ -343,6 +344,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("genlock_fast", genlock_fast);
     FLAG("vfp_snap", vfp_snap);
     if (get(&c, "vfp_step", v, sizeof v)) { const int k = atoi(v); if (k >= 8 && k <= 128) s->vfp_step = k; }
+    if (get(&c, "pll_pull_ppm", v, sizeof v)) { const int k = atoi(v); if (k == 0 || (k >= 250 && k <= 1800)) s->pll_pull_ppm = k; }
     if (get(&c, "pll_pct", v, sizeof v)) { const int k = atoi(v); if (k >= 50 && k <= 99) s->pll_pct = k; }
     if (get(&c, "lo_offset", v, sizeof v)) {    /* kHz, -500..500, instead of the default (never added to it); unknown: the default */
         const int k = atoi(v);

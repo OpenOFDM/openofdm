@@ -138,6 +138,8 @@ typedef struct {
     double time_to_lock_ms;                 /* ms from first video anchor to |slack| <= 250 us (5 ticks) */
     int lock_streak, locked_once;           /* consecutive ticks in lock band; latched lock flag */
     int fast_corrected;                     /* 1 once the single allowed out-of-reach corrective modeset ran for this camera */
+    double pull_cap_ppm;                    /* temporary tapered pull-in cap (0=off/default 240..250 ppm, else <= 1800 ppm) */
+    int pull_clamped;                       /* 1: safety guard latched back to default 240/250 ppm for this session */
 } genlock_t;
 
 /* Whether the panel is given a camera's rate (us a refresh, panel_every() applied). 60 Hz is what it is known to do;
@@ -175,6 +177,7 @@ static inline void gl_camera(genlock_t *g, double T0) {     /* from the beginnin
     g->pll_lock = o.pll_lock;
     g->fast_mode = o.fast_mode; g->prelocked = o.prelocked; g->prelock_ms = o.prelock_ms;
     g->blinks_after_video = o.blinks_after_video;
+    g->pull_cap_ppm = o.pull_cap_ppm; g->pull_clamped = o.pull_clamped;
     if (new_cam) {
         /* New camera (mode change or >GL_PAUSE swap): re-arm VFP snap if hardware is available (keep OFF/FALLBACK/UNSUP)
          * and clear lock/correction latches so a second camera snaps cleanly instead of dragging on PLL. */
@@ -418,6 +421,18 @@ static inline double gl_pll_bound_lim(double ppm, double lim) {
 }
 static inline double gl_pll_bound(double ppm) { return gl_pll_bound_lim(ppm, GL_PLL_MAX_PPM); }
 
+/* Dynamic temporary pull-in limit: smoothly tapers from base_lim at |slack| <= 250 us up to pull_cap_ppm
+ * at |slack| >= 1500 us (fast_mode only, never active in steady state or after safety clamp). */
+#define GL_PULL_TAPER_LO_US  GL_LOCK_BAND_US
+#define GL_PULL_TAPER_HI_US  1500.0
+static inline double gl_pull_limit(const genlock_t *g, double base_lim, double ax_us) {
+    if (!g->fast_mode || g->pull_clamped || g->pull_cap_ppm <= base_lim || ax_us <= GL_PULL_TAPER_LO_US)
+        return base_lim;
+    double t = (ax_us - GL_PULL_TAPER_LO_US) / (GL_PULL_TAPER_HI_US - GL_PULL_TAPER_LO_US);
+    if (t > 1.0) t = 1.0;
+    return base_lim + t * (g->pull_cap_ppm - base_lim);
+}
+
 /* Genlock 1+4 Stage 1: mark the panel as pre-locked at 60 Hz during channel open (before video arrives). */
 static inline void gl_prelock_done(genlock_t *g, int h, int v, double T, double took_ms) {
     g->h = h; g->v = v;
@@ -460,20 +475,29 @@ static inline double gl_pll_step(genlock_t *g, const beam_t *b, double dt_s) {
     const double T_nom = (double)g->h * (double)g->v / BEAM_PIXELS;
     const double T_cam = gl_period(g);
     const double fit   = (T_nom / T_cam - 1.0) * 1e6;
-    const double x     = gl_slack(g, b);          /* >0: sync late (need +ppm faster); <0: sync early (need -ppm slower) */
-    g->slack = x;
+    const double x_raw = gl_slack(g, b);          /* >0: sync late (need +ppm faster); <0: sync early (need -ppm slower) */
+    g->slack = x_raw;
+    /* In fast_mode, pull along the shortest circular path [-T/2, +T/2] (max 8.33 ms instead of 11.67 ms). */
+    const double x    = (g->fast_mode && x_raw > 0.5 * T_nom) ? (x_raw - T_nom) : x_raw;
     const double ax   = fabs(x);
     const int fast_pull = g->fast_mode && ax > GL_LOCK_BAND_US;
-    const double lim  = fast_pull ? GL_PLL_FAST_MAX_PPM : GL_PLL_MAX_PPM;
-    const double step = fast_pull ? GL_PLL_FAST_STEP_PPM : GL_PLL_STEP_PPM;
-    const double soft = 350.0;
-    /* Critically damped PI (Kp=0.25 ppm/us, Ki=0.015 ppm/(us*s) -> zeta ~ 1.02, tau ~ 4 s). */
-    const double pull = (ax > soft ? (0.25 * soft + 0.35 * (ax - soft)) : 0.25 * ax) * (x < 0.0 ? -1.0 : 1.0);
+    const double base_lim = fast_pull ? GL_PLL_FAST_MAX_PPM : GL_PLL_MAX_PPM;
+    const double lim  = gl_pull_limit(g, base_lim, ax);
+    const int hi_pull = lim > GL_PLL_FAST_MAX_PPM;
+    double step = fast_pull ? GL_PLL_FAST_STEP_PPM : GL_PLL_STEP_PPM;
+    if (hi_pull && lim / 25.0 > step) step = lim / 25.0;
+    if (fabs(g->pll_clock) > GL_PLL_FAST_MAX_PPM && fabs(g->pll_clock) / 15.0 > step) step = fabs(g->pll_clock) / 15.0;
+    const double soft = (g->fast_mode && !g->pull_clamped && g->pull_cap_ppm > GL_PLL_FAST_MAX_PPM) ? GL_LOCK_BAND_US : 350.0;
+    /* Critically damped PI in steady state (Kp=0.25 ppm/us, Ki=0.015 ppm/(us*s)); faster overdamped taper during >240 ppm pull-in. */
+    const double slope = (g->fast_mode && !g->pull_clamped && g->pull_cap_ppm > GL_PLL_FAST_MAX_PPM) ? 1.5 : 0.35;
+    const double pull = (ax > soft ? (0.25 * soft + slope * (ax - soft)) : 0.25 * ax) * (x < 0.0 ? -1.0 : 1.0);
     const double near = x > 400.0 ? 400.0 : x < -400.0 ? -400.0 : x;
-    const double next_l = g->pll_learnt + 0.015 * near * dt_s;
-    const double cand   = fit + next_l + pull;
-    if ((cand < lim && cand > GL_BASE - lim) || (cand >= lim ? near < 0.0 : near > 0.0)) {
-        g->pll_learnt = next_l > 140.0 ? 140.0 : next_l < -140.0 ? -140.0 : next_l;
+    if (!hi_pull && fabs(g->pll_clock) <= GL_PLL_FAST_MAX_PPM) {
+        const double next_l = g->pll_learnt + 0.015 * near * dt_s;
+        const double cand   = fit + next_l + pull;
+        if ((cand < lim && cand > GL_BASE - lim) || (cand >= lim ? near < 0.0 : near > 0.0)) {
+            g->pll_learnt = next_l > 140.0 ? 140.0 : next_l < -140.0 ? -140.0 : next_l;
+        }
     }
     g->pll_trim = gl_pll_bound_lim(fit + g->pll_learnt + pull, lim);
     /* A fixed panel needs most of 1000 ppm for NTSC: from its own rate that goes at once, not in small steps over seconds */
@@ -628,7 +652,7 @@ static inline void gl_vain(genlock_t *g, const beam_t *b, double x, double now) 
  * come. Without pictures, or while it is not sure where they begin, the clock goes on at the camera's last rate: a fade must
  * neither pull at it nor teach it. The panel's 100 Hz, and a camera out of reach, get its own rate. */
 static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double now) {
-    double want = 0.0, gone = (now - g->then) * 1e-6;
+    double want = 0.0, lim = GL_CLOCK, gone = (now - g->then) * 1e-6;
     g->then = now;
     gone = gone < 0.0 ? 0.0 : gone;
     const double dt = gone > 0.2 ? 0.2 : gone;
@@ -639,20 +663,29 @@ static inline double gl_follow(genlock_t *g, const beam_t *b, int shows, double 
         g->told += g->clock * gone; g->drift += (fit + g->learnt) * gone;
         if (gl_within(fit, GL_REACH)) {
             if (sure && shows && b->steady >= BEAM_STEADY && now - b->at < GL_OLD && now - g->last < GL_OLD) {
-                const double x = gl_slack(g, b);
+                const double x_raw = gl_slack(g, b);
+                const double x = (g->fast_mode && x_raw > 0.5 * b->own) ? (x_raw - b->own) : x_raw;
+                const double ax = fabs(x);
+                lim = gl_pull_limit(g, GL_CLOCK, ax);
                 /* (a rate from before is off by more than the clock: nothing is learnt until this camera's was measured) */
-                if (g->m >= GL_FIRST && fabs(x) < GL_CLOSE) g->learnt += GL_LEARN * x * dt;
+                if (g->m >= GL_FIRST && ax < GL_CLOSE) g->learnt += GL_LEARN * x * dt;
                 if (g->learnt > GL_LEARNT) g->learnt = GL_LEARNT;
                 if (g->learnt < -GL_LEARNT) g->learnt = -GL_LEARNT;
-                want = GL_PULL * x;
+                if (lim > GL_CLOCK && ax > GL_LOCK_BAND_US)
+                    want = (GL_PULL * GL_LOCK_BAND_US + 1.5 * (ax - GL_LOCK_BAND_US)) * (x < 0.0 ? -1.0 : 1.0);
+                else
+                    want = GL_PULL * x;
                 if (g->m >= GL_FIRST) gl_vain(g, b, x, now);
             }
             want += fit + g->learnt;
         }
     }
-    if (!g->lock) want = 0.0;
-    want = want > GL_CLOCK ? GL_CLOCK : want < GL_BASE - GL_CLOCK ? GL_BASE - GL_CLOCK : want;
+    if (!g->lock) { want = 0.0; lim = GL_CLOCK; }
+    want = want > lim ? lim : want < GL_BASE - lim ? GL_BASE - lim : want;
+    double step = GL_STEP;
+    if (lim > GL_CLOCK && lim / 25.0 > step) step = lim / 25.0;
+    if (fabs(g->clock) > GL_CLOCK && fabs(g->clock) / 15.0 > step) step = fabs(g->clock) / 15.0;
     const double d = want - g->clock;
-    return g->clock += d > GL_STEP ? GL_STEP : d < -GL_STEP ? -GL_STEP : d;
+    return g->clock += d > step ? step : d < -step ? -step : d;
 }
 #endif /* OFDM_GENLOCK_H */

@@ -474,6 +474,71 @@ static int test_buffered_mode_fast_genlock(void) {
     return 0;
 }
 
+/* Dynamic temporary pull-in cap (pll_pull_ppm): fast tapered pull-in in both Racing (pll_lock=1) and
+ * Normal/Long Range (pll_lock=0), zero overshoot, strictly <= 200 ppm steady-state after lock. */
+static int test_dynamic_pull_cap(int pll_lock_mode, double init_offset_ms, double cap_ppm) {
+    genlock_t g;
+    memset(&g, 0, sizeof g);
+    g.fast_mode = 1;
+    g.pll_lock = pll_lock_mode;
+    g.pull_cap_ppm = cap_ppm;
+    gl_lock(&g, 1);
+
+    const double T0 = test_panel_cycle_us(&OFDM_MODE_720P60);
+    const double T_cam = T0 * (1.0 + 15.0e-6);
+    int h = 0, v = 0;
+    (pll_lock_mode ? gl_timing : gl_timing_rows)(T0, 16000.0 / 1080.0, &h, &v);
+    const double T_nom = (double)h * (double)v / BEAM_PIXELS;
+    const double row_us = (double)h / BEAM_PIXELS;
+    gl_prelock_done(&g, h, v, T_nom, 120.0);
+
+    double t_cam = 1000000.0;
+    double t_panel = t_cam + init_offset_ms * 1000.0;
+    beam_t bm = { .own = T_nom, .at = t_panel, .steady = BEAM_STEADY };
+
+    /* 2.2 s warm-up so g.m >= 2 and g.req is established */
+    for (int f = 0; f < 135; f++) {
+        gl_begin(&g, T0, t_cam);
+        double need = pll_lock_mode ? (t_cam + 500.0) : gl_row(0, 18, row_us, t_cam + 300.0);
+        gl_need(&g, need);
+        t_cam += T_cam;
+        t_panel += T_nom;
+        bm.at = t_panel;
+    }
+    CHECK(g.m >= 2 && g.req > 0.0);
+
+    int locked_frame = -1, streak = 0;
+    double peak_ppm = 0.0, steady_max_ppm = 0.0;
+    for (int f = 0; f < 900; f++) { /* up to 15 s */
+        gl_begin(&g, T0, t_cam);
+        double need = pll_lock_mode ? (t_cam + 500.0) : gl_row(0, 18, row_us, t_cam + 300.0);
+        gl_need(&g, need);
+        const double ppm = pll_lock_mode ? gl_pll_step(&g, &bm, T_nom * 1e-6) : gl_follow(&g, &bm, 1, t_cam);
+        if (fabs(ppm) > peak_ppm) peak_ppm = fabs(ppm);
+        const double x = gl_slack(&g, &bm);
+        if (fabs(x) <= GL_LOCK_BAND_US) {
+            if (++streak >= GL_LOCK_STREAK && locked_frame < 0) locked_frame = f;
+        } else {
+            streak = 0;
+        }
+        /* After lock settles (+1.0 s), applied ppm MUST be strictly inside steady-state +-200 ppm! */
+        if (locked_frame >= 0 && f > locked_frame + 60 && fabs(ppm) > steady_max_ppm) steady_max_ppm = fabs(ppm);
+        t_cam += T_cam;
+        t_panel += T_nom / (1.0 + ppm * 1e-6);
+        bm.at = t_panel;
+    }
+    const double fin_x = gl_slack(&g, &bm);
+    const double ttl_ms = locked_frame >= 0 ? locked_frame * T_nom * 1e-3 : -1.0;
+    printf("  dynamic pull cap=%.0fppm mode=%s init=%+5.1fms -> lock=%5.0fms peak=%6.1fppm steady_max=%5.1fppm final=%+4.0fus\n",
+           cap_ppm, pll_lock_mode ? "racing" : "normal", init_offset_ms, ttl_ms, peak_ppm, steady_max_ppm, fin_x);
+    CHECK(locked_frame >= 0);
+    CHECK(ttl_ms < 7500.0);                /* worst-case +-8.33 ms must lock in < 7.5 s at 1500 ppm */
+    CHECK(peak_ppm <= cap_ppm + 0.5);
+    CHECK(steady_max_ppm <= GL_PLL_MAX_PPM);
+    CHECK(fabs(fin_x) < 100.0);
+    return 0;
+}
+
 int main(void) {
     printf("test_vfp_registers...\n");
     if (test_vfp_registers()) return 1;
@@ -487,6 +552,12 @@ int main(void) {
     if (test_540p90_after_60hz_prelock()) return 1;
     printf("test_buffered_mode_fast_genlock...\n");
     if (test_buffered_mode_fast_genlock()) return 1;
+    printf("test_dynamic_pull_cap (tapered temporary 1500 ppm pull-in, Racing & Normal)...\n");
+    if (test_dynamic_pull_cap(1, +8.3, 1500.0)) return 1;
+    if (test_dynamic_pull_cap(1, +11.2, 1500.0)) return 1; /* shortest-path wrap test */
+    if (test_dynamic_pull_cap(1, -4.5, 1500.0)) return 1;
+    if (test_dynamic_pull_cap(0, +8.3, 1500.0)) return 1;
+    if (test_dynamic_pull_cap(0, -4.5, 1500.0)) return 1;
     printf("test_phase_snap_and_no_disarmed (HW VFP active, armed & unknown ground)...\n");
     if (test_phase_snap_and_no_disarmed(-4.0,  0, 1)) return 1;
     if (test_phase_snap_and_no_disarmed(+2.0, -1, 1)) return 1;

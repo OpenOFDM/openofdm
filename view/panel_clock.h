@@ -13,6 +13,8 @@ int  panel_clock_open(void);
 int  panel_clock_is_open(void);
 /* 0: not moved, it is at its own rate: somebody else has the panel (or had since the last call: begin again from 0), or a crash */
 int  panel_clock_set(double ppm);
+/* Raise temporary pull-in cap up to min(cap_ppm, TRIM_PULL_MAX_PPM, single-M headroom); returns effective cap or 0.0 when disabled */
+double panel_clock_set_pull_cap(double cap_ppm);
 /* Its own rate at once, and it stays so until panel_clock_take(): DJI gets the panel */
 void panel_clock_give(void);
 void panel_clock_take(void);
