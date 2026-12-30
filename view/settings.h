@@ -47,6 +47,7 @@ typedef struct {
     int lat_pin;    /* 1 = busy threads on cores of their own (ultra default 1, dev.conf lat_pin=0) */
     int lat_irq;    /* 1 = the USB host controller's interrupt on core 2, beside the radio reader (ultra default 1, dev.conf lat_irq=0) */
     int lat_prio;   /* 1 = the receiving thread FIFO 40, the USB reader 41: above DJI's real-time threads (ultra default 1, dev.conf lat_prio=0) */
+    int lat_pmqos;  /* dev.conf lat_pmqos=0|1|2 (#keu): 1 = hold /dev/cpu_dma_latency=0 while live; 2 = also FIFO 55/56 above PREEMPT_RT IRQ prio 50 */
     int lat_match;  /* 1 = with the PLL, panel lines chosen so the panel scans as fast as rows come in (ultra default 1, dev.conf lat_match=0) */
     int inline_row; /* 1 = zero-hop inline DSP row decode/upscale directly into front buffer (Ultra-Race default 1) */
     int screen_noclean, dec_split, conceal_fast, fw_k2_early, bc_defer, fw_k2_relock, agc_over_v2, lr_snow, lr_grey_chroma; /* verified racing keepers (H17a, A1, A3 v3, K2 early), default 0 */

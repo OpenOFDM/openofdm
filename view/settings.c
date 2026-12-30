@@ -171,7 +171,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->direct = 0;
     s->pll_ahead = 250;
     s->pll_pct = 90;
-    s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = 0;   /* ultra: on, before dev.conf is read */
+    s->lat_pin = s->lat_irq = s->lat_match = s->lat_prio = s->lat_pmqos = 0;   /* ultra: on, before dev.conf is read */
     s->pll_lock = 0;    /* race ultra: closed-loop media0_pll tracking */
     s->inline_row = 0;  /* race ultra: DSP rows straight into the front buffer */
     s->screen_noclean = s->dec_split = s->conceal_fast = s->fw_k2_early = s->bc_defer = s->fw_k2_relock = s->agc_over_v2 = s->lr_grey_chroma = s->ultra2 = s->mute_2g4 = s->vbi_probe = 0;
@@ -326,6 +326,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     FLAG("lat_pin", lat_pin);
     FLAG("lat_irq", lat_irq);
     FLAG("lat_prio", lat_prio);
+    if (get(&c, "lat_pmqos", v, sizeof v)) { const int k = atoi(v); s->lat_pmqos = (k >= 0 && k <= 2) ? k : 0; }
     /* ultra with lat_prio: rows no longer wait for the core, 150 us is margin enough (8 min: 0.031 % torn, 100 us: 0.42 %),
      * -0.09 ms against 250 (A-B-A, 2026-12-28); without lat_prio 250 as before. dev.conf pll_ahead still wins */
     if (s->race >= 2 && s->lat_prio) s->pll_ahead = 150;

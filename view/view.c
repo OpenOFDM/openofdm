@@ -31,7 +31,7 @@
 #include <signal.h>
 #include <sched.h>
 #include <dirent.h>
-static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_irq, lat_prio (lat_pin_threads, lat_irq_move) */
+static int g_lat_pin, g_lat_irq, g_lat_prio, g_lat_pmqos;  /* Ultra: dev.conf lat_pin, lat_irq, lat_prio, lat_pmqos (#keu) */
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -102,6 +102,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "genlock.h"
 #include "vfp_snap.h"
 #include "panel_clock.h"
+#include "pm_qos.h"
 #include "display_sync.h"
 #include "ofdm_tables.h"
 #include "settings.h"
@@ -879,6 +880,7 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lat_prio, set->lat_prio, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_lat_pmqos, set->lat_pmqos, __ATOMIC_RELAXED);
     __atomic_store_n(&screen_noclean, set->screen_noclean, __ATOMIC_RELAXED);
     __atomic_store_n(&ofdm_blocks_split, set->dec_split, __ATOMIC_RELAXED);
     __atomic_store_n(&ofdm_conceal_fast, set->conceal_fast, __ATOMIC_RELAXED);
@@ -1513,16 +1515,20 @@ static void lat_irq_move(void) {
 /* lat_prio: DJI's own real-time threads (camera, MIPI, sockets, DSP messages: FIFO 23..49) may run on every core and were
  * above both: a row of cells waited up to 1.3 ms for the core, the beam passed it (0.30 % of pictures torn, 0.014 % above
  * them). Below the kernel's interrupt threads (50) and DJI's driver threads (49). */
-#define LAT_PRIO_MAIN   40
-#define LAT_PRIO_READER 41
+#define LAT_PRIO_MAIN      40
+#define LAT_PRIO_READER    41
+#define LAT_PRIO_RT_MAIN   55                                  /* lat_pmqos=2 (#keu): above PREEMPT_RT threaded IRQs (50) */
+#define LAT_PRIO_RT_READER 56
 #define S2_READER_PRIO  10                                     /* s2_radio.c's reader, as it starts */
 #define MAIN_PRIO        6                                     /* the receiving thread without lat_prio: what threads it
                                                                 * starts take with them; started after it went to 40,
                                                                 * they would take 40 and crowd it (1.2 % torn) */
-static void lat_pin_threads(int pin, int prio) {
+static void lat_pin_threads(int pin, int prio, int rt_hi) {
     DIR *d = opendir("/proc/self/task");
     if (!d) return;
     const pid_t me = getpid();
+    const int want_main   = rt_hi ? LAT_PRIO_RT_MAIN   : LAT_PRIO_MAIN;
+    const int want_reader = rt_hi ? LAT_PRIO_RT_READER : LAT_PRIO_READER;
     struct dirent *e;
     while ((e = readdir(d))) {
         const pid_t t = (pid_t)atoi(e->d_name);
@@ -1536,13 +1542,14 @@ static void lat_pin_threads(int pin, int prio) {
         comm[strcspn(comm, "\n")] = 0;
         struct sched_param sp;
         const int rt = sched_getscheduler(t) == SCHED_FIFO && sched_getparam(t, &sp) == 0 ? sp.sched_priority : 0;
-        const int reader = t != me && !strcmp(comm, "open_ofdm_view") && (rt == S2_READER_PRIO || rt == LAT_PRIO_READER);
-        if (prio && (t == me || reader) && rt != (reader ? LAT_PRIO_READER : LAT_PRIO_MAIN)) {
-            const struct sched_param up = { .sched_priority = reader ? LAT_PRIO_READER : LAT_PRIO_MAIN };
+        const int reader = t != me && !strcmp(comm, "open_ofdm_view") &&
+                           (rt == S2_READER_PRIO || rt == LAT_PRIO_READER || rt == LAT_PRIO_RT_READER);
+        if (prio && (t == me || reader) && rt != (reader ? want_reader : want_main)) {
+            const struct sched_param up = { .sched_priority = reader ? want_reader : want_main };
             if (sched_setscheduler(t, SCHED_FIFO, &up) == 0)
                 fprintf(stderr, "open_ofdm: lat_prio: %s thread %d FIFO %d, was %d\n", reader ? "reader" : "receiving", (int)t, up.sched_priority, rt);
         }
-        else if (prio && t != me && !reader && rt == LAT_PRIO_MAIN) {
+        else if (prio && t != me && !reader && (rt == LAT_PRIO_MAIN || rt == LAT_PRIO_RT_MAIN)) {
             const struct sched_param back = { .sched_priority = MAIN_PRIO };
             (void)sched_setscheduler(t, SCHED_FIFO, &back);
         }
@@ -1574,6 +1581,8 @@ static void *panel_fn(void *arg) {
     double vfp_prev_at = 0.0;
     int vfp_prev_dv = 0;
     int last_pull_req = -1, pull_unsteady = 0;
+    pm_qos_t pmq;
+    pm_qos_init(&pmq);
     int was_direct = __atomic_load_n(&g_direct, __ATOMIC_RELAXED), was_native = __atomic_load_n(&g_aspect, __ATOMIC_RELAXED) == 1, locked = 0;
     for (;;) {
         const int fast_en = __atomic_load_n(&g_genlock_fast, __ATOMIC_RELAXED);
@@ -1604,13 +1613,14 @@ static void *panel_fn(void *arg) {
         }
         beam_t bm;
         if (direct || (fast_en && __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED) && screen_is_ours())) screen_tick(); /* fresh VSYNC for direct/VFP; buffered screen_show() already timestamps VSYNC */
-        {   /* Ultra: lat_pin, lat_irq (above) */
+        {   /* Ultra: lat_pin, lat_irq, lat_pmqos (#keu) */
             static uint64_t pinned;
             const int pin = __atomic_load_n(&g_lat_pin, __ATOMIC_RELAXED), irq = __atomic_load_n(&g_lat_irq, __ATOMIC_RELAXED);
-            const int prio = __atomic_load_n(&g_lat_prio, __ATOMIC_RELAXED);
-            if ((pin || irq || prio) && now - pinned > 3000000u) {
+            const int prio = __atomic_load_n(&g_lat_prio, __ATOMIC_RELAXED), pmqos = __atomic_load_n(&g_lat_pmqos, __ATOMIC_RELAXED);
+            pm_qos_set(&pmq, pmqos >= 1 && !screen_is_away() && !__atomic_load_n(&G.quit, __ATOMIC_RELAXED));
+            if ((pin || prio || irq || pmqos >= 2) && now - pinned > 3000000u) {
                 pinned = now;
-                if (pin || prio) lat_pin_threads(pin, prio);
+                if (pin || prio || pmqos >= 2) lat_pin_threads(pin, prio || pmqos >= 2, pmqos >= 2);
                 if (irq) lat_irq_move();
             }
         }
@@ -1871,6 +1881,7 @@ static void *panel_fn(void *arg) {
             panel_clock_own();
         }
         if (quit) {
+            pm_qos_close(&pmq);
             vfp_snap_restore();
             /* The same camera again (keep): the panel keeps its timing, so the clock its rate. Else the next tune begins at 0 */
             if (!keep) {
@@ -3590,8 +3601,9 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     gl_ahead_pll = set.pll_ahead; gl_pll_pct = set.pll_pct; gl_match_in = set.lat_match && set.pll_lock;
     __atomic_store_n(&g_lat_pin, set.lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set.lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lat_prio, set.lat_prio, __ATOMIC_RELAXED);
-    fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d; lat_pin %d lat_irq %d lat_match %d\n", set.pll_ahead, set.pll_pct,
-            set.lat_pin, set.lat_irq, set.lat_match);
+    __atomic_store_n(&g_lat_pmqos, set.lat_pmqos, __ATOMIC_RELAXED);
+    fprintf(stderr, "open_ofdm: pll genlock margin %d us, percentile %d; lat_pin %d lat_irq %d lat_match %d lat_pmqos %d\n", set.pll_ahead, set.pll_pct,
+            set.lat_pin, set.lat_irq, set.lat_match, set.lat_pmqos);
     __atomic_store_n(&g_inline_row, set.inline_row, __ATOMIC_RELAXED);
     __atomic_store_n(&g_hide, set.hide, __ATOMIC_RELAXED);
     __atomic_store_n(&g_conceal, set.conceal, __ATOMIC_RELAXED);

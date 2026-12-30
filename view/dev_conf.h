@@ -31,7 +31,7 @@
 static const char *const OFDM_DEV_KEYS[] = {
     "rx_log", "pair", "ant_fast", "look_short", "c2d", "panel_rows", "panel_90", "direct", "pll_lock", "inline_row", "gain", "weights",
     "follow", "follow_fast", "steady", "follow_fix", "hide", "conceal", "rec_switch", "lost", "testmode", "watch_storm", "fly_keep", "soft_reacq", "carrier_marks", "agc_max", "lna", "pll_ahead", "pll_pct", "lo_offset", "hide_odd", "iq_rec", "iq_ant", "iq_gain", "iq_net", "iq_port", "iq_format", "iq_fast_gain",
-    "iq_ram_mb", "iq_bits", "convert", "lat_pin", "lat_irq", "lat_match", "screen_noclean", "dec_split", "conceal_fast", "fw_k2_early", "ultra2", "fw_16_ultra", "bc_defer", "fw_k2_relock", "agc_over_v2", "lr_snow", "lr_grey_chroma", "genlock_fast", "vfp_snap", "vfp_step", "pll_pull_ppm", "mute_2g4", "vbi_probe", NULL
+    "iq_ram_mb", "iq_bits", "convert", "lat_pin", "lat_irq", "lat_match", "lat_pmqos", "screen_noclean", "dec_split", "conceal_fast", "fw_k2_early", "ultra2", "fw_16_ultra", "bc_defer", "fw_k2_relock", "agc_over_v2", "lr_snow", "lr_grey_chroma", "genlock_fast", "vfp_snap", "vfp_step", "pll_pull_ppm", "mute_2g4", "vbi_probe", NULL
 };
 
 static inline int ofdm_dev_key(const char *key) {
