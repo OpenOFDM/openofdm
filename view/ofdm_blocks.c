@@ -547,10 +547,26 @@ OFDM_FP16 static inline float16x8_t coef8_to_f16(const int32_t *coef, float32x4_
     return vcombine_f16(coef4_to_f16(coef, sc), coef4_to_f16(coef + 4, sc));
 }
 
+/* Pruned Loeffler/butterfly vertical IDCT: computes rows 0/7, 1/6, 2/5, 3/4 immediately as each pair finishes
+ * so peak live vector registers stay well below 32 (zero spills in decode_row_split_luma!) and walks two pointers
+ * pt += stride / pb -= stride (zero stride-multiple spills!). */
+#define IDCT8_STORE_PAIR(E, O, PT, PB, ST) do {                                                             \
+        const uint8x8_t top_ = vqmovun_s16(vcvtq_s16_f16(vaddq_f16((E), (O))));                             \
+        const uint8x8_t bot_ = vqmovun_s16(vcvtq_s16_f16(vsubq_f16((E), (O))));                             \
+        vst1_u8((PT), top_);                                                                                \
+        vst1_u8((PB), bot_);                                                                                \
+        (PT) += (ST);                                                                                       \
+        (PB) -= (ST);                                                                                       \
+    } while (0)
+
 /* all: the last eight values count */
 OFDM_FP16 static inline __attribute__((always_inline)) void idct_8x8_all(float16x8_t cv0, float16x8_t cv1, float16x8_t cv2, float16x8_t cv3, int all,
-                                         const float16x8_t dd[8], const float16x4_t drow[7], uint8_t *y_dst, int stride) {
+                                         const float16x8_t dd[8], uint8_t *y_dst, int stride) {
     const float16x8_t off = vdupq_n_f16((float16_t)128.0f);
+    const float16x4_t d0 = vget_low_f16(dd[0]);
+    const float16x4_t d1 = vget_low_f16(dd[1]);
+    const float16x4_t d2 = vget_low_f16(dd[2]);
+
     float16x8_t s0 = vfmaq_laneq_f16(vmulq_laneq_f16(dd[0], cv0, 0), dd[1], cv0, 1);
     s0 = vfmaq_laneq_f16(s0, dd[2], cv0, 5);
     s0 = vfmaq_laneq_f16(s0, dd[3], cv0, 6);
@@ -586,43 +602,45 @@ OFDM_FP16 static inline __attribute__((always_inline)) void idct_8x8_all(float16
         s3 = vfmaq_laneq_f16(s3, dd[4], cv3, 7);
     }
 
-    const float16x4_t d0 = drow[0], d1 = drow[1], d2 = drow[2], d3 = drow[3], d4 = drow[4], d5 = drow[5], d6 = drow[6];
-#define IDCT8_ROW7(I) do {                                                                                  \
-        float16x8_t even = vfmaq_lane_f16(off, s0, d0, I);                                                 \
-        even = vfmaq_lane_f16(even, s2, d2, I);                                                            \
-        even = vfmaq_lane_f16(even, s4, d4, I);                                                            \
-        even = vfmaq_lane_f16(even, s6, d6, I);                                                            \
-        float16x8_t odd = vmulq_lane_f16(s1, d1, I);                                                        \
-        odd = vfmaq_lane_f16(odd, s3, d3, I);                                                              \
-        odd = vfmaq_lane_f16(odd, s5, d5, I);                                                              \
-        const uint8x8_t top = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(even, odd)));                             \
-        const uint8x8_t bot = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(even, odd)));                             \
-        vst1_u8(y_dst + (size_t)(I) * (size_t)stride, top);                                                 \
-        vst1_u8(y_dst + (size_t)(7 - (I)) * (size_t)stride, bot);                                           \
-    } while (0)
-    IDCT8_ROW7(0); IDCT8_ROW7(1); IDCT8_ROW7(2); IDCT8_ROW7(3);
-#undef IDCT8_ROW7
+    /* Pruned Loeffler vertical even butterfly: d4 = [+d0,-d0,-d0,+d0], d6 = [+d2[1],-d2[0],+d2[0],-d2[1]] */
+    const float16x8_t t0 = vfmaq_lane_f16(off, s0, d0, 0);
+    const float16x8_t t4 = vmulq_lane_f16(s4, d0, 0);
+    const float16x8_t u0 = vaddq_f16(t0, t4);
+    const float16x8_t u1 = vsubq_f16(t0, t4);
+    const float16x8_t v0 = vfmaq_lane_f16(vmulq_lane_f16(s2, d2, 0), s6, d2, 1);
+    const float16x8_t v1 = vfmsq_lane_f16(vmulq_lane_f16(s2, d2, 1), s6, d2, 0);
+
+    const ptrdiff_t st = (ptrdiff_t)stride;
+    uint8_t *pt = y_dst, *pb = y_dst + 7 * st;
+    /* Pruned vertical odd (s7 == 0): d3 and d5 are signed permutations of d1[0..3] */
+    IDCT8_STORE_PAIR(vaddq_f16(u0, v0), vfmaq_lane_f16(vfmaq_lane_f16(vmulq_lane_f16(s1, d1, 0), s3, d1, 1), s5, d1, 2), pt, pb, st);
+    IDCT8_STORE_PAIR(vaddq_f16(u1, v1), vfmsq_lane_f16(vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 1), s3, d1, 3), s5, d1, 0), pt, pb, st);
+    IDCT8_STORE_PAIR(vsubq_f16(u1, v1), vfmaq_lane_f16(vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 2), s3, d1, 0), s5, d1, 3), pt, pb, st);
+    IDCT8_STORE_PAIR(vsubq_f16(u0, v0), vfmaq_lane_f16(vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 3), s3, d1, 2), s5, d1, 1), pt, pb, st);
 }
 
 OFDM_FP16 static inline void idct_8x8_u8_f16(const int32_t *coef, int max_k, const float16x8_t dd[8],
-                                            const float16x4_t drow[7], uint8_t *y_dst, int stride) {
+                                            uint8_t *y_dst, int stride) {
     const float32x4_t sc = vdupq_n_f32(128.0f / 24576.0f);
     const float16x8_t off = vdupq_n_f16((float16_t)128.0f);
-
-#define IDCT8_ROW3(I) do {                                                                                  \
-        const float16x8_t even = vfmaq_lane_f16(vfmaq_lane_f16(off, s0, d0, I), s2, d2, I);                 \
-        const float16x8_t odd  = vmulq_lane_f16(s1, d1, I);                                                 \
-        vst1_u8(y_dst + (size_t)(I) * (size_t)stride, vqmovun_s16(vcvtq_s16_f16(vaddq_f16(even, odd))));    \
-        vst1_u8(y_dst + (size_t)(7 - (I)) * (size_t)stride, vqmovun_s16(vcvtq_s16_f16(vsubq_f16(even, odd)))); \
-    } while (0)
+    const float16x4_t d0 = vget_low_f16(dd[0]);
+    const float16x4_t d1 = vget_low_f16(dd[1]);
+    const float16x4_t d2 = vget_low_f16(dd[2]);
+    const ptrdiff_t st = (ptrdiff_t)stride;
 
     if (max_k <= 4) {
         const float16x4_t c4 = coef4_to_f16(coef, sc);
         const float16x8_t s0 = vfmaq_lane_f16(vmulq_lane_f16(dd[0], c4, 0), dd[1], c4, 1);
         const float16x8_t s1 = vmulq_lane_f16(dd[0], c4, 2);
         const float16x8_t s2 = vmulq_lane_f16(dd[0], c4, 3);
-        const float16x4_t d0 = drow[0], d1 = drow[1], d2 = drow[2];
-        IDCT8_ROW3(0); IDCT8_ROW3(1); IDCT8_ROW3(2); IDCT8_ROW3(3);
+        const float16x8_t t0 = vfmaq_lane_f16(off, s0, d0, 0);
+        const float16x8_t v0 = vmulq_lane_f16(s2, d2, 0);
+        const float16x8_t v1 = vmulq_lane_f16(s2, d2, 1);
+        uint8_t *pt = y_dst, *pb = y_dst + 7 * st;
+        IDCT8_STORE_PAIR(vaddq_f16(t0, v0), vmulq_lane_f16(s1, d1, 0), pt, pb, st);
+        IDCT8_STORE_PAIR(vaddq_f16(t0, v1), vmulq_lane_f16(s1, d1, 1), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(t0, v1), vmulq_lane_f16(s1, d1, 2), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(t0, v0), vmulq_lane_f16(s1, d1, 3), pt, pb, st);
         return;
     }
 
@@ -635,11 +653,16 @@ OFDM_FP16 static inline void idct_8x8_u8_f16(const int32_t *coef, int max_k, con
         float16x8_t s1 = vfmaq_laneq_f16(vmulq_laneq_f16(dd[0], cv0, 2), dd[1], cv0, 4);
         s1 = vfmaq_laneq_f16(s1, dd[2], cv0, 7);
         const float16x8_t s2 = vmulq_laneq_f16(dd[0], cv0, 3);
-        const float16x4_t d0 = drow[0], d1 = drow[1], d2 = drow[2];
-        IDCT8_ROW3(0); IDCT8_ROW3(1); IDCT8_ROW3(2); IDCT8_ROW3(3);
+        const float16x8_t t0 = vfmaq_lane_f16(off, s0, d0, 0);
+        const float16x8_t v0 = vmulq_lane_f16(s2, d2, 0);
+        const float16x8_t v1 = vmulq_lane_f16(s2, d2, 1);
+        uint8_t *pt = y_dst, *pb = y_dst + 7 * st;
+        IDCT8_STORE_PAIR(vaddq_f16(t0, v0), vmulq_lane_f16(s1, d1, 0), pt, pb, st);
+        IDCT8_STORE_PAIR(vaddq_f16(t0, v1), vmulq_lane_f16(s1, d1, 1), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(t0, v1), vmulq_lane_f16(s1, d1, 2), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(t0, v0), vmulq_lane_f16(s1, d1, 3), pt, pb, st);
         return;
     }
-#undef IDCT8_ROW3
 
     const float16x8_t cv1 = (max_k <= 12)
                           ? vcombine_f16(coef4_to_f16(coef + 8, sc), vdup_n_f16((float16_t)0.0f))
@@ -661,25 +684,37 @@ OFDM_FP16 static inline void idct_8x8_u8_f16(const int32_t *coef, int max_k, con
         const float16x8_t s3 = vfmaq_laneq_f16(vmulq_laneq_f16(dd[0], cv1, 1), dd[1], cv1, 3);
         const float16x8_t s4 = vmulq_laneq_f16(dd[0], cv1, 2);
 
-        const float16x4_t d0 = drow[0], d1 = drow[1], d2 = drow[2], d3 = drow[3], d4 = drow[4];
-#define IDCT8_ROW5(I) do {                                                                                  \
-            float16x8_t even = vfmaq_lane_f16(off, s0, d0, I);                                             \
-            even = vfmaq_lane_f16(even, s2, d2, I);                                                        \
-            even = vfmaq_lane_f16(even, s4, d4, I);                                                        \
-            const float16x8_t odd = vfmaq_lane_f16(vmulq_lane_f16(s1, d1, I), s3, d3, I);                  \
-            vst1_u8(y_dst + (size_t)(I) * (size_t)stride, vqmovun_s16(vcvtq_s16_f16(vaddq_f16(even, odd)))); \
-            vst1_u8(y_dst + (size_t)(7 - (I)) * (size_t)stride, vqmovun_s16(vcvtq_s16_f16(vsubq_f16(even, odd)))); \
-        } while (0)
-        IDCT8_ROW5(0); IDCT8_ROW5(1); IDCT8_ROW5(2); IDCT8_ROW5(3);
-#undef IDCT8_ROW5
+        const float16x8_t t0 = vfmaq_lane_f16(off, s0, d0, 0);
+        const float16x8_t t4 = vmulq_lane_f16(s4, d0, 0);
+        const float16x8_t u0 = vaddq_f16(t0, t4);
+        const float16x8_t u1 = vsubq_f16(t0, t4);
+        const float16x8_t v0 = vmulq_lane_f16(s2, d2, 0);
+        const float16x8_t v1 = vmulq_lane_f16(s2, d2, 1);
+
+        uint8_t *pt = y_dst, *pb = y_dst + 7 * st;
+        IDCT8_STORE_PAIR(vaddq_f16(u0, v0), vfmaq_lane_f16(vmulq_lane_f16(s1, d1, 0), s3, d1, 1), pt, pb, st);
+        IDCT8_STORE_PAIR(vaddq_f16(u1, v1), vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 1), s3, d1, 3), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(u1, v1), vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 2), s3, d1, 0), pt, pb, st);
+        IDCT8_STORE_PAIR(vsubq_f16(u0, v0), vfmsq_lane_f16(vmulq_lane_f16(s1, d1, 3), s3, d1, 2), pt, pb, st);
         return;
     }
 
     const float16x8_t cv2 = coef8_to_f16(coef + 16, sc);
-    idct_8x8_all(cv0, cv1, cv2, max_k > 24 ? coef8_to_f16(coef + 24, sc) : cv2, max_k > 24, dd, drow, y_dst, stride);
+    idct_8x8_all(cv0, cv1, cv2, max_k > 24 ? coef8_to_f16(coef + 24, sc) : cv2, max_k > 24, dd, y_dst, stride);
+}
+#undef IDCT8_STORE_PAIR
+
+/* Chroma 8x4 vertical basis packed in 2 half-registers:
+ * cvh[0] = { cv[0][0], cv[2][0], 0, 0 }  (cv[0][1] == cv[0][0], cv[2][1] == -cv[2][0], cv[4][0..1] == 0!)
+ * cvh[1] = { cv[1][0], cv[1][1], cv[3][0], cv[3][1] } */
+OFDM_FP16 static inline __attribute__((always_inline)) void load_cvh_packed(float16x4_t cvh[2]) {
+    const float16_t e[4] = { g_dct_cv_h[0][0], g_dct_cv_h[2][0], 0, 0 };
+    const float16_t o[4] = { g_dct_cv_h[1][0], g_dct_cv_h[1][1], g_dct_cv_h[3][0], g_dct_cv_h[3][1] };
+    cvh[0] = vld1_f16(e);
+    cvh[1] = vld1_f16(o);
 }
 
-OFDM_FP16 static inline __attribute__((always_inline)) void idct_8x4_all(float16x8_t cv0, float16x8_t cv1, const float16x8_t dc[6], const float16x4_t cvh[5], uint8x8_t out_rows[4]) {
+OFDM_FP16 static inline __attribute__((always_inline)) void idct_8x4_all(float16x8_t cv0, float16x8_t cv1, const float16x8_t dc[6], const float16x4_t cvh[2], uint8x8_t out_rows[4]) {
     const float16x8_t off = vdupq_n_f16((float16_t)128.0f);
     float16x8_t s0 = vfmaq_laneq_f16(vmulq_laneq_f16(dc[0], cv0, 0), dc[1], cv0, 1);
     s0 = vfmaq_laneq_f16(s0, dc[2], cv0, 5);
@@ -695,38 +730,38 @@ OFDM_FP16 static inline __attribute__((always_inline)) void idct_8x4_all(float16
     s2 = vfmaq_laneq_f16(s2, dc[2], cv1, 4);
 
     const float16x8_t s3 = vfmaq_laneq_f16(vmulq_laneq_f16(dc[0], cv1, 1), dc[1], cv1, 3);
-    const float16x8_t s4 = vmulq_laneq_f16(dc[0], cv1, 2);
+    /* s4 has g_dct_cv[4][0..1] == 0.0f identically (0.5*(cos(pi/4)+cos(3pi/4)) == 0), so pruned! */
 
-#define IDCT4_ROW5(I) do {                                                                                  \
-        float16x8_t even = vfmaq_lane_f16(off, s0, cvh[0], I);                                              \
-        even = vfmaq_lane_f16(even, s2, cvh[2], I);                                                         \
-        even = vfmaq_lane_f16(even, s4, cvh[4], I);                                                         \
-        const float16x8_t odd = vfmaq_lane_f16(vmulq_lane_f16(s1, cvh[1], I), s3, cvh[3], I);               \
-        out_rows[I]     = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(even, odd)));                                 \
-        out_rows[3 - I] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(even, odd)));                                 \
-    } while (0)
-    IDCT4_ROW5(0); IDCT4_ROW5(1);
-#undef IDCT4_ROW5
+    const float16x8_t t0 = vfmaq_lane_f16(off, s0, cvh[0], 0);
+    const float16x8_t v2 = vmulq_lane_f16(s2, cvh[0], 1);
+    const float16x8_t e0 = vaddq_f16(t0, v2);
+    const float16x8_t e1 = vsubq_f16(t0, v2);
+    const float16x8_t o0 = vfmaq_lane_f16(vmulq_lane_f16(s1, cvh[1], 0), s3, cvh[1], 2);
+    const float16x8_t o1 = vfmaq_lane_f16(vmulq_lane_f16(s1, cvh[1], 1), s3, cvh[1], 3);
+    out_rows[0] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e0, o0)));
+    out_rows[3] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e0, o0)));
+    out_rows[1] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e1, o1)));
+    out_rows[2] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e1, o1)));
 }
 
 OFDM_FP16 static inline void idct_8x4_u8_f16(const int32_t *coef, int max_k, const float16x8_t dc[6],
-                                            const float16x4_t cvh[5], uint8x8_t out_rows[4]) {
+                                            const float16x4_t cvh[2], uint8x8_t out_rows[4]) {
     const float32x4_t sc = vdupq_n_f32(127.0f / 1920.0f);
     const float16x8_t off = vdupq_n_f16((float16_t)128.0f);
-
-#define IDCT4_ROW3(I) do {                                                                                  \
-        const float16x8_t even = vfmaq_lane_f16(vfmaq_lane_f16(off, s0, cvh[0], I), s2, cvh[2], I);         \
-        const float16x8_t odd  = vmulq_lane_f16(s1, cvh[1], I);                                             \
-        out_rows[I]     = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(even, odd)));                                \
-        out_rows[3 - I] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(even, odd)));                                \
-    } while (0)
 
     if (max_k <= 4) {
         const float16x4_t c4 = coef4_to_f16(coef, sc);
         const float16x8_t s0 = vfmaq_lane_f16(vmulq_lane_f16(dc[0], c4, 0), dc[1], c4, 1);
         const float16x8_t s1 = vmulq_lane_f16(dc[0], c4, 2);
         const float16x8_t s2 = vmulq_lane_f16(dc[0], c4, 3);
-        IDCT4_ROW3(0); IDCT4_ROW3(1);
+        const float16x8_t t0 = vfmaq_lane_f16(off, s0, cvh[0], 0);
+        const float16x8_t v2 = vmulq_lane_f16(s2, cvh[0], 1);
+        const float16x8_t e0 = vaddq_f16(t0, v2), e1 = vsubq_f16(t0, v2);
+        const float16x8_t o0 = vmulq_lane_f16(s1, cvh[1], 0), o1 = vmulq_lane_f16(s1, cvh[1], 1);
+        out_rows[0] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e0, o0)));
+        out_rows[3] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e0, o0)));
+        out_rows[1] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e1, o1)));
+        out_rows[2] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e1, o1)));
         return;
     }
 
@@ -738,10 +773,16 @@ OFDM_FP16 static inline void idct_8x4_u8_f16(const int32_t *coef, int max_k, con
         float16x8_t s1 = vfmaq_laneq_f16(vmulq_laneq_f16(dc[0], cv0, 2), dc[1], cv0, 4);
         s1 = vfmaq_laneq_f16(s1, dc[2], cv0, 7);
         const float16x8_t s2 = vmulq_laneq_f16(dc[0], cv0, 3);
-        IDCT4_ROW3(0); IDCT4_ROW3(1);
+        const float16x8_t t0 = vfmaq_lane_f16(off, s0, cvh[0], 0);
+        const float16x8_t v2 = vmulq_lane_f16(s2, cvh[0], 1);
+        const float16x8_t e0 = vaddq_f16(t0, v2), e1 = vsubq_f16(t0, v2);
+        const float16x8_t o0 = vmulq_lane_f16(s1, cvh[1], 0), o1 = vmulq_lane_f16(s1, cvh[1], 1);
+        out_rows[0] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e0, o0)));
+        out_rows[3] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e0, o0)));
+        out_rows[1] = vqmovun_s16(vcvtq_s16_f16(vaddq_f16(e1, o1)));
+        out_rows[2] = vqmovun_s16(vcvtq_s16_f16(vsubq_f16(e1, o1)));
         return;
     }
-#undef IDCT4_ROW3
 
     const float16x8_t cv1 = (max_k <= 12)
                           ? vcombine_f16(coef4_to_f16(coef + 8, sc), vdup_n_f16((float16_t)0.0f))
@@ -1168,7 +1209,7 @@ OFDM_FP16 static int32_t __attribute__((noinline)) mend_luma(const uint8_t *b, i
         best = edges_cost(&e, a, v[0]) + head_odd(x, 21, OFDM_LUMA_TAB[(uint32_t)(x.x >> 122)]);
         if (best > M_LOOK + M_KEEN * (1.0f - (float)a->spare / M_SAVED)) { a->spare -= T_LIST; luma_doubts(b, (int)M_BITS, &l); }
         if (!l.n) {
-            idct_8x8_u8_f16(v, mk, a->dd, a->drow, px, 16);
+            idct_8x8_u8_f16(v, mk, a->dd, px, 16);
             return v[0];
         }
     } else {                                                /* no time, or nothing to go by: softened by its doubts alone */
@@ -1177,7 +1218,7 @@ OFDM_FP16 static int32_t __attribute__((noinline)) mend_luma(const uint8_t *b, i
             for (int k = 1; k < 4; k++) v[k] /= 2;
             mk = 4;
         }
-        idct_8x8_u8_f16(v, mk, a->dd, a->drow, px, 16);
+        idct_8x8_u8_f16(v, mk, a->dd, px, 16);
         return v[0];
     }
     float paid = 0.0f;
@@ -1237,7 +1278,7 @@ OFDM_FP16 static int32_t __attribute__((noinline)) mend_luma(const uint8_t *b, i
         vst1q_s32(v, vshrq_n_s32(vmlaq_n_s32(vmulq_n_s32(vld1q_s32(v), 256 - m), vld1q_s32(w), m), 8));
         for (int k = 4; k < mk; k += 4) vst1q_s32(v + k, vshrq_n_s32(vmulq_n_s32(vld1q_s32(v + k), 256 - m), 8));
     }
-    idct_8x8_u8_f16(v, mk, a->dd, a->drow, px, 16);
+    idct_8x8_u8_f16(v, mk, a->dd, px, 16);
     return v[0];
 }
 
@@ -1257,14 +1298,11 @@ static inline int mend_chroma(const uint8_t *b, int cc, const int32_t *up, const
 OFDM_FP16 static void decode_row_mend(const ofdm_mode_t *mode, const uint8_t *row_cells, size_t n_cells, int row, int to,
                                      uint8_t *y_dst, uint8_t *uv_dst, int stride, const ofdm_hide_t *hide) {
     float16x8_t dd[8], dc[6];
-    float16x4_t drow[7], cvh[5];
+    float16x4_t drow[7], cvh[2];
     for (int u = 0; u < 8; u++) dd[u] = vld1q_f16(g_dct_d_h[u]);
     for (int u = 0; u < 7; u++) drow[u] = vld1_f16(g_dct_d_h[u]);
     for (int u = 0; u < 6; u++) dc[u] = vld1q_f16(g_dct_ch_h[u]);
-    for (int u = 0; u < 5; u++) {
-        const float16_t tmp[4] = { g_dct_cv_h[u][0], g_dct_cv_h[u][1], 0, 0 };
-        cvh[u] = vld1_f16(tmp);
-    }
+    load_cvh_packed(cvh);
     const float r = g_dct_d[0][0], corner[4] = { r * r, r * g_dct_d[1][0], r * g_dct_d[1][0], r * g_dct_d[2][0] };
     const float16x4_t first = vcvt_f16_f32(vld1q_f32(corner));
     const int lc = mode->unit.luma, cc = mode->unit.chroma, ucells = ofdm_unit_cells(mode->unit);
@@ -1307,7 +1345,7 @@ OFDM_FP16 static void decode_row_mend(const ofdm_mode_t *mode, const uint8_t *ro
         } else {
             for (int j = 0; j < 2; j++) {
                 const int mk = dec_luma_neon(block_bits(unit + lc * j, lc), v);
-                idct_8x8_u8_f16(v, mk, dd, drow, px + 8 * j, 16);
+                idct_8x8_u8_f16(v, mk, dd, px + 8 * j, 16);
                 m[j] = v[0];
                 ck[j] = dec_chroma_neon(block_bits(unit + 2 * lc + cc * j, cc), c[j]);
             }
@@ -1356,15 +1394,13 @@ static inline __attribute__((always_inline)) bits128_t chroma_bits_neon(const ui
 OFDM_FP16 static void __attribute__((noinline)) luma_shorts_fixup(const uint8_t *row_cells, int lc, int ucells,
                                                                   const uint8_t *idx, int ns, uint8_t *y_row, int stride) {
     float16x8_t dd[8];
-    float16x4_t drow[7];
     for (int i = 0; i < 8; i++) dd[i] = vld1q_f16(g_dct_d_h[i]);
-    for (int i = 0; i < 7; i++) drow[i] = vld1_f16(g_dct_d_h[i]);
     int32_t coef[32];
     for (int k = 0; k < ns; k++) {
         const int blk = idx[k], u = blk >> 1, j = blk & 1;
         const bits128_t x = luma_bits(row_cells + (size_t)u * (size_t)ucells + (size_t)lc * (size_t)j, lc);
         const int mk = dec_luma_neon(x, coef);
-        idct_8x8_u8_f16(coef, mk, dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+        idct_8x8_u8_f16(coef, mk, dd, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
     }
 }
 
@@ -1373,9 +1409,7 @@ OFDM_FP16 static void __attribute__((noinline)) decode_row_split_luma(const ofdm
     const int lc = mode->unit.luma;
     if (lc <= 16 || lc > 24) return;
     float16x8_t dd[8];
-    float16x4_t drow[7];
     for (int i = 0; i < 8; i++) dd[i] = vld1q_f16(g_dct_d_h[i]);
-    for (int i = 0; i < 7; i++) drow[i] = vld1_f16(g_dct_d_h[i]);
     const int ucells = ofdm_unit_cells(mode->unit);
     uint8_t *const y_row = y_dst + (size_t)(to * 8) * (size_t)stride;
     uint8_t shorts[2 * (OFDM_MAX_W / 16)];
@@ -1387,7 +1421,7 @@ OFDM_FP16 static void __attribute__((noinline)) decode_row_split_luma(const ofdm
             const bits128_t x = luma_bits(unit + (size_t)lc * (size_t)j, lc);
             if (__builtin_expect(luma_whole(x), 1)) {
                 luma_f16(x, cv);
-                idct_8x8_all(cv[0], cv[1], cv[2], cv[3], 1, dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+                idct_8x8_all(cv[0], cv[1], cv[2], cv[3], 1, dd, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
             } else {
                 shorts[ns++] = (uint8_t)((u << 1) | j);
             }
@@ -1399,12 +1433,9 @@ OFDM_FP16 static void __attribute__((noinline)) decode_row_split_luma(const ofdm
 OFDM_FP16 static void __attribute__((noinline)) chroma_shorts_fixup(const uint8_t *row_cells, int lc, int cc, int ucells,
                                                                     const uint8_t *idx, int ns, uint8_t *uv_row, int stride) {
     float16x8_t dc[6];
-    float16x4_t cvh[5];
+    float16x4_t cvh[2];
     for (int i = 0; i < 6; i++) dc[i] = vld1q_f16(g_dct_ch_h[i]);
-    for (int i = 0; i < 5; i++) {
-        const float16_t tmp[4] = { g_dct_cv_h[i][0], g_dct_cv_h[i][1], 0, 0 };
-        cvh[i] = vld1_f16(tmp);
-    }
+    load_cvh_packed(cvh);
     int32_t coef[16];
     for (int k = 0; k < ns; k++) {
         const int u = idx[k];
@@ -1433,12 +1464,9 @@ OFDM_FP16 static void __attribute__((noinline)) decode_row_split_chroma(const of
     const int cc = mode->unit.chroma;
     if (cc < 8 || cc > 10) return;
     float16x8_t dc[6];
-    float16x4_t cvh[5];
+    float16x4_t cvh[2];
     for (int i = 0; i < 6; i++) dc[i] = vld1q_f16(g_dct_ch_h[i]);
-    for (int i = 0; i < 5; i++) {
-        const float16_t tmp[4] = { g_dct_cv_h[i][0], g_dct_cv_h[i][1], 0, 0 };
-        cvh[i] = vld1_f16(tmp);
-    }
+    load_cvh_packed(cvh);
     const int lc = mode->unit.luma, ucells = ofdm_unit_cells(mode->unit);
     uint8_t *const uv_row = uv_dst + (size_t)(to * 4) * (size_t)stride;
     uint8_t shorts[OFDM_MAX_W / 16];
@@ -1490,14 +1518,10 @@ static OFDM_FP16 void decode_row_hide_units(const ofdm_mode_t *mode, const uint8
         }
     }
     float16x8_t dd[8], dc[6];
-    float16x4_t drow[7], cvh[5];
+    float16x4_t cvh[2];
     for (int u = 0; u < 8; u++) dd[u] = vld1q_f16(g_dct_d_h[u]);
-    for (int u = 0; u < 7; u++) drow[u] = vld1_f16(g_dct_d_h[u]);
     for (int u = 0; u < 6; u++) dc[u] = vld1q_f16(g_dct_ch_h[u]);
-    for (int u = 0; u < 5; u++) {
-        const float16_t tmp[4] = { g_dct_cv_h[u][0], g_dct_cv_h[u][1], 0, 0 };
-        cvh[u] = vld1_f16(tmp);
-    }
+    load_cvh_packed(cvh);
     const int lc = mode->unit.luma, cc = mode->unit.chroma, ucells = ofdm_unit_cells(mode->unit);
     uint8_t pad[96];
     int32_t coef[32];
@@ -1539,7 +1563,7 @@ static OFDM_FP16 void decode_row_hide_units(const ofdm_mode_t *mode, const uint8
         }
         if (kept) {
             for (int j = 0; j < 2; j++)
-                idct_8x8_u8_f16(q.l[j], q.ml[j], dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+                idct_8x8_u8_f16(q.l[j], q.ml[j], dd, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
             idct_8x4_u8_f16(q.c[0], q.mc[0], dc, cvh, cb_rows);
             idct_8x4_u8_f16(q.c[1], q.mc[1], dc, cvh, cr_rows);
         } else if (!mean) {
@@ -1551,10 +1575,10 @@ static OFDM_FP16 void decode_row_hide_units(const ofdm_mode_t *mode, const uint8
                 uint8_t *const to8 = y_row + (size_t)u * 16u + (size_t)j * 8u;
                 if (luma_whole(x)) {
                     luma_f16(x, cv);
-                    idct_8x8_all(cv[0], cv[1], cv[2], cv[3], 1, dd, drow, to8, stride);
+                    idct_8x8_all(cv[0], cv[1], cv[2], cv[3], 1, dd, to8, stride);
                 } else {
                     const int mk = dec_luma_neon(x, coef);
-                    idct_8x8_u8_f16(coef, mk, dd, drow, to8, stride);
+                    idct_8x8_u8_f16(coef, mk, dd, to8, stride);
                 }
             }
             for (int j = 0; j < 2; j++) {
@@ -1571,7 +1595,7 @@ static OFDM_FP16 void decode_row_hide_units(const ofdm_mode_t *mode, const uint8
         for (int j = 0; j < 2; j++) {
             const int mk = dec_luma_neon(block_bits(unit + lc * j, lc), coef);
             mean[j] = coef[0];
-            idct_8x8_u8_f16(coef, mk, dd, drow, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
+            idct_8x8_u8_f16(coef, mk, dd, y_row + (size_t)u * 16u + (size_t)j * 8u, stride);
         }
         const int mk_cb = dec_chroma_neon(block_bits(unit + 2 * lc, cc), coef);
         mean[2] = coef[0];
