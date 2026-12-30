@@ -1,44 +1,69 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "upscale.h"
 #include <stddef.h>
+#include <string.h>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
 #define HAVE_NEON 1
 #endif
 
-/* One row of sw bytes (luma) or sw / 2 pairs (chroma) twice as wide, into d and, not NULL, into e as well: a row shown
- * twice is put together once. (llvm-mca's A55 takes twice the time for vst2q as for zips and plain stores.) */
-static void row_x2(const uint8_t *s, uint8_t *d, uint8_t *e, int sw, int pairs) {
+/* One row of sw bytes (luma) or sw / 2 pairs (chroma) twice as wide into a single contiguous destination row o.
+ * Two-row callers run two separate sequential passes (all of d, then all of e) so stores to MT_NORMAL_NC ION
+ * framebuffers stay contiguous for Cortex-A55 64-byte write-combining coalescing while s stays hot in L1D.
+ * vst1q_u8_x4 emits a single 64-byte post-indexed st1 {v0..v3} and prevents Clang from folding zip1+vst1q into
+ * slower st2 interleaving stores. (llvm-mca's A55 takes twice the time for vst2q as for zips and plain stores.) */
+static void row_x2_one(const uint8_t *restrict s, uint8_t *restrict o, int sw, int pairs) {
     int x = 0;
 #ifdef HAVE_NEON
-    for (; x + 32 <= sw; x += 32) {
-        const uint8x16_t a = vld1q_u8(s + x), b = vld1q_u8(s + x + 16);
-        uint8x16x2_t z, w;
-        if (pairs) {
-            const uint16x8x2_t p = vzipq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(a));
-            const uint16x8x2_t q = vzipq_u16(vreinterpretq_u16_u8(b), vreinterpretq_u16_u8(b));
-            z.val[0] = vreinterpretq_u8_u16(p.val[0]); z.val[1] = vreinterpretq_u8_u16(p.val[1]);
-            w.val[0] = vreinterpretq_u8_u16(q.val[0]); w.val[1] = vreinterpretq_u8_u16(q.val[1]);
-        } else {
-            z = vzipq_u8(a, a);
-            w = vzipq_u8(b, b);
+    if (pairs) {
+        for (; x + 32 <= sw; x += 32) {
+            const uint16x8_t a = vreinterpretq_u16_u8(vld1q_u8(s + x));
+            const uint16x8_t b = vreinterpretq_u16_u8(vld1q_u8(s + x + 16));
+            const uint16x8x2_t p = vzipq_u16(a, a);
+            const uint16x8x2_t q = vzipq_u16(b, b);
+            const uint8x16x4_t out = { {
+                vreinterpretq_u8_u16(p.val[0]), vreinterpretq_u8_u16(p.val[1]),
+                vreinterpretq_u8_u16(q.val[0]), vreinterpretq_u8_u16(q.val[1])
+            } };
+            vst1q_u8_x4(o + 2 * x, out);
         }
-        for (int k = 0; k < 2; k++) {
-            uint8_t *const o = k ? e : d;
-            if (!o) break;
-            vst1q_u8(o + 2 * x, z.val[0]);
-            vst1q_u8(o + 2 * x + 16, z.val[1]);
-            vst1q_u8(o + 2 * x + 32, w.val[0]);
-            vst1q_u8(o + 2 * x + 48, w.val[1]);
+        if (x + 16 <= sw) {
+            const uint16x8_t a = vreinterpretq_u16_u8(vld1q_u8(s + x));
+            const uint16x8x2_t p = vzipq_u16(a, a);
+            const uint8x16x2_t out = { { vreinterpretq_u8_u16(p.val[0]), vreinterpretq_u8_u16(p.val[1]) } };
+            vst1q_u8_x2(o + 2 * x, out);
+            x += 16;
+        }
+    } else {
+        for (; x + 32 <= sw; x += 32) {
+            const uint8x16_t a = vld1q_u8(s + x);
+            const uint8x16_t b = vld1q_u8(s + x + 16);
+            const uint8x16x2_t z = vzipq_u8(a, a);
+            const uint8x16x2_t w = vzipq_u8(b, b);
+            const uint8x16x4_t out = { { z.val[0], z.val[1], w.val[0], w.val[1] } };
+            vst1q_u8_x4(o + 2 * x, out);
+        }
+        if (x + 16 <= sw) {
+            const uint8x16_t a = vld1q_u8(s + x);
+            const uint8x16x2_t z = vzipq_u8(a, a);
+            vst1q_u8_x2(o + 2 * x, z);
+            x += 16;
         }
     }
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
 #endif
     for (; x < sw; x++) {
         const int at = pairs ? 2 * (x & ~1) + (x & 1) : 2 * x, by = pairs ? 2 : 1;
-        d[at] = d[at + by] = s[x];
-        if (e) e[at] = e[at + by] = s[x];
+        o[at] = o[at + by] = s[x];
     }
+}
+
+static void row_x2(const uint8_t *s, uint8_t *d, uint8_t *e, int sw, int pairs) {
+    row_x2_one(s, d, sw, pairs);
+    if (e) row_x2_one(s, e, sw, pairs);
 }
 
 /* Column maps for the general case, built once per size */
@@ -46,27 +71,60 @@ static int      g_map_sw, g_map_dw;
 static uint16_t g_xmap[1920];       /* luma: destination x -> source x */
 static uint16_t g_cmap[960];        /* chroma pairs: destination pair -> source pair */
 #ifdef HAVE_NEON
-/* The same for 16 bytes at once: looked up among the 16 source bytes from `at` on */
+/* The same for 16 bytes at once: looked up among the 16 source bytes from `at` on.
+ * Writes one contiguous destination row at a time so MT_NORMAL_NC write-combining stays unbroken. */
 typedef struct { uint8_t from[16]; uint16_t at; } grab_t;
 static grab_t   g_ygrab[120], g_cgrab[120];
 static int      g_grabs;            /* so many of them stay inside the source row */
 
-static void row_grab(const uint8_t *s, uint8_t *d, uint8_t *e, const grab_t *g) {
+static void row_grab_one(const uint8_t *restrict s, uint8_t *restrict o, const grab_t *restrict g, int n) {
     int i = 0;
-    for (; i + 1 < g_grabs; i += 2, d += 32) {
-        const uint8x16_t v0 = vqtbl1q_u8(vld1q_u8(s + g[i].at), vld1q_u8(g[i].from));
-        const uint8x16_t v1 = vqtbl1q_u8(vld1q_u8(s + g[i + 1].at), vld1q_u8(g[i + 1].from));
-        vst1q_u8(d, v0);
-        vst1q_u8(d + 16, v1);
-        if (e) { vst1q_u8(e, v0); vst1q_u8(e + 16, v1); e += 32; }
+    for (; i + 3 < n; i += 4, o += 64) {
+        const uint8x16x4_t out = { {
+            vqtbl1q_u8(vld1q_u8(s + g[i].at),     vld1q_u8(g[i].from)),
+            vqtbl1q_u8(vld1q_u8(s + g[i + 1].at), vld1q_u8(g[i + 1].from)),
+            vqtbl1q_u8(vld1q_u8(s + g[i + 2].at), vld1q_u8(g[i + 2].from)),
+            vqtbl1q_u8(vld1q_u8(s + g[i + 3].at), vld1q_u8(g[i + 3].from)),
+        } };
+        vst1q_u8_x4(o, out);
     }
-    for (; i < g_grabs; i++, d += 16) {
+    for (; i + 1 < n; i += 2, o += 32) {
+        const uint8x16x2_t out = { {
+            vqtbl1q_u8(vld1q_u8(s + g[i].at),     vld1q_u8(g[i].from)),
+            vqtbl1q_u8(vld1q_u8(s + g[i + 1].at), vld1q_u8(g[i + 1].from)),
+        } };
+        vst1q_u8_x2(o, out);
+    }
+    for (; i < n; i++, o += 16) {
         const uint8x16_t v0 = vqtbl1q_u8(vld1q_u8(s + g[i].at), vld1q_u8(g[i].from));
-        vst1q_u8(d, v0);
-        if (e) { vst1q_u8(e, v0); e += 16; }
+        vst1q_u8(o, v0);
     }
 }
 #endif
+
+static void row_map_y(const uint8_t *s, uint8_t *o, int dw) {
+    int x = 0;
+#ifdef HAVE_NEON
+    const int n = g_grabs;
+    row_grab_one(s, o, g_ygrab, n);
+    x = 16 * n;
+#endif
+    for (; x < dw; x++) o[x] = s[g_xmap[x]];
+}
+
+static void row_map_uv(const uint8_t *s, uint8_t *o, int dpairs) {
+    int x = 0;
+#ifdef HAVE_NEON
+    const int n = g_grabs;
+    row_grab_one(s, o, g_cgrab, n);
+    x = 8 * n;
+#endif
+    for (; x < dpairs; x++) {
+        uint16_t px;
+        memcpy(&px, s + 2 * (size_t)g_cmap[x], 2);
+        memcpy(o + 2 * (size_t)x, &px, 2);
+    }
+}
 
 static void build_maps(int sw, int dw) {
     if (g_map_sw == sw && g_map_dw == dw) return;
@@ -103,27 +161,47 @@ void nv12_upscale(const uint8_t *sy, const uint8_t *suv, int sstride, int sw, in
     nv12_upscale_planes(sy, sstride, sw, sh, dy, dstride, dw, dh, suv, duv);
 }
 
-static void row_x2_mid(const uint8_t *s0, const uint8_t *s1, uint8_t *d, int sw, int pairs) {
+static void row_x2_mid(const uint8_t *restrict s0, const uint8_t *restrict s1, uint8_t *restrict d, int sw, int pairs) {
     int x = 0;
 #ifdef HAVE_NEON
-    for (; x + 32 <= sw; x += 32) {
-        const uint8x16_t a = vrhaddq_u8(vld1q_u8(s0 + x), vld1q_u8(s1 + x));
-        const uint8x16_t b = vrhaddq_u8(vld1q_u8(s0 + x + 16), vld1q_u8(s1 + x + 16));
-        uint8x16x2_t z, w;
-        if (pairs) {
-            const uint16x8x2_t p = vzipq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(a));
-            const uint16x8x2_t q = vzipq_u16(vreinterpretq_u16_u8(b), vreinterpretq_u16_u8(b));
-            z.val[0] = vreinterpretq_u8_u16(p.val[0]); z.val[1] = vreinterpretq_u8_u16(p.val[1]);
-            w.val[0] = vreinterpretq_u8_u16(q.val[0]); w.val[1] = vreinterpretq_u8_u16(q.val[1]);
-        } else {
-            z = vzipq_u8(a, a);
-            w = vzipq_u8(b, b);
+    if (pairs) {
+        for (; x + 32 <= sw; x += 32) {
+            const uint16x8_t a = vreinterpretq_u16_u8(vrhaddq_u8(vld1q_u8(s0 + x), vld1q_u8(s1 + x)));
+            const uint16x8_t b = vreinterpretq_u16_u8(vrhaddq_u8(vld1q_u8(s0 + x + 16), vld1q_u8(s1 + x + 16)));
+            const uint16x8x2_t p = vzipq_u16(a, a);
+            const uint16x8x2_t q = vzipq_u16(b, b);
+            const uint8x16x4_t out = { {
+                vreinterpretq_u8_u16(p.val[0]), vreinterpretq_u8_u16(p.val[1]),
+                vreinterpretq_u8_u16(q.val[0]), vreinterpretq_u8_u16(q.val[1])
+            } };
+            vst1q_u8_x4(d + 2 * x, out);
         }
-        vst1q_u8(d + 2 * x, z.val[0]);
-        vst1q_u8(d + 2 * x + 16, z.val[1]);
-        vst1q_u8(d + 2 * x + 32, w.val[0]);
-        vst1q_u8(d + 2 * x + 48, w.val[1]);
+        if (x + 16 <= sw) {
+            const uint16x8_t a = vreinterpretq_u16_u8(vrhaddq_u8(vld1q_u8(s0 + x), vld1q_u8(s1 + x)));
+            const uint16x8x2_t p = vzipq_u16(a, a);
+            const uint8x16x2_t out = { { vreinterpretq_u8_u16(p.val[0]), vreinterpretq_u8_u16(p.val[1]) } };
+            vst1q_u8_x2(d + 2 * x, out);
+            x += 16;
+        }
+    } else {
+        for (; x + 32 <= sw; x += 32) {
+            const uint8x16_t a = vrhaddq_u8(vld1q_u8(s0 + x), vld1q_u8(s1 + x));
+            const uint8x16_t b = vrhaddq_u8(vld1q_u8(s0 + x + 16), vld1q_u8(s1 + x + 16));
+            const uint8x16x2_t z = vzipq_u8(a, a);
+            const uint8x16x2_t w = vzipq_u8(b, b);
+            const uint8x16x4_t out = { { z.val[0], z.val[1], w.val[0], w.val[1] } };
+            vst1q_u8_x4(d + 2 * x, out);
+        }
+        if (x + 16 <= sw) {
+            const uint8x16_t a = vrhaddq_u8(vld1q_u8(s0 + x), vld1q_u8(s1 + x));
+            const uint8x16x2_t z = vzipq_u8(a, a);
+            vst1q_u8_x2(d + 2 * x, z);
+            x += 16;
+        }
     }
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
 #endif
     for (; x < sw; x++) {
         const uint8_t m = (uint8_t)(((unsigned)s0[x] + (unsigned)s1[x] + 1u) >> 1);
@@ -153,16 +231,8 @@ void nv12_upscale_planes(const uint8_t *sy, int sstride, int sw, int sh, uint8_t
         if (x2) {
             row_x2(s, d, e, sw, 0);
         } else {
-            int x = 0;
-#ifdef HAVE_NEON
-            row_grab(s, d, e, g_ygrab);
-            x = 16 * g_grabs;
-#endif
-            for (; x < dw; x++) {
-                const uint8_t px = s[g_xmap[x]];
-                d[x] = px;
-                if (e) e[x] = px;
-            }
+            row_map_y(s, d, dw);
+            if (e) row_map_y(s, e, dw);
         }
         y += twice;
     }
@@ -177,18 +247,8 @@ void nv12_upscale_planes(const uint8_t *sy, int sstride, int sw, int sh, uint8_t
         if (x2) {
             row_x2(s, d, e, 2 * spairs, 1);
         } else {
-            const uint16_t *s16 = (const uint16_t *)s;
-            uint16_t *d16 = (uint16_t *)d, *e16 = (uint16_t *)e;
-            int x = 0;
-#ifdef HAVE_NEON
-            row_grab(s, d, e, g_cgrab);
-            x = 8 * g_grabs;
-#endif
-            for (; x < dpairs; x++) {
-                const uint16_t px = s16[g_cmap[x]];
-                d16[x] = px;
-                if (e16) e16[x] = px;
-            }
+            row_map_uv(s, d, dpairs);
+            if (e) row_map_uv(s, e, dpairs);
         }
         y += twice;
     }

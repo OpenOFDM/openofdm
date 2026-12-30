@@ -31,11 +31,13 @@
 #define BUFS    5
 
 #ifdef __aarch64__
-#define LINE_OUT(p)  __asm__ volatile("dc cvac, %0" :: "r"(p))
-#define LINES_DONE() __asm__ volatile("dsb sy")
+#define LINE_OUT(p)   __asm__ volatile("dc cvac, %0" :: "r"(p))
+#define LINES_DONE()  __asm__ volatile("dsb sy" ::: "memory")
+#define STORES_DONE() __asm__ volatile("dsb st" ::: "memory")
 #else                                   /* the host's tests */
-#define LINE_OUT(p)  (void)(p)
-#define LINES_DONE() (void)0
+#define LINE_OUT(p)   (void)(p)
+#define LINES_DONE()  (void)0
+#define STORES_DONE() (void)0
 #endif
 
 #define FRM_SIZE 0x330
@@ -581,11 +583,12 @@ screen_buf_t *screen_front(void) {
     return b ? &b->b : NULL;
 }
 
-/* bench (H17): 1 = rows are not cleaned line by line, only the barrier: the buffers are write-combined memory, nothing of them is cached */
+/* bench (H17 / #s7g): 1 = rows are not cleaned line by line, only a store-only barrier (dsb st):
+ * the buffers are write-combined (MT_NORMAL_NC) memory, nothing of them is cached */
 int screen_noclean;
 
 void screen_rows(screen_buf_t *b, int row0, int row1) {
-    if (__atomic_load_n(&screen_noclean, __ATOMIC_RELAXED)) { LINES_DONE(); return; }
+    if (__atomic_load_n(&screen_noclean, __ATOMIC_RELAXED)) { STORES_DONE(); return; }
     const int w = S.width;
     for (int r = row0; r < row1; r++) {
         for (int k = 0; k < (r & 1 ? 1 : 2); k++) {
