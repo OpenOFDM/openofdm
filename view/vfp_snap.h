@@ -57,6 +57,9 @@ typedef struct {
 
 const char *vfp_snap_state_name(int st);
 
+/* Set SIGKILL recovery mark path (e.g. TG_PATH_RUN "/open_ofdm/vfp-snap-moved") and recover if prior run was SIGKILLed while dv > 0. */
+void vfp_snap_start(const char *mark_path);
+
 /* Map VOP0 via /dev/mem and verify it matches expected_h x expected_v (returns 0 on success, <0 on unsupported). */
 int  vfp_snap_open(int expected_h, int expected_v);
 /* Test/host hook: bind directly to a caller-provided 16-word mock register bank. */

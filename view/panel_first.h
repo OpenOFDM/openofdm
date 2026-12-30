@@ -113,11 +113,42 @@ static inline int rate_get(const rates_t *r, double T0, double *ppm) {
 }
 static inline void rate_put(rates_t *r, double T0, double ppm) {
     if (!(ppm > -RATE_MAX && ppm < RATE_MAX)) return;
+    const long k = rate_key(T0);
     int i = 0;
-    while (i < r->n && r->key[i] != rate_key(T0)) i++;
-    if (i == RATES) { memmove(r->key, r->key + 1, (RATES - 1) * sizeof *r->key); memmove(r->ppm, r->ppm + 1, (RATES - 1) * sizeof *r->ppm); i--; }
-    else if (i == r->n) r->n++;
-    r->key[i] = rate_key(T0); r->ppm[i] = ppm;
+    while (i < r->n && r->key[i] != k) i++;
+    if (i < r->n) {
+        /* Move updated entry to the end so r->key[r->n - 1] is always the most recently used rate. */
+        if (i + 1 < r->n) {
+            memmove(r->key + i, r->key + i + 1, (size_t)(r->n - 1 - i) * sizeof *r->key);
+            memmove(r->ppm + i, r->ppm + i + 1, (size_t)(r->n - 1 - i) * sizeof *r->ppm);
+        }
+        i = r->n - 1;
+    } else if (i == RATES) {
+        memmove(r->key, r->key + 1, (RATES - 1) * sizeof *r->key);
+        memmove(r->ppm, r->ppm + 1, (RATES - 1) * sizeof *r->ppm);
+        i = RATES - 1;
+    } else {
+        r->n++;
+    }
+    r->key[i] = k; r->ppm[i] = ppm;
+}
+/* Most recent saved rate whose nominal period falls in [min_us, max_us] (inclusive). */
+static inline int rate_latest_in(const rates_t *r, double min_us, double max_us, double *T_us, double *ppm) {
+    const long lo = rate_key(min_us), hi = rate_key(max_us);
+    for (int i = r->n - 1; i >= 0; i--) {
+        if (r->key[i] >= lo && r->key[i] <= hi) {
+            *T_us = r->key[i] * 1e-3;
+            *ppm  = r->ppm[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+/* Stage-1 60 Hz prelock period: most recent saved key in 16.60..16.75 ms, else caller's 720p60 panel_cycle_us. */
+static inline double rate_prelock_us(const rates_t *r, double default_T_us) {
+    double T = 0.0, ppm = 0.0;
+    if (rate_latest_in(r, 16600.0, 16750.0, &T, &ppm)) return T * (1.0 + ppm * 1e-6);
+    return default_T_us;
 }
 static inline void rates_read(rates_t *r, const char *path) {
     char line[80];

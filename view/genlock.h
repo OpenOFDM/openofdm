@@ -137,6 +137,7 @@ typedef struct {
     int init_slack_set;                     /* 1 once init_slack_us recorded */
     double time_to_lock_ms;                 /* ms from first video anchor to |slack| <= 250 us (5 ticks) */
     int lock_streak, locked_once;           /* consecutive ticks in lock band; latched lock flag */
+    int fast_corrected;                     /* 1 once the single allowed out-of-reach corrective modeset ran for this camera */
 } genlock_t;
 
 /* Whether the panel is given a camera's rate (us a refresh, panel_every() applied). 60 Hz is what it is known to do;
@@ -150,24 +151,60 @@ static inline int gl_can(double T0, int at90) {
     return (T0 >= GL_60_FROM && T0 <= GL_60_TO) || (at90 && T0 >= GL_90_FROM && T0 <= GL_90_TO);
 }
 
+static inline double gl_fit(double own, double per) { return per > 0.0 ? (own / per - 1.0) * 1e6 : 0.0; }
+/* The clock's range, or a part of it: `most` faster, and `most` beyond GL_BASE slower */
+static inline int gl_within(double ppm, double most) { return ppm <= most && ppm >= GL_BASE - most; }
+/* In fast_mode, check whether a running panel refresh `own_us` is outside the clock's steady-state reach
+ * for camera period `cam_us` (e.g. 59.94 prelock vs 60.00 camera, or 60 Hz prelock vs 540p90). */
+static inline int gl_fast_period_out_of_reach(const genlock_t *g, double own_us, double cam_us) {
+    if (own_us <= 0.0 || cam_us <= 0.0) return 0;
+    const double fit = gl_fit(own_us, cam_us);
+    if (g->pll_lock) return !gl_within(fit, GL_PLL_MAX_PPM);
+    if (g->lock)     return !gl_within(fit, GL_REACH);
+    return fabs(fit) > GL_OTHER * 1e6;
+}
+static inline int gl_fast_out_of_reach(const genlock_t *g, const beam_t *b) {
+    return b && b->own > 0.0 && g->T0 > 0.0 && gl_fast_period_out_of_reach(g, b->own, g->T0 + g->b);
+}
+
 static inline void gl_camera(genlock_t *g, double T0) {     /* from the beginning, but not how often it was set */
     const genlock_t o = *g;
+    const int new_cam = (T0 != o.T0) || o.fresh;
     memset(g, 0, sizeof *g);
     g->T0 = T0; g->sets = o.sets; g->off = o.off; g->h = o.h; g->v = o.v; g->every = o.every;
     g->pll_lock = o.pll_lock;
     g->fast_mode = o.fast_mode; g->prelocked = o.prelocked; g->prelock_ms = o.prelock_ms;
-    g->vfp_state = o.vfp_state; g->vfp_verified = o.vfp_verified;
-    g->vfp_steps = o.vfp_steps; g->vfp_lines_total = o.vfp_lines_total;
-    g->vfp_exp_us = o.vfp_exp_us; g->vfp_meas_us = o.vfp_meas_us; g->vfp_snap_ms = o.vfp_snap_ms;
     g->blinks_after_video = o.blinks_after_video;
-    g->first_video_us = o.first_video_us; g->init_slack_us = o.init_slack_us; g->init_slack_set = o.init_slack_set;
-    g->time_to_lock_ms = o.time_to_lock_ms; g->lock_streak = o.lock_streak; g->locked_once = o.locked_once;
+    if (new_cam) {
+        /* New camera (mode change or >GL_PAUSE swap): re-arm VFP snap if hardware is available (keep OFF/FALLBACK/UNSUP)
+         * and clear lock/correction latches so a second camera snaps cleanly instead of dragging on PLL. */
+        g->vfp_state = (o.vfp_state == 2 || o.vfp_state == 3) ? 1 : o.vfp_state;
+        g->vfp_verified = 0;
+        g->vfp_steps = 0; g->vfp_lines_total = 0;
+        g->vfp_exp_us = 0.0; g->vfp_meas_us = 0.0; g->vfp_snap_ms = 0.0;
+        g->first_video_us = 0; g->init_slack_us = 0.0; g->init_slack_set = 0;
+        g->time_to_lock_ms = 0.0; g->lock_streak = 0; g->locked_once = 0;
+        g->fast_corrected = 0;
+    } else {
+        /* Jumps/strays of the same camera: keep snap/lock progress intact. */
+        g->vfp_state = o.vfp_state; g->vfp_verified = o.vfp_verified;
+        g->vfp_steps = o.vfp_steps; g->vfp_lines_total = o.vfp_lines_total;
+        g->vfp_exp_us = o.vfp_exp_us; g->vfp_meas_us = o.vfp_meas_us; g->vfp_snap_ms = o.vfp_snap_ms;
+        g->first_video_us = o.first_video_us; g->init_slack_us = o.init_slack_us; g->init_slack_set = o.init_slack_set;
+        g->time_to_lock_ms = o.time_to_lock_ms; g->lock_streak = o.lock_streak; g->locked_once = o.locked_once;
+        g->fast_corrected = o.fast_corrected;
+    }
     if (o.fast_mode && o.prelocked) { g->set = o.set; }
     g->rate = o.rate; g->was = o.was; g->lost = o.lost; g->came = o.came;
     g->seeded = o.seeded; g->known = o.known; g->fresh = o.fresh; g->wrong = o.wrong; g->quick = o.quick;
     g->looked = o.looked; g->moved = o.moved; g->ran = o.ran;
     g->lock = o.lock; g->clock = o.clock; g->learnt = o.learnt; g->given = o.given; g->per = o.per; g->then = o.then;
     if (g->known) g->b = g->rate;
+    if (new_cam && g->fast_mode && g->set && !g->off && g->given > 0.0 && T0 > 0.0 &&
+        gl_fast_period_out_of_reach(g, g->given, T0 + g->b)) {
+        g->wrong = 1;
+        g->due = 1;
+    }
 }
 
 static inline double gl_at(const genlock_t *g, double k) { return g->t0 + k * g->T0 + g->a + g->b * k; }
@@ -178,10 +215,6 @@ static inline double gl_ppm(const genlock_t *g) { return g->T0 > 0.0 ? g->b / g-
 static inline void gl_lock(genlock_t *g, int on) { g->lock = on; }
 /* The clock was given its own rate by somebody else (trim_own: another view has the panel, it is at 100 Hz) */
 static inline void gl_unclock(genlock_t *g) { g->clock = 0.0; }
-/* How much faster the clock must run for a refresh of `own` us to last as long as one of `per` */
-static inline double gl_fit(double own, double per) { return per > 0.0 ? (own / per - 1.0) * 1e6 : 0.0; }
-/* The clock's range, or a part of it: `most` faster, and `most` beyond GL_BASE slower */
-static inline int gl_within(double ppm, double most) { return ppm <= most && ppm >= GL_BASE - most; }
 /* The clock can bring the panel, as it was set, to this camera */
 static inline int gl_reach(const genlock_t *g) {
     return g->lock && g->given > 0.0 && g->T0 > 0.0 && gl_within(gl_fit(g->given, gl_period(g)), GL_REACH);
@@ -288,6 +321,11 @@ static inline void gl_second(genlock_t *g) {
         g->quick = 0;
         /* (`set` stays: until it is set again the panel does run with our timing) */
         if (!g->pll_lock && fabs(g->b - g->was) > GL_OTHER * g->T0 && !gl_reach(g)) { g->wrong = g->fresh = 1; if (!g->off) g->due = 1; }
+    }
+    if (g->fast_mode && g->set && !g->off && g->m >= GL_AGAIN && g->given > 0.0 && !g->fast_corrected &&
+        gl_fast_period_out_of_reach(g, g->given, gl_period(g))) {
+        g->wrong = 1;
+        g->due = 1;
     }
     if (!g->set && !g->off && enough) g->due = 1;
 }
@@ -465,6 +503,7 @@ static inline void gl_done(genlock_t *g, int ok) {
     g->given = ok ? g->h * (double)g->v / BEAM_PIXELS : 0.0;
     g->quick = g->m < GL_FIRST; g->was = g->b;
     g->pll_trim = g->pll_learnt = g->pll_clock = 0.0;
+    if (ok && g->fast_mode) g->fast_corrected = 1;
     if (!ok) g->off = 2;
 }
 
@@ -475,9 +514,22 @@ static inline void gl_done(genlock_t *g, int ok) {
 enum { GL_LEAVE, GL_HELD, GL_SET, GL_OWN };                     /* GL_HELD: go on with the timing it has; GL_OWN: 100 Hz */
 static inline int gl_panel(genlock_t *g, const beam_t *b, int ours, int ground, double now) {
     if (g->off == 2) return ours ? GL_OWN : GL_LEAVE;
-    /* Genlock 1+4: once pre-locked at 60 Hz, NEVER blink/re-modeset in flight (regardless of DISARMED/ground).
-     * Stage 2 (VFP snap) + Stage 3 (media0_pll) handle all phase/rate alignment seamlessly. */
+    /* Genlock 1+4: once pre-locked, hold without mid-video modesets whenever the running panel period is
+     * within the clock's reach. If |fit| exceeds the PLL limit or the camera is another refresh class (e.g.
+     * 59.94 prelock vs 60.00 camera, or 60 Hz prelock vs 540p90), allow at most ONE corrective modeset ONLY
+     * when gl_panel's standard ground rule permits it (never blink in flight when ground == 0). */
     if (g->fast_mode && ours && !g->off) {
+        const int need_fix = (b->steady >= BEAM_STEADY && g->m >= 1) && gl_fast_out_of_reach(g, b);
+        if (need_fix && !g->fast_corrected) {
+            const int may = ground >= 0 ? ground : now - g->came < (ours || g->seeded ? GL_SOON : GL_LATEST) && g->lost >= GL_LOST;
+            g->wrong = 1;
+            g->due = 1;
+            if (may && (g->m >= GL_AGAIN || fabs(gl_fit(b->own, g->T0)) > 1000.0) && g->h > 0 && g->v > 0) {
+                const double T_next = g->h * (double)g->v / BEAM_PIXELS;
+                if (!gl_fast_period_out_of_reach(g, T_next, gl_period(g))) return GL_SET;
+            }
+            return GL_LEAVE;
+        }
         if (b->steady >= BEAM_STEADY && g->m >= 1) g->slack = gl_slack(g, b);
         g->due = g->bad = g->fresh = g->wrong = g->better = 0;
         g->set = 1;
@@ -515,7 +567,12 @@ static inline int gl_watch(genlock_t *g, const beam_t *b) {
     if (!g->set || b->steady < BEAM_STEADY || g->m < 1) return 0;
     const double x = gl_slack(g, b);
     g->slack = x;
-    if (g->fast_mode) {                                         /* Genlock 1+4: VFP snap + PLL handle all phase offsets without modeset */
+    if (g->fast_mode) {                                         /* Genlock 1+4: hold if in reach; request 1 corrective modeset if out of PLL reach / wrong refresh class */
+        if (gl_fast_out_of_reach(g, b) && !g->fast_corrected) {
+            g->wrong = 1;
+            g->due = 1;
+            return 1;
+        }
         if (fabs(x) <= GL_LOCK_BAND_US) { g->bad = 0; g->good++; }
         return 0;
     }

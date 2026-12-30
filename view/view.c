@@ -1302,6 +1302,7 @@ _Static_assert((int)GL_CLOCK == TG_CLOCK_MOST_PPM, "genlock.h and the contract d
 /* There while the panel's clock may be moved (panel_clock.h). Beside dev.conf, which turns that on, not in the run directory: it
  * must outlive a viewer that is killed */
 #define PANEL_CLOCK_MARK TG_PATH_DATA "/open_ofdm/panel-clock-moved"
+#define VFP_SNAP_MARK    TG_PATH_DATA "/open_ofdm/vfp-snap-moved"
 
 /* Caller holds G.mu. The rate is known from before, so the panel can be set soon after the first pictures */
 static int panel_soon(uint64_t now) {
@@ -1316,6 +1317,8 @@ static int panel_hides(void) {
     pthread_mutex_unlock(&G.mu);
     return r;
 }
+
+static double panel_cycle_us(const ofdm_mode_t *m);
 
 /* Genlock 1+4 Stage 1: single-shot 60 Hz modeset immediately at channel open (before video), so the panel is
  * already at 60 Hz from frame 0 and NEVER needs a mid-video/in-flight modeset or DISARMED check. */
@@ -1418,8 +1421,22 @@ static int panel_set(void) {
     screen_rhythm(ok ? T : 0.0);
     if (!ok || !took) screen_own_rate();
     screen_panel_end();
+    int vfp_reopened = VFP_STATE_OFF;
+    if (ok && took && __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED) && __atomic_load_n(&g_genlock_fast, __ATOMIC_RELAXED)) {
+        vfp_reopened = vfp_snap_open(h, v) == 0 ? VFP_STATE_IDLE : VFP_STATE_UNSUPPORTED;
+    }
     pthread_mutex_lock(&G.mu);
-    if (took) gl_done(&G.g, ok);
+    if (took) {
+        gl_done(&G.g, ok);
+        if (ok && G.g.fast_mode) {
+            G.g.vfp_state = vfp_reopened;
+            G.g.vfp_verified = 0;
+            G.g.vfp_steps = 0; G.g.vfp_lines_total = 0;
+            G.g.vfp_exp_us = 0.0; G.g.vfp_meas_us = 0.0; G.g.vfp_snap_ms = 0.0;
+            G.g.lock_streak = 0; G.g.locked_once = 0;
+            G.g.first_video_us = 0; G.g.init_slack_set = 0;
+        }
+    }
     else { gl_refused(&G.g); pf_refused(&G.pf, now_us()); }
     pthread_mutex_unlock(&G.mu);
     if (!took) { fprintf(stderr, "open_ofdm: panel keeps its 100 Hz, it did not take %dx%d (recorder %d)\n", h, v, G.rec); return 0; }
@@ -1569,9 +1586,7 @@ static void *panel_fn(void *arg) {
                 pthread_mutex_lock(&G.mu);
                 G.g.fast_mode = 1;
                 if (!G.g.prelocked && !G.g.off && !G.plain) {
-                    double T_nom = 16683.333, ppm = 0.0;
-                    if (rate_get(&G.rates, 16683.333, &ppm)) T_nom *= (1.0 + ppm * 1e-6);
-                    else if (rate_get(&G.rates, 16666.667, &ppm)) T_nom = 16666.667 * (1.0 + ppm * 1e-6);
+                    const double T_nom = rate_prelock_us(&G.rates, panel_cycle_us(&OFDM_MODE_720P60));
                     const double in_nom = 16000.0 / 1080.0;
                     const int rows_opt = __atomic_load_n(&g_rows, __ATOMIC_RELAXED) && !direct;
                     (rows_opt ? gl_timing_rows : gl_timing)(T_nom, in_nom, &pre_h, &pre_v);
@@ -1647,16 +1662,22 @@ static void *panel_fn(void *arg) {
         uint32_t log_steps = 0, log_lines = 0, log_blinks = 0;
         int log_ver = 0, log_vfp_st = G.g.vfp_state;
 
-        if (G.g.fast_mode && want && G.g.set && runs_so && shows && !quit && !back && !other && !G.plain && bm.steady >= BEAM_STEADY && G.g.m >= 2) {
+        if (G.g.fast_mode && want && G.g.set && runs_so && shows && !quit && !back && !other && !G.plain && bm.steady >= BEAM_STEADY && G.g.m >= 2 &&
+            !gl_fast_out_of_reach(&G.g, &bm)) {
             const double T_cur = beam_nominal(&bm);
             const double x_cur = gl_slack(&G.g, &bm);
             G.g.slack = x_cur;
+            if (G.g.vfp_state == VFP_STATE_IDLE) { vfp_t0 = 0; vfp_prev_at = 0.0; vfp_prev_dv = 0; }
             if (!G.g.first_video_us) {
                 G.g.first_video_us = now;
                 G.g.init_slack_us = x_cur;
                 G.g.init_slack_set = 1;
             }
             const int vfp_want = __atomic_load_n(&g_vfp_snap, __ATOMIC_RELAXED);
+            if (G.g.vfp_state == VFP_STATE_IDLE && vfp_prev_dv > 0) {
+                vfp_snap_restore();
+                vfp_t0 = 0; vfp_prev_dv = 0; vfp_prev_at = 0.0;
+            }
             if (vfp_want && vfp_snap_is_open() &&
                 G.g.vfp_state != VFP_STATE_DONE && G.g.vfp_state != VFP_STATE_FALLBACK_PLL && G.g.vfp_state != VFP_STATE_UNSUPPORTED) {
                 const double row_us = G.g.ran > 0.0 ? G.g.ran : (G.g.h > 0 ? G.g.h / BEAM_PIXELS : 14.58);
@@ -3500,6 +3521,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     char iq_key[300];
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));      /* left by a recorder that was killed */
     panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
+    vfp_snap_start(VFP_SNAP_MARK);                                             /* recover VOP0 FMT3/4 if prior viewer was SIGKILLed */
     hud_ui_read(cfg_path);                                     /* (the status page before the HUD runs) */
     look_set(&set);
     __atomic_store_n(&g_show_osd, access(cfg_path, F_OK) == 0 ? set.osd : show_osd, __ATOMIC_RELAXED);
@@ -4962,6 +4984,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     const char *cfg_path = TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE;
     ofdm_settings_read(cfg_path, &set);
     panel_clock_start(PANEL_CLOCK_MARK, set.panel_follow || set.pll_lock);     /* (ours alone by now: one_view) */
+    vfp_snap_start(VFP_SNAP_MARK);                                             /* recover VOP0 FMT3/4 if prior viewer was SIGKILLed */
     hud_ui_read(cfg_path);                                     /* (the status page before the HUD runs) */
     if (!set.read) set.osd = show_osd;
     int back = 0;               /* the stock radio at the end: 0, or -1 */

@@ -43,7 +43,23 @@ static struct {
     int                cur_dv;
     int                state;
     int                crashed;
+    char               mark[300];
+    int                marked;
 } V;
+
+static void mark_write(uint32_t fmt3, uint32_t fmt4) {
+    if (!V.mark[0] || V.marked) return;
+    FILE *f = fopen(V.mark, "w");
+    if (!f) return;
+    fprintf(f, "%08x %08x\n", fmt3, fmt4);
+    fclose(f);
+    V.marked = 1;
+}
+
+static void mark_clear(void) {
+    if (V.mark[0] && V.marked) unlink(V.mark);
+    V.marked = 0;
+}
 
 const char *vfp_snap_state_name(int st) {
     switch (st) {
@@ -62,6 +78,36 @@ static inline void write_fmt_locked(volatile uint32_t *r, uint32_t fmt3, uint32_
     r[W_FMT4] = fmt4;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     r[W_CFG_DONE] = 1u;
+}
+
+void vfp_snap_start(const char *mark_path) {
+    V.mark[0] = 0;
+    V.marked = 0;
+    if (!mark_path || !*mark_path) return;
+    snprintf(V.mark, sizeof V.mark, "%s", mark_path);
+    FILE *f = fopen(V.mark, "r");
+    if (!f) return;
+    uint32_t f3 = 0, f4 = 0;
+    const int ok = fscanf(f, "%x %x", &f3, &f4) == 2;
+    fclose(f);
+    if (ok && !TG_PANEL_FIXED) {
+        const int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        if (fd >= 0) {
+            void *m = mmap(NULL, VFP_SNAP_MAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)VFP_SNAP_PHYS_BASE);
+            close(fd);
+            if (m != MAP_FAILED) {
+                volatile uint32_t *r = (volatile uint32_t *)m;
+                const uint32_t out_en = r[W_OUT_EN], fmt0 = r[W_FMT0];
+                const int hact = (int)(fmt0 & 0xffffu), vact = (int)((fmt0 >> 16) & 0xffffu);
+                if ((out_en & 1u) == 1u && (hact == 1920 || hact == 1919) && (vact == 1080 || vact == 1079)) {
+                    write_fmt_locked(r, f3, f4);
+                    fprintf(stderr, "open_ofdm: vfp_snap: recovered VOP0 FMT3=%08x FMT4=%08x after prior SIGKILL\n", f3, f4);
+                }
+                munmap(m, VFP_SNAP_MAP_SIZE);
+            }
+        }
+    }
+    unlink(V.mark);
 }
 
 static int bind_regs(volatile uint32_t *r, void *map, size_t size, int owned_map, int expected_h, int expected_v) {
@@ -187,11 +233,13 @@ int vfp_snap_set_delta(int dv_lines) {
 
     const uint32_t fmt3 = ((uint32_t)(V.base_vfp + dv_lines) << 16) | ((uint32_t)V.base_vbp & 0xffffu);
     const uint32_t fmt4 = ((uint32_t)V.base_vsw << 16) | ((uint32_t)(V.base_vtot + dv_lines) & 0xffffu);
+    if (dv_lines > 0) mark_write(V.base_fmt3, V.base_fmt4);
     if (fmt3 != V.last_fmt3 || fmt4 != V.last_fmt4) {
         write_fmt_locked(r, fmt3, fmt4);
         V.last_fmt3 = fmt3;
         V.last_fmt4 = fmt4;
     }
+    if (dv_lines == 0) mark_clear();
     V.cur_dv = dv_lines;
     V.state = dv_lines > 0 ? VFP_STATE_ACTIVE : VFP_STATE_IDLE;
     if (__atomic_load_n(&V.crashed, __ATOMIC_SEQ_CST)) {
@@ -210,6 +258,7 @@ void vfp_snap_restore(void) {
         V.last_fmt4 = V.base_fmt4;
         V.cur_dv = 0;
     }
+    mark_clear();
 }
 
 void vfp_snap_close(void) {
