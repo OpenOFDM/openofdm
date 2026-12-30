@@ -79,10 +79,13 @@ struct s2_cp_follow {
     uint8_t  known_mode;                 /* 1: exact 0x2b1u comb-pilot signs confirmed */
     uint8_t  known_hits;                 /* consecutive banks agreeing with 0x2b1u (>= 3 locks) */
     uint8_t  known_bad;                  /* consecutive low-coh resets while known_mode == 1 (>= 3 unlocks) */
-    uint8_t  known_pad;
+    uint8_t  has_skew;                   /* 1: per-antenna RXDFE path-skew dturn[0..3] active (F-004) */
     float    coh;                        /* agreement with the continual pilots, 0..1 */
-    float    turn;                       /* phase per carrier that the pilot reference left in: a plain delay */
+    float    turn;                       /* common phase per carrier that the pilot reference left in */
+    float    dturn[4];                   /* per-antenna residual path-skew slope (rad/carrier) */
     float    off_r, off_i;               /* what is left of it over 40 carriers */
+    uint32_t skew_pil[4][24];            /* exp(-j * dturn[a] * k_pil[i]) in Q15 */
+    uint32_t skew_comb[4][S2_FOLLOW_N];  /* exp(-j * dturn[a] * k_comb[n]) in Q15 */
     uint32_t s1[S2_FOLLOW_N][4];         /* channel, smoothed over banks, weight 1/4 for the new one ... */
     uint32_t s2[S2_FOLLOW_N][4];         /* ... and smoothed again: together they tell where it is going */
     uint32_t p[S2_FOLLOW_N][4];          /* coarse channel of this bank */
@@ -103,6 +106,8 @@ static inline void s2_cp_follow_reset(struct s2_cp_follow *t)
     t->known_mode = 0u;
     t->known_hits = 0u;
     t->known_bad = 0u;
+    t->has_skew = 0u;
+    for (int a = 0; a < 4; a++) t->dturn[a] = 0.0f;
     s2_cp_irc_reset(&t->irc);
 }
 
@@ -130,9 +135,33 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_tables(struct s2_cp_follow *t)
  * The continual pilots are too far apart to be joined by lines before this delay is out: the best of
  * -24..+24 samples over all pilot pairs up to 48 carriers apart, then the pairs 40 apart for the rest.
  */
+/* Search -24..+24 samples against 5 continual-pilot gap sums (16..48 carriers) */
+static S2_DEMOD_SMALL float s2_cp_follow_search_turn(const float sr[5], const float si[5], float *out_best)
+{
+    float best = -1e30f, turn = 0.0f;
+    S2_DEMOD_NO_UNROLL
+    for (int m = -24; m <= 24; m++) {
+        const float w = (float)m * (6.283185307f / 1024.0f);
+        float v = 0.0f, cs, sn;
+        S2_DEMOD_NO_UNROLL
+        for (int x = 0; x < 5; x++) {
+            s2_sincosf_fast(w * (float)(16 + 8 * x), &sn, &cs);
+            v += sr[x] * cs + si[x] * sn;
+        }
+        if (v > best) {
+            best = v;
+            turn = w;
+        }
+    }
+    if (out_best) *out_best = best;
+    return turn + s2_wrapf(s2_atan2f(si[3], sr[3]) - 40.0f * turn) * (1.0f / 40.0f);
+}
+
 static S2_DEMOD_NOINLINE float s2_cp_follow_find_turn(const uint32_t q[24][4])
 {
-    float sr[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, si[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };  /* 16, 24 .. 48 */
+    float sr[5], si[5];
+    S2_DEMOD_NO_UNROLL
+    for (int x = 0; x < 5; x++) { sr[x] = 0.0f; si[x] = 0.0f; }
     for (int i = 0; i < 23; i++) {
         const int d = k_s2_ofdm_pilots[i + 1] - k_s2_ofdm_pilots[i];
         if (d > 48 || (d & 7)) continue;
@@ -144,20 +173,147 @@ static S2_DEMOD_NOINLINE float s2_cp_follow_find_turn(const uint32_t q[24][4])
             si[x] += i1 * r0 - r1 * i0;
         }
     }
-    float best = -1e30f, turn = 0.0f;
-    for (int m = -24; m <= 24; m++) {
-        const float w = (float)m * (6.283185307f / 1024.0f);
-        float v = 0.0f, cs, sn;
-        for (int x = 0; x < 5; x++) {
-            s2_sincosf_fast(w * (float)(16 + 8 * x), &sn, &cs);
-            v += sr[x] * cs + si[x] * sn;
+    return s2_cp_follow_search_turn(sr, si, (float *)0);
+}
+
+/*
+ * Per-antenna RXDFE0..3 path-skew calibration (F-004):
+ * Measures each chain's own delay slope across its 24 continual pilots (-24..+24 samples).
+ * Weak/incoherent chains fall back to `common_turn`. If all chains agree within ~0.25 samples
+ * (<0.0015 rad/carrier), returns 0 (zero-overhead unskewed fast path); otherwise returns 1 and
+ * populates balanced `dturn[0..3]` plus Q15 derotation tables `skew_pil` and `skew_comb`.
+ */
+static S2_DEMOD_SMALL uint8_t s2_cp_follow_find_turns(const uint32_t q[24][4], float *out_turn,
+                                                      float out_dturn[4],
+                                                      uint32_t skew_pil[4][24],
+                                                      uint32_t skew_comb[4][S2_FOLLOW_N])
+{
+    const float common_turn = s2_cp_follow_find_turn(q);
+    float pw[4], pw_max = 0.0f;
+    S2_DEMOD_NO_UNROLL
+    for (int a = 0; a < 4; a++) {
+        float pa = 0.0f;
+        S2_DEMOD_NO_UNROLL
+        for (int i = 0; i < 24; i++) {
+            const float r = (float)(int16_t)q[i][a], im = (float)((int32_t)q[i][a] >> 16);
+            pa += r * r + im * im;
         }
-        if (v > best) {
-            best = v;
-            turn = w;
+        pw[a] = pa;
+        if (pa > pw_max) pw_max = pa;
+    }
+    const float pw_thr = 0.02f * pw_max + 1e-6f;
+    float ta[4], wsum = 0.0f, twsum = 0.0f;
+    int any_skew = 0;
+    S2_DEMOD_NO_UNROLL
+    for (int a = 0; a < 4; a++) {
+        float sr[5], si[5];
+        S2_DEMOD_NO_UNROLL
+        for (int x = 0; x < 5; x++) { sr[x] = 0.0f; si[x] = 0.0f; }
+        float pw_pair = 0.0f;
+        S2_DEMOD_NO_UNROLL
+        for (int i = 0; i < 23; i++) {
+            const int d = k_s2_ofdm_pilots[i + 1] - k_s2_ofdm_pilots[i];
+            if (d > 48 || (d & 7)) continue;
+            const int x = (d >> 3) - 2;
+            const float r0 = (float)(int16_t)q[i][a], i0 = (float)((int32_t)q[i][a] >> 16);
+            const float r1 = (float)(int16_t)q[i + 1][a], i1 = (float)((int32_t)q[i + 1][a] >> 16);
+            sr[x] += r1 * r0 + i1 * i0;
+            si[x] += i1 * r0 - r1 * i0;
+            pw_pair += 0.5f * (r0 * r0 + i0 * i0 + r1 * r1 + i1 * i1);
+        }
+        float best_w = common_turn;
+        if (pw[a] > pw_thr && pw_pair > pw_thr) {
+            float best = 0.0f;
+            const float w_a = s2_cp_follow_search_turn(sr, si, &best);
+            float v_common = 0.0f, cs, sn;
+            S2_DEMOD_NO_UNROLL
+            for (int x = 0; x < 5; x++) {
+                s2_sincosf_fast(common_turn * (float)(16 + 8 * x), &sn, &cs);
+                v_common += sr[x] * cs + si[x] * sn;
+            }
+            if (best >= 0.60f * pw_pair && best > v_common + 0.06f * pw_pair) best_w = w_a;
+        }
+        ta[a] = best_w;
+        if (s2_fabsf(best_w - common_turn) >= 0.0030f) any_skew = 1;
+        if (pw[a] > pw_thr) {
+            twsum += pw[a] * best_w;
+            wsum  += pw[a];
         }
     }
-    return turn + s2_wrapf(s2_atan2f(si[3], sr[3]) - 40.0f * turn) * (1.0f / 40.0f);
+    if (!any_skew) {
+        *out_turn = common_turn;
+        S2_DEMOD_NO_UNROLL
+        for (int a = 0; a < 4; a++) out_dturn[a] = 0.0f;
+        return 0u;
+    }
+    const float base = (wsum > 0.0f) ? (twsum / wsum) : common_turn;
+    *out_turn = base;
+    S2_DEMOD_NO_UNROLL
+    for (int a = 0; a < 4; a++) {
+        float dt = ta[a] - base;
+        if (s2_fabsf(dt) < 0.0005f) dt = 0.0f;
+        out_dturn[a] = dt;
+        S2_DEMOD_NO_UNROLL
+        for (int i = 0; i < 24; i++) {
+            float cs, sn;
+            s2_sincosf_fast(-dt * (float)k_s2_ofdm_pilots[i], &sn, &cs);
+            skew_pil[a][i] = fo_q15(cs, sn);
+        }
+        float cs, sn, dc, ds;
+        s2_sincosf_fast(-dt * -444.0f, &sn, &cs);
+        s2_sincosf_fast(-dt * 8.0f, &ds, &dc);
+        S2_DEMOD_NO_UNROLL
+        for (int n = 0; n < S2_FOLLOW_N; n++) {
+            skew_comb[a][n] = fo_q15(cs, sn);
+            const float nc = cs * dc - sn * ds;
+            sn = cs * ds + sn * dc;
+            cs = nc;
+        }
+    }
+    return 1u;
+}
+
+/* Band-edge phase-turn extrapolation (F-004): extrapolates ghost comb bin h[-1] (left=1) or
+ * h[S2_FOLLOW_N] (left=0) using the unit phase turn of the 3 outer comb intervals so the 3-tap
+ * smoother introduces zero boundary phase/amplitude pull under steep analog LPF rolloff. */
+static S2_DEMOD_SMALL uint32_t s2_cp_edge_ghost(const uint32_t *h, int left)
+{
+    float sr = 0.0f, si = 0.0f;
+    const int n0 = left ? 0 : (S2_FOLLOW_N - 4);
+    for (int n = n0; n < n0 + 3; n++) {
+        const uint32_t a = left ? h[n] : h[n + 1];
+        const uint32_t b = left ? h[n + 1] : h[n];
+        const float ar = (float)(int16_t)a, ai = (float)((int32_t)a >> 16);
+        const float br = (float)(int16_t)b, bi = (float)((int32_t)b >> 16);
+        sr += ar * br + ai * bi;
+        si += ai * br - ar * bi;
+    }
+    const uint32_t edge = left ? h[0] : h[S2_FOLLOW_N - 1];
+    const float m = s2_sqrtf(sr * sr + si * si);
+    if (!(m > 1.0f) || sr <= 0.0f) return edge;
+    return fo_turn(edge, fo_q15(sr / m, si / m));
+}
+
+/* Local band-edge chord-to-arc secant for fo_line() on outer 3 comb intervals (n=0..2 or 108..110) */
+static S2_DEMOD_SMALL int32_t s2_cp_edge_sec(const uint32_t *v, int left, int32_t sec_base)
+{
+    float sr = 0.0f, p0 = 0.0f, p1 = 0.0f;
+    const int n0 = left ? 0 : (S2_FOLLOW_N - 4);
+    for (int n = n0; n < n0 + 3; n++) {
+        const float ar = (float)(int16_t)v[n],     ai = (float)((int32_t)v[n] >> 16);
+        const float br = (float)(int16_t)v[n + 1], bi = (float)((int32_t)v[n + 1] >> 16);
+        sr += br * ar + bi * ai;
+        p0 += ar * ar + ai * ai;
+        p1 += br * br + bi * bi;
+    }
+    const float den = s2_sqrtf(p0 * p1);
+    if (!(den > 1.0f) || sr <= 0.0f) return sec_base;
+    float c = sr / den;
+    if (c > 1.0f) c = 1.0f;
+    float hc = s2_sqrtf(0.5f * (1.0f + c));
+    if (hc < 0.7f) hc = 0.7f;
+    const int32_t s = (int32_t)((1.0f / hc - 1.0f) * 65536.0f);
+    return (s > sec_base) ? s : sec_base;
 }
 
 /* The FFT window moved by delta samples (see s2_cp_mrc_engine_shift_ref): only the delay is another one */
@@ -168,7 +324,8 @@ static inline void s2_cp_follow_shift(struct s2_cp_follow *t, int32_t delta)
 
 /* Continual pilots of a bank, summed and halved often enough to stay in 16 bits; returns the symbols used */
 static S2_DEMOD_NOINLINE uint32_t s2_cp_follow_pilots(const uint8_t *gpre, uint32_t n_syms, const uint8_t good[4],
-                                                      const float c[4], const float g[4], float turn, uint32_t q[24][4],
+                                                      const float c[4], const float g[4], float turn,
+                                                      const uint32_t (*skew_pil)[24], uint32_t q[24][4],
                                                       struct s2_cp_irc *irc,
                                                       s2_cp_mrc_poll_fn poll_cb, void *poll_ctx)
 {
@@ -198,7 +355,8 @@ static S2_DEMOD_NOINLINE uint32_t s2_cp_follow_pilots(const uint8_t *gpre, uint3
             const float sg = (float)k_s2_ofdm_pilot_signs[i];
             const uint32_t p = fo_q15(cs * sg, sn * sg);
             for (int a = 0; a < 4; a++) {
-                const uint32_t y = s[(uint32_t)a * (S2_DEM_GPRE_ANT_OFF / 4u) + (uint32_t)i];
+                uint32_t y = s[(uint32_t)a * (S2_DEM_GPRE_ANT_OFF / 4u) + (uint32_t)i];
+                if (skew_pil) y = fo_turn(y, skew_pil[a][i]);
                 const int32_t pr = fo_smusd(y, p), pi = fo_smuadx(y, p);
                 re[i][a] += pr >> 2;
                 im[i][a] += pi >> 2;
@@ -247,8 +405,14 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_bank(struct s2_cp_follow *t, const ui
     uint32_t q[24][4];
 
     if (!t->tbl) s2_cp_follow_tables(t);
-    if (!t->on) t->turn = 0.0f;
-    if (s2_cp_follow_pilots(gpre, n_syms, good, c, g, t->turn, q, &t->irc, poll_cb, poll_ctx) == 0u) return;
+    if (!t->on) {
+        t->turn = 0.0f;
+        t->has_skew = 0u;
+        for (int a = 0; a < 4; a++) t->dturn[a] = 0.0f;
+    }
+    if (s2_cp_follow_pilots(gpre, n_syms, good, c, g, t->turn,
+                            t->has_skew ? (const uint32_t (*)[24])t->skew_pil : (const uint32_t (*)[24])0,
+                            q, &t->irc, poll_cb, poll_ctx) == 0u) return;
     if (poll_cb) poll_cb(poll_ctx);
 
     /* 1. Does the kept channel still fit the continual pilots, and is the delay still right? */
@@ -302,19 +466,25 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_bank(struct s2_cp_follow *t, const ui
                 }
                 t->on = 0u;
                 t->turn = 0.0f;
-                (void)s2_cp_follow_pilots(gpre, n_syms, good, c, g, 0.0f, q, (struct s2_cp_irc *)0, poll_cb, poll_ctx);
+                t->has_skew = 0u;
+                for (int a = 0; a < 4; a++) t->dturn[a] = 0.0f;
+                (void)s2_cp_follow_pilots(gpre, n_syms, good, c, g, 0.0f, (const uint32_t (*)[24])0,
+                                          q, (struct s2_cp_irc *)0, poll_cb, poll_ctx);
             }
         }
     }
     const uint32_t fresh = !t->on;
     if (fresh) {
-        /* Anew: find the delay, take it out of the sums, begin with the coarse channel */
-        const float more = s2_cp_follow_find_turn(q);
-        for (int i = 0; i < 24; i++) {
-            float cs, sn;
-            s2_sincosf_fast(-more * (float)k_s2_ofdm_pilots[i], &sn, &cs);
-            const uint32_t p = fo_q15(cs, sn);
-            for (int a = 0; a < 4; a++) q[i][a] = fo_turn(q[i][a], p);
+        /* Anew: find per-antenna delays (RXDFE path-skew cal), take them out of the sums, begin with coarse channel */
+        float more = 0.0f;
+        t->has_skew = s2_cp_follow_find_turns(q, &more, t->dturn, t->skew_pil, t->skew_comb);
+        for (int a = 0; a < 4; a++) {
+            const float ta = more + t->dturn[a];
+            for (int i = 0; i < 24; i++) {
+                float cs, sn;
+                s2_sincosf_fast(-ta * (float)k_s2_ofdm_pilots[i], &sn, &cs);
+                q[i][a] = fo_turn(q[i][a], fo_q15(cs, sn));
+            }
         }
         t->turn += more;
         t->off_r = 1.0f;
@@ -361,7 +531,11 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_bank(struct s2_cp_follow *t, const ui
             uint32_t *s1 = t->s1[n], *s2 = t->s2[n], e[4];
             uint32_t neg;
             if (known) {
-                for (uint32_t a = 0u; a < 4u; a++) e[a] = fo_turn(y[a * (S2_DEM_GPRE_ANT_OFF / 4u)], p);
+                for (uint32_t a = 0u; a < 4u; a++) {
+                    uint32_t v = fo_turn(y[a * (S2_DEM_GPRE_ANT_OFF / 4u)], p);
+                    if (t->has_skew) v = fo_turn(v, t->skew_comb[a][n]);
+                    e[a] = v;
+                }
                 neg = fo_comb_neg(n);
                 if (((n >> 2) & 1u) == 0u) {
                     const uint32_t *u = q[t->seg[n]];
@@ -384,7 +558,9 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_bank(struct s2_cp_follow *t, const ui
                 const uint32_t *pc = t->p[n];
                 int64_t d = 0;
                 for (uint32_t a = 0u; a < 4u; a++) {
-                    e[a] = fo_turn(y[a * (S2_DEM_GPRE_ANT_OFF / 4u)], p);
+                    uint32_t v = fo_turn(y[a * (S2_DEM_GPRE_ANT_OFF / 4u)], p);
+                    if (t->has_skew) v = fo_turn(v, t->skew_comb[a][n]);
+                    e[a] = v;
                     d = fo_smlald(e[a], fo_half(pc[a], fo_half(pc[a], s1[a])), d);
                 }
                 neg = (uint32_t)((int32_t)(d >> 32) >> 31);
@@ -472,12 +648,44 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_weights(struct s2_cp_follow *t, struc
     }
     if (poll_cb) poll_cb(poll_ctx);
 
-    /* 2. Half of each place and a quarter of each neighbour; sub-band MMSE-IRC (shrinks to MRC); delay & slope back in */
-    float cs, sn, dc, ds, mx = 1e-30f, sum = 0.0f;
-    s2_sincosf_fast(-444.0f * step - wph, &sn, &cs);
-    s2_sincosf_fast(8.0f * step, &ds, &dc);
+    /* 2. Band-edge phase-turn ghost points + 3-tap smoother + sub-band MMSE-IRC + per-antenna delay/slope back in */
+    uint32_t h_lo[4], h_hi[4];
+    for (int a = 0; a < 4; a++) {
+        uint32_t el[4], er[4];
+        for (int k = 0; k < 4; k++) {
+            el[k] = t->h[k][a];
+            er[k] = t->h[S2_FOLLOW_N - 4 + k][a];
+        }
+        /* Local outward phase-turn extrapolation for h[-1] and h[S2_FOLLOW_N] */
+        float sr = 0.0f, si = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            const float ar = (float)(int16_t)el[k], ai = (float)((int32_t)el[k] >> 16);
+            const float br = (float)(int16_t)el[k + 1], bi = (float)((int32_t)el[k + 1] >> 16);
+            sr += ar * br + ai * bi;
+            si += ai * br - ar * bi;
+        }
+        float m = s2_sqrtf(sr * sr + si * si);
+        h_lo[a] = (m > 1.0f && sr > 0.0f) ? fo_turn(el[0], fo_q15(sr / m, si / m)) : el[0];
+        sr = si = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            const float ar = (float)(int16_t)er[k + 1], ai = (float)((int32_t)er[k + 1] >> 16);
+            const float br = (float)(int16_t)er[k], bi = (float)((int32_t)er[k] >> 16);
+            sr += ar * br + ai * bi;
+            si += ai * br - ar * bi;
+        }
+        m = s2_sqrtf(sr * sr + si * si);
+        h_hi[a] = (m > 1.0f && sr > 0.0f) ? fo_turn(er[3], fo_q15(sr / m, si / m)) : er[3];
+    }
+    float cs_a[4], sn_a[4], dc_a[4], ds_a[4], mx = 1e-30f, sum = 0.0f;
+    for (int a = 0; a < 4; a++) {
+        const float sa = step + t->dturn[a];
+        s2_sincosf_fast(-444.0f * sa - wph, &sn_a[a], &cs_a[a]);
+        s2_sincosf_fast(8.0f * sa, &ds_a[a], &dc_a[a]);
+    }
     for (int n = 0; n < S2_FOLLOW_N; n++) {
-        const uint32_t *h0 = t->h[(n > 0) ? n - 1 : 0], *h1 = t->h[n], *h2 = t->h[(n < S2_FOLLOW_N - 1) ? n + 1 : n];
+        const uint32_t *h0 = (n > 0) ? t->h[n - 1] : h_lo;
+        const uint32_t *h1 = t->h[n];
+        const uint32_t *h2 = (n < S2_FOLLOW_N - 1) ? t->h[n + 1] : h_hi;
         const uint32_t b = s2_irc_comb_band(n);
         float hr[4], hi[4], ur[4], ui[4], l1 = 0.0f;
         if (poll_cb && (n & 15) == 15) poll_cb(poll_ctx);
@@ -488,8 +696,8 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_weights(struct s2_cp_follow *t, struc
         }
         const float den = s2_fmaxf(s2_cp_irc_apply(&t->irc.p[b], hr, hi, ur, ui), 0.0f) + 1e-9f;
         const float inv = 1.0f / den;
-        const float ic = inv * cs, is = inv * sn;
         for (int a = 0; a < 4; a++) {
+            const float ic = inv * cs_a[a], is = inv * sn_a[a];
             const float x = ur[a] * ic - ui[a] * is, y = ur[a] * is + ui[a] * ic;
             const float ax = s2_fabsf(x), ay = s2_fabsf(y), l = ax + ay;
             t->w[n][2 * a] = x;
@@ -498,11 +706,11 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_weights(struct s2_cp_follow *t, struc
             if (ax > mx) mx = ax;
             if (ay > mx) mx = ay;
             if (l > l1) l1 = l;
+            const float nc = cs_a[a] * dc_a[a] - sn_a[a] * ds_a[a];
+            sn_a[a] = cs_a[a] * ds_a[a] + sn_a[a] * dc_a[a];
+            cs_a[a] = nc;
         }
         sum += l1;
-        const float nc = cs * dc - sn * ds;
-        sn = cs * ds + sn * dc;
-        cs = nc;
     }
     {
         float psum = pw[0] + pw[1] + pw[2] + pw[3];
@@ -531,22 +739,24 @@ static S2_DEMOD_NOINLINE void s2_cp_follow_weights(struct s2_cp_follow *t, struc
         }
     }
 
-    /* 4. All carriers. The bins run on and wrap once at 1024, between places 54 and 57. */
-    float hs, hc;
-    s2_sincosf_fast(4.0f * step, &hs, &hc);
-    const int32_t sec = (int32_t)((1.0f / ((hc > 0.7f) ? hc : 0.7f) - 1.0f) * 65536.0f);
+    /* 4. All carriers with per-antenna arc secant + local band-edge arc tracking. */
     const uint32_t b0 = (uint32_t)s2_demod_fft_bin(0, e->sh);
     for (int a = 0; a < 4; a++) {
+        float hs, hc;
+        s2_sincosf_fast(4.0f * (step + t->dturn[a]), &hs, &hc);
+        const int32_t sec = (int32_t)((1.0f / ((hc > 0.7f) ? hc : 0.7f) - 1.0f) * 65536.0f);
         uint32_t *w = (uint32_t *)(void *)(w_out + a * 2048), *o = w + b0, mid[25];
         const uint32_t *v = t->q15[a];
+        const int32_t sec_l = s2_cp_edge_sec(v, 1, sec);
+        const int32_t sec_r = s2_cp_edge_sec(v, 0, sec);
         if (poll_cb) poll_cb(poll_ctx);
-        for (int n = 0; n < 54; n++) o = fo_line(o, v[n], v[n + 1], sec);
+        for (int n = 0; n < 54; n++) o = fo_line(o, v[n], v[n + 1], (n < 3) ? sec_l : sec);
         uint32_t *m = mid;
         if (poll_cb) poll_cb(poll_ctx);
         for (int n = 54; n < 57; n++) m = fo_line(m, v[n], v[n + 1], sec);
         for (uint32_t j = 0u; j < 24u; j++) w[(b0 + 432u + j) & 1023u] = mid[j];
         o = w + ((b0 + 456u) & 1023u);
-        for (int n = 57; n < S2_FOLLOW_N - 1; n++) o = fo_line(o, v[n], v[n + 1], sec);
+        for (int n = 57; n < S2_FOLLOW_N - 1; n++) o = fo_line(o, v[n], v[n + 1], (n >= S2_FOLLOW_N - 4) ? sec_r : sec);
         *o++ = v[S2_FOLLOW_N - 1];
         while (o < w + b0) *o++ = 0u;
     }

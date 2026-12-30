@@ -93,6 +93,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "reacq.h"
 #include "n3_snr.h"
 #include "s2_radio.h"
+#include "gfsk.h"
 #include "screen.h"
 #include "upscale.h"
 #include "c2d.h"
@@ -6020,7 +6021,7 @@ static int viewer_main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "play") == 0) return play_main(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "thumbs") == 0) return thumbs_main(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "c2d-test") == 0) return screen_c2d_test();
-    if (argc >= 2 && strcmp(argv[1], "stock") == 0) return radio_stock(1) == 0 ? 0 : 1;
+    if (argc >= 2 && strcmp(argv[1], "stock") == 0) { ofdm_gfsk_back(1); return radio_stock(1) == 0 ? 0 : 1; }
     if (argc >= 3 && strcmp(argv[1], "load") == 0) return radio_load(argv[2], &g_stop) == 0 ? 0 : 1;
     if (argc >= 4 && strcmp(argv[1], "load-s2") == 0) return radio_load_s2(argv[2], argv[3], &g_stop) == 0 ? 0 : 1;
     if (argc >= 4 && strcmp(argv[1], "load-s2-lite") == 0) return radio_load_s2_lite(argv[2], argv[3], &g_stop) == 0 ? 0 : 1;
@@ -6188,6 +6189,13 @@ static int viewer_main(int argc, char **argv) {
     g_quiet = ofdm_race_quiet(&set) && !g_iq_mode && !iq_capture;
     g_iq_live = set.iq_live && !g_iq_mode && !set.iq_rec && !g_quiet;      /* the recorder needs the time for its card */
     g_iq_port = set.iq_port;
+    if (set.mute_2g4) {
+        const int gr = ofdm_gfsk_quiet();
+        fprintf(stderr, "open_ofdm: 2.4 GHz nRF52810 %s\n",
+                gr == 0 ? "muted (dev.conf mute_2g4=1)" :
+                gr > 0  ? "left on (boot guard or unsupported platform)" :
+                          "mute failed, agent restored");
+    }
 #if TG_TUNE_LAYOUT == 2
     if (set.lna >= 0) s2_radio_set_lna(set.lna);    /* dev.conf lna; test.txt's wins */
     const int s2_key = n3_s2_test_keys();
@@ -6305,6 +6313,7 @@ int main(int argc, char **argv) {
     char osd[300];                                      /* the colour OSD font that comes with the mod (osd_card.h) */
     setenv(OSD_COLOUR_ENV, ofdm_file(osd, sizeof osd, OSD_COLOUR_ASSET), 1);
     const int r = viewer_main(argc, argv);
+    ofdm_gfsk_back(0);
     if (r != 0 || !from_list || !g_back) return r;
     for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
     char bin[256];

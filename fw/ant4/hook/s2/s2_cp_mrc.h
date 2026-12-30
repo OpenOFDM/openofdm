@@ -581,6 +581,58 @@ typedef int (*s2_cp_mrc_poll_fn)(void *ctx);
  *   - Hoists the 8 comb taps into FP registers outside p=0..7 and polls poll_cb every 16 comb bins
  *   - Returns 1 immediately if poll_cb signals abort, else 0.
  */
+/* Band-edge phase-turn window prep (F-004): build a locally phase-flat 8-comb window at left (a0=0)
+ * or right (a0=104) band edge so steep analog LPF group-delay rolloff stays exact inside k_s2_cp_fit. */
+static S2_DEMOD_SMALL void s2_cp_mrc_prep_edge_win(const float *hr, const float *hi,
+                                                   const float *tr, const float *ti,
+                                                   float turn_r, float turn_i, int a0,
+                                                   float hr_e[8], float hi_e[8],
+                                                   float tr_e[8], float ti_e[8],
+                                                   float *out_sr, float *out_si)
+{
+    float xr[8], xi[8];
+    S2_DEMOD_NO_UNROLL
+    for (int m = 0; m < 8; m++) {
+        const int idx = a0 + m;
+        xr[m] = hr[idx] * tr[idx] - hi[idx] * ti[idx];
+        xi[m] = hi[idx] * tr[idx] + hr[idx] * ti[idx];
+    }
+    float esr = 0.0f, esi = 0.0f;
+    S2_DEMOD_NO_UNROLL
+    for (int m = 0; m < 7; m++) {
+        esr += xr[m + 1] * xr[m] + xi[m + 1] * xi[m];
+        esi += xi[m + 1] * xr[m] - xr[m + 1] * xi[m];
+    }
+    const float em = s2_sqrtf(esr * esr + esi * esi);
+    float etr = turn_r, eti = turn_i;
+    if (em > 1e-12f && (esr * turn_r + esi * turn_i) > 0.0f) {
+        etr = esr / em;
+        eti = esi / em;
+    }
+    tr_e[0] = 1.0f;
+    ti_e[0] = 0.0f;
+    S2_DEMOD_NO_UNROLL
+    for (int m = 0; m < 7; m++) {
+        tr_e[m + 1] = tr_e[m] * etr - ti_e[m] * eti;
+        ti_e[m + 1] = tr_e[m] * eti + ti_e[m] * etr;
+    }
+    S2_DEMOD_NO_UNROLL
+    for (int m = 0; m < 8; m++) {
+        hr_e[m] = xr[m] * tr_e[m] + xi[m] * ti_e[m];
+        hi_e[m] = xi[m] * tr_e[m] - xr[m] * ti_e[m];
+    }
+    float s1r = etr, s1i = eti;
+    S2_DEMOD_NO_UNROLL
+    for (int k = 0; k < 3; k++) {
+        const float p1 = 0.5f * (1.0f + s1r);
+        const float m1 = 0.5f * (1.0f - s1r);
+        s1r = s2_sqrtf(s2_fmaxf(0.0f, p1));
+        s1i = s2_copysignf(s2_sqrtf(s2_fmaxf(0.0f, m1)), s1i);
+    }
+    *out_sr = s1r;
+    *out_si = s1i;
+}
+
 static S2_DEMOD_NOINLINE int s2_cp_mrc_fit_carriers(const float *hcr, const float *hci,
                                                     float turn_r, float turn_i, int dc_fill,
                                                     float *hr_out, float *hi_out, float *a2_out,
@@ -618,15 +670,25 @@ static S2_DEMOD_NOINLINE int s2_cp_mrc_fit_carriers(const float *hcr, const floa
         hi[dc_fill] = ((hi[dc_fill - 1] + hi[dc_fill + 1]) * 4.0f - hi[dc_fill - 2] - hi[dc_fill + 2]) * (1.0f / 6.0f);
     }
 
+    float hr_e[2][8], hi_e[2][8], tr_e[2][8], ti_e[2][8], sr_e[2], si_e[2];
+    s2_cp_mrc_prep_edge_win(hr, hi, tr, ti, turn_r, turn_i, 0, hr_e[0], hi_e[0], tr_e[0], ti_e[0], &sr_e[0], &si_e[0]);
+    s2_cp_mrc_prep_edge_win(hr, hi, tr, ti, turn_r, turn_i, 104, hr_e[1], hi_e[1], tr_e[1], ti_e[1], &sr_e[1], &si_e[1]);
+
     for (int n = 0; n < 112; n++) {
         if (((n & 15) == 0) && n > 0 && poll_cb && poll_cb(poll_ctx)) return 1;
         const int at = (n < 3) ? 0 : ((n > 107) ? 104 : (n - 3));
         const int o  = n - at;
-        const float h0r = hr[at + 0], h1r = hr[at + 1], h2r = hr[at + 2], h3r = hr[at + 3];
-        const float h4r = hr[at + 4], h5r = hr[at + 5], h6r = hr[at + 6], h7r = hr[at + 7];
-        const float h0i = hi[at + 0], h1i = hi[at + 1], h2i = hi[at + 2], h3i = hi[at + 3];
-        const float h4i = hi[at + 4], h5i = hi[at + 5], h6i = hi[at + 6], h7i = hi[at + 7];
-        float wr = tr[n], wi = ti[n];
+        const int use_e = (n < 3) ? 0 : ((n > 107) ? 1 : -1);
+        const float *h_rp = (use_e >= 0) ? hr_e[use_e] : (hr + at);
+        const float *h_ip = (use_e >= 0) ? hi_e[use_e] : (hi + at);
+        const float h0r = h_rp[0], h1r = h_rp[1], h2r = h_rp[2], h3r = h_rp[3];
+        const float h4r = h_rp[4], h5r = h_rp[5], h6r = h_rp[6], h7r = h_rp[7];
+        const float h0i = h_ip[0], h1i = h_ip[1], h2i = h_ip[2], h3i = h_ip[3];
+        const float h4i = h_ip[4], h5i = h_ip[5], h6i = h_ip[6], h7i = h_ip[7];
+        float wr = (use_e >= 0) ? tr_e[use_e][o] : tr[n];
+        float wi = (use_e >= 0) ? ti_e[use_e][o] : ti[n];
+        const float s_step_r = (use_e >= 0) ? sr_e[use_e] : sr;
+        const float s_step_i = (use_e >= 0) ? si_e[use_e] : si;
         const float *fw = k_s2_cp_fit[o][0];
         float *or_p = hr_out + (n << 3);
         float *oi_p = hi_out + (n << 3);
@@ -642,8 +704,8 @@ static S2_DEMOD_NOINLINE int s2_cp_mrc_fit_carriers(const float *hcr, const floa
             or_p[p] =  (r * wr - q * wi);
             oi_p[p] = -(r * wi + q * wr);
             oa_p[p] =  r * r + q * q;
-            float nwr = wr * sr - wi * si;
-            wi = wr * si + wi * sr;
+            float nwr = wr * s_step_r - wi * s_step_i;
+            wi = wr * s_step_i + wi * s_step_r;
             wr = nwr;
         }
     }
@@ -898,20 +960,23 @@ static S2_DEMOD_NOINLINE void s2_cp_mrc_engine_build_weights(struct s2_cp_mrc_en
                 hi_a[n] *= inv_sgn[n];
             }
         }
-        float lin_sr = 0.0f, lin_si = 0.0f, lin_pw = 1e-30f;
+        /* Sum |sum_n H_a[n+1]*conj(H_a[n])| per antenna so RXDFE inter-chain path skew never cancels agree_lin */
+        float lin_m = 0.0f, lin_pw = 1e-30f;
         for (uint32_t a = 0u; a < ants; a++) {
             if (!(active_mask & (1u << a))) continue;
             float wa = e->wn[a];
+            float asr = 0.0f, asi = 0.0f, apw = 0.0f;
             for (int n = 0; n < 111; n++) {
                 if (n == 54 || n == 55) continue;
                 float r0 = e->h2_re[a][n],     i0 = e->h2_im[a][n];
                 float r1 = e->h2_re[a][n + 1], i1 = e->h2_im[a][n + 1];
-                lin_sr += (r1 * r0 + i1 * i0) * wa;
-                lin_si += (i1 * r0 - r1 * i0) * wa;
-                lin_pw += (r0 * r0 + i0 * i0) * wa;
+                asr += r1 * r0 + i1 * i0;
+                asi += i1 * r0 - r1 * i0;
+                apw += r0 * r0 + i0 * i0;
             }
+            lin_m  += s2_sqrtf(asr * asr + asi * asi) * wa;
+            lin_pw += apw * wa;
         }
-        float lin_m     = s2_sqrtf(lin_sr * lin_sr + lin_si * lin_si);
         float agree_lin = lin_m / lin_pw;
         if (agree_lin >= 0.42f) {
             e->known_locked  = 1u;

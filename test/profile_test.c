@@ -102,7 +102,11 @@ int main(void) {
     s = both("engine=DSP ultra\n", "profile=racing\npll_pull_ppm=9999\n");
     CHECK(s.pll_pull_ppm == 0 && !s.ultra2);            /* out-of-range (>1800) rejected, ultra2 defaults off */
     s = both("engine=DSP ultra\n", "profile=racing\nultra2=1\n");
-    CHECK(s.ultra2 == 1 && s.race == 2);
+    CHECK(s.ultra2 == 1 && s.race == 2 && !s.mute_2g4);
+    s = both("engine=DSP ultra\nmute_2g4=1\n", "profile=racing\n");
+    CHECK(!s.mute_2g4);                                 /* dev.conf-only key ignored in open_ofdm.conf */
+    s = both("engine=DSP ultra\n", "profile=racing\nmute_2g4=1\n");
+    CHECK(s.mute_2g4 == 1);
 
     /* an unknown name: no profile */
     s = both("engine=DSP ultra\n", "profile=fast\n");
