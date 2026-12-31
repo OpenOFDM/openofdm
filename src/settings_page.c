@@ -44,7 +44,7 @@ static const srow_t PICTURE[] = {
     { "sparkle", "Sparkle filter", "Paints over single white, black or coloured specks, from the picture around them. Works together with Glitch cleanup. Tip: it does not remove bands, and leaves a very broken picture as it came.", 0, 0 },
 };
 static const srow_t RADIO[] = {
-    { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
+    { "engine",     "Engine", "DSP: for most flights. Racing, Normal, Long range: test modes, not flown. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
     { "side_ant",   "Antennas", "The two in the middle are always in use. Left and right use the fold-out antenna or the one in the forehead pad. From the next channel you open.", ADV | G3 | DSP, 0 },
     { "video_mode", "Video mode", "Auto follows the video transmitter. A fixed mode starts sooner.", 0, 0 },
     { "hold",       "On signal loss", "How long the last picture stays with SIGNAL LOST while the goggles search. Then the search page.", 0, 0 },
@@ -203,7 +203,8 @@ static void step(set_t *s, int r, int dir) {
         snprintf(o, sizeof o, "%s", v->f.opts);
         for (char *p = strtok_r(o, "|", &save); p && n < VALUES; p = strtok_r(NULL, "|", &save)) {
             if (!strcmp(p, v->v)) at = n;
-            else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
+            else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV) &&
+                     (TG_PANEL_FIXED || (strcmp(p, "Racing") && strcmp(p, "Normal") && strcmp(p, "Long range")))) continue;
             else if (TG_CAPS_WIDE && !strcmp(p, "AVI")) continue;      /* the N3's: it has the JPEG encoder */
             opt[n++] = p;
         }

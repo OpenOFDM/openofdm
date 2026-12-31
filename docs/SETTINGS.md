@@ -330,14 +330,18 @@ everything is as released. A key in `dev.conf` also wins over the same key of th
 `profile=normal`, `profile=racing`, `profile=long_range` or `profile=ultra_16` in `dev.conf` sets several of the keys above at once, as if they
 were written before the rest of `dev.conf`: a key of its own still wins (`profile=racing` with `pll_ahead=250` keeps 250; keep `lo_offset=0` in `dev.conf` if your VTX does not lock at `-92`). The
 engine stays the menu's. A profile applies only with the engine it is made for; with another one it is left out and the log
-says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the menu.
+says `profile ... NOT applied: it is made for ...`. Not flight tested.
+
+**In the menu:** **Engine → Racing**, **Normal** or **Long range** (Goggles 3) sets the engine and its profile in one choice. `engine=` and
+`profile=` of `dev.conf` count as follows: its `engine=` still wins over the menu, its `profile=` is left out. With **Normal** and **Long range** the
+keys `lat_prio`, `lat_match`, `pll_ahead`, `pll_pct` and `split_row` of `dev.conf` are left out too, as they are tuned for `DSP ultra`.
 
 | Profile | Engine | Keys |
 |---|---|---|
-| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early`, `genlock_fast` on, `vfp_snap` off, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
+| `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early` on, `genlock_fast`, `vfp_snap` off, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
 | `ultra_16` | `DSP ultra 16` or `DSP ultra` | Full `racing` stack + 16-bit Door 2 4-symbol AP (`bits16=1`, `fw_16_ultra=2` -> 0-restart overlapped `ap_ofdm4w4.bin`; override `fw_16_ultra=1` for early-send `ap_ofdm4wu.bin`), `genlock_fast` on, `vfp_snap` off |
-| `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio`, `vfp_snap` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq`, `genlock_fast` on |
-| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost`, `vfp_snap` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd`, `genlock_fast` on, the last picture kept (`hold` always) |
+| `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio`, `vfp_snap` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq` on, `genlock_fast` off |
+| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost`, `vfp_snap` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, `genlock_fast` off, the last picture kept (`hold` always) |
 
 ## Known problems
 

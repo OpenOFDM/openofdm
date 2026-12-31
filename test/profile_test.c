@@ -120,6 +120,37 @@ int main(void) {
     CHECK(!strcmp(ofdm_profile_name(OFDM_PROFILE_LONG_RANGE), "long_range") && !strcmp(ofdm_profile_name(0), "none"));
     CHECK(strstr(ofdm_profile_engine(OFDM_PROFILE_RACING), "ultra") != NULL);
 
+    /* the menu's modes: an engine and its profile in one choice, the same as the two set by hand */
+    static const char *const DEV = "lo_offset=0\nlat_prio=1\npll_ahead=150\nsplit_row=0\nlat_match=1\npll_pct=95\niq_net=1\n";
+    s = both("engine=Racing\n", "");
+    plain = both("engine=DSP ultra\n", "profile=racing\n");
+    CHECK(s.profile == OFDM_PROFILE_RACING && s.profile_engine && s.race == 2 && s.engine == OFDM_ENGINE_DSP4 && same(&s, &plain));
+    CHECK(s.fw_k2_early && s.dec_split && !s.genlock_fast && !s.bits16);
+    s = both("engine=Normal\n", "");
+    plain = both("engine=DSP race\n", "profile=normal\n");
+    CHECK(s.profile == OFDM_PROFILE_NORMAL && s.profile_engine && s.race == 1 && s.engine == OFDM_ENGINE_DSP4 && same(&s, &plain));
+    s = both("engine=Long range\n", "");
+    plain = both("engine=DSP (recommended)\n", "profile=long_range\n");
+    CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine && s.race == 0 && s.engine == OFDM_ENGINE_DSP4 && same(&s, &plain));
+    CHECK(!s.lost && s.hold == -1 && s.fly_keep);
+    /* dev.conf tuned for ultra: Racing keeps it, the other two leave out the latency keys and keep the rest */
+    s = both("engine=Racing\n", DEV);
+    CHECK(s.profile_engine && s.lat_prio && s.pll_ahead == 150 && s.lo_offset == 0);
+    s = both("engine=Normal\n", DEV);
+    plain = both("engine=DSP race\n", "lo_offset=0\nprofile=normal\n");
+    CHECK(s.profile_engine && same(&s, &plain) && !s.lat_prio && s.lo_offset == 0 && s.iq_net == 1);
+    s = both("engine=Long range\n", DEV);
+    plain = both("engine=DSP (recommended)\n", "lo_offset=0\nprofile=long_range\n");
+    CHECK(s.profile_engine && same(&s, &plain) && !s.lat_prio && s.lo_offset == 0);
+    /* another key of dev.conf still wins; dev.conf's own profile does not; its own engine= wins over the menu, as before */
+    s = both("engine=Racing\n", "genlock_fast=1\nprofile=long_range\n");
+    CHECK(s.profile == OFDM_PROFILE_RACING && s.genlock_fast && s.race == 2);
+    s = both("engine=Racing\n", "engine=DSP race\n");
+    CHECK(s.profile == OFDM_PROFILE_NONE && s.race == 1);
+    /* the engines as they were */
+    s = both("engine=DSP ultra\n", DEV);
+    CHECK(s.profile == OFDM_PROFILE_NONE && s.race == 2 && !s.fw_k2_early);
+
     printf(fails ? "profile: %d failed\n" : "profile: ok\n", fails);
     return fails != 0;
 }

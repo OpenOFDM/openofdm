@@ -46,6 +46,10 @@ static const char *const ENGINE[] = { "E3T", "DSP", "DSP 4 antennas", "DSP 4 ant
 #define ENGINE_MENU_16  "DSP 16-bit (test)"
 #define ENGINE_MENU_RACE    "DSP race"     /* DSP 4 antennas, race: 8-symbol chunks, panel_90, panel_rows (G3, test) */
 #define ENGINE_MENU_ULTRA   "DSP ultra"    /* race and 4-symbol chunks, direct, pll_lock, inline_row */
+/* the menu's three modes: an engine and its profile in one choice (mode_apply) */
+#define MODE_RACING     "Racing"
+#define MODE_NORMAL     "Normal"
+#define MODE_LONG_RANGE "Long range"
 #define ENGINE_MENU_ULTRA16 "DSP ultra 16" /* 16-bit Door 2 4-symbol Ultra (ap_ofdm4wu.bin + full Ultra/Genlock 1+4 stack) */
 static const char *const RX[] = { "Flown", "v3", "v4", NULL };
 static const char *const OSD_FONT[] = { OSD_FONT_LABELS, NULL };
@@ -88,6 +92,33 @@ typedef struct { const char *cfg, *dev; } conf_t;
 static int get(const conf_t *c, const char *key, char *out, size_t n) {
     if (c->dev && ofdm_conf_value(c->dev, key, out, n)) return 1;
     return !ofdm_dev_key(key) && c->cfg && ofdm_conf_value(c->cfg, key, out, n);
+}
+
+/* A mode of the menu's Engine: `out` is dev.conf as if it had the mode's engine and profile in front. Its own engine and profile
+ * lines are left out, and for Normal and Long range the latency keys too, which are tuned for ultra (every other key of dev.conf
+ * still wins, as with profile=). 1: `eng` is a mode; 0: it is not, out is not used */
+static int mode_apply(const char *eng, const char *dev, char *out, size_t n) {
+    static const char *const ALWAYS[] = { "engine", "profile", NULL };
+    static const char *const ULTRAS[] = { "lat_prio", "lat_match", "pll_ahead", "pll_pct", "split_row", NULL };
+    const int racing = !strcmp(eng, MODE_RACING), normal = !strcmp(eng, MODE_NORMAL);
+    if (!racing && !normal && strcmp(eng, MODE_LONG_RANGE)) return 0;
+    size_t at = (size_t)snprintf(out, n, "engine=%s\nprofile=%s\n", racing ? ENGINE_MENU_ULTRA : normal ? ENGINE_MENU_RACE : ENGINE_MENU_DSP,
+                                 racing ? "racing" : normal ? "normal" : "long_range");
+    for (const char *l = dev; l && *l;) {
+        const char *end = strchr(l, '\n');
+        const size_t len = end ? (size_t)(end - l) + 1 : strlen(l), key = strcspn(l, "=\n");
+        int drop = 0;
+        for (int i = 0; ALWAYS[i]; i++) drop |= strlen(ALWAYS[i]) == key && !strncmp(l, ALWAYS[i], key);
+        for (int i = 0; !racing && ULTRAS[i]; i++) drop |= strlen(ULTRAS[i]) == key && !strncmp(l, ULTRAS[i], key);
+        if (!drop) {
+            if (at + len >= n) break;
+            memcpy(out + at, l, len);
+            at += len;
+        }
+        l += len;
+    }
+    out[at] = 0;
+    return 1;
 }
 
 /* Profiles (docs/SETTINGS.md#profiles). Racing: today's DSP ultra set (the engine turns it on; pll_ahead 150 follows from
@@ -243,8 +274,9 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     char cfg_text[CONF_MAX], dev_text[CONF_MAX];      /* not static: the HUD thread reads them too (hud.c) */
     s->read = read_text(path, cfg_text, sizeof cfg_text);
     s->dev = read_text(ofdm_settings_dev_path, dev_text, sizeof dev_text);
-    const conf_t c = { s->read ? cfg_text : NULL, s->dev ? dev_text : NULL };
-    char v[96];
+    conf_t c = { s->read ? cfg_text : NULL, s->dev ? dev_text : NULL };
+    char v[96], mode_text[CONF_MAX + 64];
+    if (get(&c, "engine", v, sizeof v) && mode_apply(v, c.dev, mode_text, sizeof mode_text)) c.dev = mode_text;
 #define FLAG(key, field) do { if (get(&c, key, v, sizeof v)) s->field = on_flag(v, s->field); } while (0)
 #define PICK(key, field, labels) do { if (get(&c, key, v, sizeof v)) s->field = choice(v, labels, s->field); } while (0)
     FLAG("osd", osd);

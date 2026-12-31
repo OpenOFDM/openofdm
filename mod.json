@@ -71,7 +71,7 @@
       "type": "enum",
       "label": "Engine",
       "default": "DSP (recommended)",
-      "options": ["DSP (recommended)", "DSP 16-bit (test)", "DSP race", "DSP ultra", "DSP ultra 16", "E3T"],
+      "options": ["DSP (recommended)", "Racing", "Normal", "Long range", "DSP 16-bit (test)", "DSP race", "DSP ultra", "DSP ultra 16", "E3T"],
       "live": true,
       "help": "16-bit, race, ultra: tests. E3T: +10 ms, 540p60. Next channel open.",
       "when": { "ui_mode": "Full list" }

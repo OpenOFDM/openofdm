@@ -1,5 +1,8 @@
 # OpenOFDM for DJI Goggles 3 and Goggles N3
 
+> [!CAUTION]
+> **This is the test branch `link-modes`. It is NOT FLIGHT TESTED.** Bench only: see [docs/LINK-MODES.md](docs/LINK-MODES.md) for what was tested and how to install it. To fly, use a [release](https://github.com/OpenOFDM/openofdm/releases).
+
 **Watch HDZero-compatible digital video on your DJI goggles, with their own radio. No extra receiver, no soldering.**
 
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/6zQ3ApQqKN)

@@ -433,11 +433,11 @@ static void bench_synthetic(void) {
 /* 3. Real Build #2 weak-signal dmg-*.bin benchmark (read-only if available) */
 static void bench_real_dmg(void) {
     static const char *const files[5] = {
-        "/home/ubuntu/builds/lat-loop/val/dmg-1-mild.bin",
-        "/home/ubuntu/builds/lat-loop/val/dmg-2-light.bin",
-        "/home/ubuntu/builds/lat-loop/val/dmg-3-moderate.bin",
-        "/home/ubuntu/builds/lat-loop/val/dmg-4-heavy.bin",
-        "/home/ubuntu/builds/lat-loop/val/dmg-5-severe.bin",
+        "val/dmg-1-mild.bin",
+        "val/dmg-2-light.bin",
+        "val/dmg-3-moderate.bin",
+        "val/dmg-4-heavy.bin",
+        "val/dmg-5-severe.bin",
     };
     static const char *const labels[5] = { "1-mild", "2-light", "3-mod", "4-heavy", "5-severe" };
     static frame_t raw, stock, q77;
@@ -445,7 +445,7 @@ static void bench_real_dmg(void) {
 
     FILE *probe = fopen(files[0], "rb");
     if (!probe) {
-        printf("\n(Real dmg-*.bin corpus not present at /home/ubuntu/builds/lat-loop/val/; skipped)\n");
+        printf("\n(Real dmg-*.bin corpus not present in val/; skipped)\n");
         return;
     }
     fclose(probe);
