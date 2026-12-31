@@ -2404,7 +2404,7 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
         const uint64_t late = __atomic_load_n(&g_pll_vblank_late, __ATOMIC_RELAXED);
         if (__atomic_load_n(&g_pll_vblank, __ATOMIC_RELAXED) || late > 0) {
             at = strlen(out);
-            snprintf(out + at, n - at, " late=%llu", (unsigned long long)late);
+            snprintf(out + at, n - at, " pll_late=%llu", (unsigned long long)late);
         }
     }
     pthread_mutex_unlock(&G.mu);
