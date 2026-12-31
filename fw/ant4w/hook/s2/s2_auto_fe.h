@@ -1634,22 +1634,53 @@ static __attribute__((noinline)) void s2_cp_tap_corr(const volatile uint32_t *ri
         const uint32_t lstr  = fe->lane_stride ? fe->lane_stride : S2_DOOR2_LANE_STRIDE;
         for (uint32_t a = 0u; a < 4u; a++) {
             if (!(cp_mask & (1u << a))) continue;
-            const volatile uint32_t *lring = (const volatile uint32_t *)(uintptr_t)(rbase + a * lstr);
+            const volatile uint32_t *lring   = (const volatile uint32_t *)(uintptr_t)(rbase + a * lstr);
+            const volatile uint64_t *lring64 = (const volatile uint64_t *)(const volatile void *)lring;
             const int32_t mia = fe->dc_i[a], mqa = fe->dc_q[a];
             for (uint32_t s = 0u; s < 32u; s += sym_step) {
                 uint32_t sbase = (uint32_t)((int32_t)(chunk_start + s * S2_OFDM_TSYM) + delta);
-                for (uint32_t k = 0u; k < S2_OFDM_CP; k += 2u) {
-                    uint32_t idx0 = (sbase + k) & ring_mask;
-                    uint32_t idx1 = (sbase + k + S2_OFDM_NFFT) & ring_mask;
-                    uint32_t w0 = lring[idx0];
-                    uint32_t w1 = lring[idx1];
-                    int32_t a0 = (int32_t)(int16_t)(w0 & 0xffffu) - mia;
-                    int32_t b0 = (int32_t)(int16_t)(w0 >> 16) - mqa;
-                    int32_t a1 = (int32_t)(int16_t)(w1 & 0xffffu) - mia;
-                    int32_t b1 = (int32_t)(int16_t)(w1 >> 16) - mqa;
-                    sr += (int64_t)(a0 * a1 + b0 * b1);
-                    si += (int64_t)(a0 * b1 - b0 * a1);
-                    se += (uint64_t)(int64_t)(a0 * a0 + b0 * b0 + a1 * a1 + b1 * b1) >> 1;
+                if ((sbase & 1u) == 0u) {
+                    /* Even sbase + power-of-2 ring: read 2 adjacent complex samples per 64-bit LDRD (2x fewer
+                     * uncached SHARERAM AXI transactions for 16 samples/symbol, mirror-symmetric around 15.5
+                     * so early (-6) and late (+6) CP taps have exact 12/16 == 12/16 zero-bias symmetry!). */
+                    static const uint8_t k_pair[8] = { 0u, 4u, 8u, 12u, 18u, 22u, 26u, 30u };
+                    for (uint32_t ki = 0u; ki < 8u; ki++) {
+                        uint32_t k    = k_pair[ki];
+                        uint32_t idx0 = (sbase + k) & ring_mask;
+                        uint32_t idx1 = (sbase + k + S2_OFDM_NFFT) & ring_mask;
+                        uint64_t q0 = lring64[idx0 >> 1];
+                        uint64_t q1 = lring64[idx1 >> 1];
+                        uint32_t w0 = (uint32_t)q0, w1 = (uint32_t)q1;
+                        int32_t a0 = (int32_t)(int16_t)(w0 & 0xffffu) - mia;
+                        int32_t b0 = (int32_t)(int16_t)(w0 >> 16) - mqa;
+                        int32_t a1 = (int32_t)(int16_t)(w1 & 0xffffu) - mia;
+                        int32_t b1 = (int32_t)(int16_t)(w1 >> 16) - mqa;
+                        sr += (int64_t)(a0 * a1 + b0 * b1);
+                        si += (int64_t)(a0 * b1 - b0 * a1);
+                        se += (uint64_t)(int64_t)(a0 * a0 + b0 * b0 + a1 * a1 + b1 * b1) >> 1;
+                        w0 = (uint32_t)(q0 >> 32); w1 = (uint32_t)(q1 >> 32);
+                        a0 = (int32_t)(int16_t)(w0 & 0xffffu) - mia;
+                        b0 = (int32_t)(int16_t)(w0 >> 16) - mqa;
+                        a1 = (int32_t)(int16_t)(w1 & 0xffffu) - mia;
+                        b1 = (int32_t)(int16_t)(w1 >> 16) - mqa;
+                        sr += (int64_t)(a0 * a1 + b0 * b1);
+                        si += (int64_t)(a0 * b1 - b0 * a1);
+                        se += (uint64_t)(int64_t)(a0 * a0 + b0 * b0 + a1 * a1 + b1 * b1) >> 1;
+                    }
+                } else {
+                    for (uint32_t k = 0u; k < S2_OFDM_CP; k += 2u) {
+                        uint32_t idx0 = (sbase + k) & ring_mask;
+                        uint32_t idx1 = (sbase + k + S2_OFDM_NFFT) & ring_mask;
+                        uint32_t w0 = lring[idx0];
+                        uint32_t w1 = lring[idx1];
+                        int32_t a0 = (int32_t)(int16_t)(w0 & 0xffffu) - mia;
+                        int32_t b0 = (int32_t)(int16_t)(w0 >> 16) - mqa;
+                        int32_t a1 = (int32_t)(int16_t)(w1 & 0xffffu) - mia;
+                        int32_t b1 = (int32_t)(int16_t)(w1 >> 16) - mqa;
+                        sr += (int64_t)(a0 * a1 + b0 * b1);
+                        si += (int64_t)(a0 * b1 - b0 * a1);
+                        se += (uint64_t)(int64_t)(a0 * a0 + b0 * b0 + a1 * a1 + b1 * b1) >> 1;
+                    }
                 }
             }
         }

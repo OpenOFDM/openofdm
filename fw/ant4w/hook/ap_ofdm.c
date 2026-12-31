@@ -1056,6 +1056,22 @@ struct s2_dem_p16 {
     uint32_t pad;                       /* samples in front of the bank */
 };
 
+static inline void s2_demod_make_p16(uint32_t rd_samp, uint32_t batch_samps, uint32_t ring_samps,
+                                     uint32_t rx_ring_base, uint32_t lane_stride,
+                                     struct s2_dem_p16 *out)
+{
+    const uint32_t rd_aln = rd_samp & ~3u;
+    const uint32_t pad    = rd_samp - rd_aln;
+    const uint32_t copy_s = (batch_samps + pad + 3u) & ~3u;
+    const uint32_t tail_s = ring_samps - rd_aln;
+    out->src0   = rx_ring_base + (rd_aln << 2);
+    out->len0   = (tail_s >= copy_s) ? (copy_s << 2) : (tail_s << 2);
+    out->src1   = rx_ring_base;
+    out->len1   = (tail_s >= copy_s) ? 0u : ((copy_s - tail_s) << 2);
+    out->stride = lane_stride;
+    out->pad    = pad;
+}
+
 static void s2_demod_push_p16(struct s2_dsp_batch_cmd *cmds, uint32_t *nc, const struct s2_dem_p16 *p, uint32_t f,
                               uint32_t sym_stride, uint32_t cp_skip, uint32_t a)
 {
@@ -1092,7 +1108,8 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
                                      uint32_t n_syms, uint32_t stride, uint32_t cp_skip,
                                      uint32_t ants, uint32_t ant_word_off, uint32_t do_shl3,
                                      uint32_t run_mrc, uint32_t pkt_base_axi,
-                                     uint32_t p16_lane_stride, uint32_t p16_pad)
+                                     uint32_t p16_lane_stride, uint32_t p16_pad,
+                                     uint32_t p16_sym0_pre)
 {
     struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
     struct s2_dsp_mrc_params *mp  = (struct s2_dsp_mrc_params *)(uintptr_t)(DEM_SRAM_BATCH + DEM_BATCH_OFF_MRC);
@@ -1109,7 +1126,8 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
     s2_cp_mrc_pull_weights();
 
     const struct s2_dem_p16 p16 = { src_axi0, len0, src_axi1, len1, p16_lane_stride, p16_pad };
-    uint32_t p16_a = 0u;        /* lanes of the first symbol that are on their way */
+    /* If Batch 2 (S2_ULTRA_EARLY) already prefetched symbol 0's 4 Door 2 lanes into DEM_DMEM_P16_RAW, skip them here. */
+    uint32_t p16_a = (p16.stride && p16_sym0_pre) ? 4u : 0u;
 
     /* (a) Drain pending ROT_SLICE on Bank `b` (from step k-2) BEFORE reusing Bank `b`! */
     if (bm->need_rot_slice) {
@@ -1385,13 +1403,17 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
 
 #ifdef S2_ULTRA_EARLY
 /* Ultra, sent a bank earlier: kick the pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting.
- * #67h: overlaps per-symbol DDMA_OUT(448 B, a3=1) with the next symbol's ROT_SLICE and compacts Batch 2 to 384 B! */
-static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
+ * #67h + #248: overlaps per-symbol DDMA_OUT(448 B, a3=1) AND (when Door 2 next-chunk sym 0 is already in the ring)
+ * all 4 lanes of chunk k+1 symbol-0 Door 2 DDMA_IN (16 KiB) directly inside 4x ROT_SLICE, eliminating the ~18 us
+ * serial sym-0 DDMA_IN stall from Batch 1! Final sync DDMA_OUT(a3=0) guarantees all 4 prefetched lanes landed. */
+static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b,
+                                   const struct s2_dem_p16 *pre_p16, uint32_t stride, uint32_t cp_skip)
 {
     struct s2_dem_bank_meta *bm = &g_dem_bank[b];
     if (!bm->need_rot_slice) return 0;
     struct s2_dsp_batch_cmd *cmds = (struct s2_dsp_batch_cmd *)(uintptr_t)DEM_SRAM_BATCH;
     uint32_t nc = 0u;
+    const int do_pre = (pre_p16 != (const struct s2_dem_p16 *)0 && pre_p16->stride != 0u && bm->n_syms == 4u);
 #if defined(S2_AP_REFINE) || defined(S2_AP_DOUBT)
     struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + DEM_BATCH_OFF_ROT);
     uint32_t batch_sz = DEM_DMEM_BATCH_SZ;
@@ -1400,6 +1422,7 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
 #endif
 #ifdef S2_AP_DOUBT
     for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        if (do_pre) s2_demod_push_p16(cmds, &nc, pre_p16, 0u, stride, cp_skip, f);
         rp[f] = bm->rot_p[f];
         dem_batch_push_slice(cmds, &nc, &rp[f], b, f, bm->pkt_axi[f]);
     }
@@ -1408,6 +1431,7 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
     }
 #else
     for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        if (do_pre) s2_demod_push_p16(cmds, &nc, pre_p16, 0u, stride, cp_skip, f);
         rp[f] = bm->rot_p[f];
         dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_ROT_SLICE,
                        DEM_DMEM_BATCH_ROT + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
@@ -1417,14 +1441,16 @@ static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t
     }
 #endif
 #else
-    _Static_assert(8u * sizeof(struct s2_dsp_batch_cmd) <= 0x100u, "compact Batch 2 cmds fit in 256 B");
+    /* Compact Batch 2: up to 16 cmds (4x [1..2 wrapped p16 DDMA_IN + ROT_SLICE + DDMA_OUT]) <= 320 B + 128 B rot_p = 512 B */
+    _Static_assert(16u * sizeof(struct s2_dsp_batch_cmd) <= 0x180u, "compact Batch 2 cmds fit in 384 B");
     _Static_assert(4u * sizeof(struct s2_ofdm_rot_slice_params) <= 0x80u, "compact Batch 2 rot_p fits in 128 B");
-    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x100u);
-    uint32_t batch_sz = 0x180u;
+    struct s2_ofdm_rot_slice_params *rp = (struct s2_ofdm_rot_slice_params *)(uintptr_t)(DEM_SRAM_BATCH + 0x180u);
+    uint32_t batch_sz = 0x200u;
     for (uint32_t f = 0u; f < bm->n_syms; f++) {
+        if (do_pre) s2_demod_push_p16(cmds, &nc, pre_p16, 0u, stride, cp_skip, f);
         rp[f] = bm->rot_p[f];
         dem_batch_push(cmds, &nc, S2_DSP_OP_OFDM_ROT_SLICE,
-                       (DEM_DMEM_BATCH + 0x100u) + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
+                       (DEM_DMEM_BATCH + 0x180u) + f * (uint32_t)sizeof(struct s2_ofdm_rot_slice_params), 0u, 0u, 0u);
         dem_batch_push(cmds, &nc, S2_DSP_OP_DDMA_OUT,
                        DEM_BANK_NIB(b) + f * DEM_NIB_SYM_STRIDE,
                        bm->pkt_axi[f] + 32u, 448u, (f + 1u < bm->n_syms) ? 1u : 0u);
@@ -3273,7 +3299,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
             uint32_t td0 = cm7_cycles();
             s2_demod_kick_bank_async(mb, cur_b, src0, len0, src1, len1,
                                      sub, stride, cp_skip, ants, ant_word_off, do_shl3,
-                                     1u, pkt_axi, 0u, 0u);
+                                     1u, pkt_axi, 0u, 0u, 0u);
 
             int need_boot = s2_demod_ap_process_bank(prev_b, ants, 1, c_tmp, g_tmp, good_tmp,
                                                      ph_tmp, bp_tmp, idx_tmp, &slip_sum, &ap_cyc);
@@ -3754,6 +3780,8 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
         uint32_t prev2_slot   = 4u; /* chunk k-2 slot (awaiting USB TX at b==0 for n_banks==1 ultra 4-sym mode) */
 #ifdef S2_ULTRA_EARLY
         uint32_t early_slot   = 4u; /* ultra: chunk k-1, its ROT_SLICE kicked early; to USB once the DSP is done */
+        uint32_t p16_pre_valid = 0u; /* 1 when Batch 2 prefetched chunk k+1 symbol-0 Door 2 lanes into DEM_DMEM_P16_RAW */
+        uint32_t p16_pre_rd    = 0u; /* exact rd_samp that was prefetched */
 #endif
         uint32_t cur_slot     = 0u; /* active chunk k slot */
         uint32_t max_proc_us  = 0u;
@@ -3900,14 +3928,13 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 if (is_door2) {
                     /* Door 2 planar 16-bit is 4 B/sample: align DDMA_IN down to 4 samples (16 B) and
                      * pass pad (0 or 2 samples) to OP_OFDM_ZIP_4ANT so +-2 sample slips stay 16B aligned! */
-                    uint32_t rd_aln = rd_samp & ~3u;
-                    p16_pad         = rd_samp - rd_aln;
-                    uint32_t copy_s = (batch_samps + p16_pad + 3u) & ~3u;
-                    uint32_t tail_s = ring_samps - rd_aln;
-                    src0 = rx_ring_base + (rd_aln << 2);
-                    len0 = (tail_s >= copy_s) ? (copy_s << 2) : (tail_s << 2);
-                    src1 = rx_ring_base;
-                    len1 = (tail_s >= copy_s) ? 0u : ((copy_s - tail_s) << 2);
+                    struct s2_dem_p16 p16_cur;
+                    s2_demod_make_p16(rd_samp, batch_samps, ring_samps, rx_ring_base, S2_DOOR2_LANE_STRIDE, &p16_cur);
+                    src0    = p16_cur.src0;
+                    len0    = p16_cur.len0;
+                    src1    = p16_cur.src1;
+                    len1    = p16_cur.len1;
+                    p16_pad = p16_cur.pad;
                 } else {
                     uint32_t tail_samps = ring_samps - rd_samp;
                     src0 = rx_ring_base + (rd_samp << 3);
@@ -3939,6 +3966,13 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                         }
                     }
                 }
+                uint32_t p16_sym0_pre = 0u;
+#ifdef S2_ULTRA_EARLY
+                if (p16_pre_valid && is_door2 && rd_samp == p16_pre_rd) {
+                    p16_sym0_pre = 1u;
+                }
+                p16_pre_valid = 0u;
+#endif
                 rd_samp = (rd_samp + batch_samps) & ring_mask;
 
                 uint32_t prev_b  = cur_b ^ 1u;
@@ -3968,7 +4002,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 s2_demod_kick_bank_async(mb, cur_b, src0, len0, src1, len1,
                                          4u, stride, cp_skip, ants, ant_word_off, do_shl3,
                                          1u, pkt_axi,
-                                         is_door2 ? S2_DOOR2_LANE_STRIDE : 0u, p16_pad);
+                                         is_door2 ? S2_DOOR2_LANE_STRIDE : 0u, p16_pad, p16_sym0_pre);
 
                 /* CONCURRENTLY on AP: process Bank `prev_b` while DSP executes Bank `cur_b`!
                  * Never block on CP weight build inside the live streaming loop (allow_sync_wait=0). */
@@ -4008,8 +4042,27 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #ifdef S2_ULTRA_EARLY
                 if (ultra_chunk) {
                     if (k >= 1u && prev_slot < n_slots) {
-                        if (s2_demod_kick_rot_slice(mb, prev_b)) {
+                        struct s2_dem_p16 pre_p16;
+                        const struct s2_dem_p16 *pre_ptr = (const struct s2_dem_p16 *)0;
+                        if (is_door2 && (k + 1u < num_chunks) && g_dem_gtbls_uploaded &&
+                            g_dem_bank[prev_b].need_rot_slice && g_dem_bank[prev_b].n_syms == 4u &&
+                            agc.pending_slip == 0 && pi_slip_pend == 0 && cp_anchor_pend == 0) {
+                            uint32_t wr_pre = 0u;
+                            if (s2_rxdfe_read_wr_samp(rx_ring_base, rx_ring_len, ring_mask, 1, &wr_pre)) {
+                                const uint32_t avail_pre = (wr_pre - rd_samp) & ring_mask;
+                                if (avail_pre >= stride + 8u && avail_pre < ring_samps - 4096u) {
+                                    s2_demod_make_p16(rd_samp, batch_samps, ring_samps, rx_ring_base,
+                                                      S2_DOOR2_LANE_STRIDE, &pre_p16);
+                                    pre_ptr = &pre_p16;
+                                }
+                            }
+                        }
+                        if (s2_demod_kick_rot_slice(mb, prev_b, pre_ptr, stride, cp_skip)) {
                             early_slot = prev_slot;
+                            if (pre_ptr != (const struct s2_dem_p16 *)0) {
+                                p16_pre_valid = 1u;
+                                p16_pre_rd    = rd_samp;
+                            }
                         } else {
                             /* Unlocked chunk (has_mrc==0): AP already wrote valid unlocked headers to tx_buf[prev_slot]
                              * and no DSP ROT_SLICE is needed; stream over USB so host never hits stream timeout (#245). */
@@ -4468,7 +4521,12 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     }
                 }
             }
-            if (ck_restarted) restart_cnt++;
+            if (ck_restarted) {
+                restart_cnt++;
+#ifdef S2_ULTRA_EARLY
+                p16_pre_valid = 0u;
+#endif
+            }
             if (k < 16u) {
                 volatile uint32_t *fk = fr + 12u + k * 8u;
                 fk[0] = proc_us;
