@@ -3,10 +3,10 @@
  * dsi_pll_guard.h — VBLANK-gated media0_pll writes, steady-state deadband/rate-limit,
  * and read-only /proc/interrupts DSI error IRQ counter (for panel_fn, never rx thread).
  *
- * Root cause (#264/#267): Normal/Long Range (`direct=0, vfp_snap=0`) wrote `media0_pll r[2]`
- * after an unsynchronized `usleep()` (~90% mid-active-line), crossing the 21-bit fractional
- * carry `0xE00000 <-> 0xDFFFFF` mid-frame and triggering `DSI_INT_ST1 0x80000`
- * (`DPI_BUFF_PLD_UNDER`) on `dsi_host0_dsi_irq`, shifting active pixels + wrapping RGB.
+ * Suspected cause (#264/#267, pending live A-B): Normal/Long Range (`direct=0, vfp_snap=0`) wrote
+ * `media0_pll r[2]` after an unsynchronized `usleep()` (~90% mid-active-line), crossing the 21-bit
+ * fractional carry `0xE00000 <-> 0xDFFFFF` mid-frame and suspected of triggering
+ * `DSI_INT_ST1 0x80000` (`DPI_BUFF_PLD_UNDER`) on `dsi_host0_dsi_irq`.
  */
 #ifndef OFDM_DSI_PLL_GUARD_H
 #define OFDM_DSI_PLL_GUARD_H
@@ -22,6 +22,7 @@
 #define DSI_PLL_ZERO_BAND_PPM    0.25
 #define DSI_PLL_RATE_LIMIT_US    100000ULL   /* <= 10 Hz once locked */
 #define DSI_PLL_VBLANK_WINDOW_US 700.0       /* safely inside ~2.16 ms 60 Hz VBLANK after VSYNC */
+#define DSI_PLL_VBLANK_LEAD_US   300.0       /* panel_fn (FIFO 7) wakes slightly ahead of on_pop() bm.at; still inside ~700 us VFP */
 #define DSI_IRQ_NAME             "dsi_host0_dsi_irq"
 #define DSI_INTERRUPTS_PATH      "/proc/interrupts"
 
@@ -31,6 +32,7 @@ typedef struct {
     uint64_t last_us;
     uint64_t writes;
     uint64_t skips;
+    uint64_t late;
 } dsi_pll_guard_t;
 
 static inline void dsi_pll_guard_reset(dsi_pll_guard_t *g) {
@@ -72,6 +74,50 @@ static inline int dsi_pll_guard_need_vsync(int vblank_en, const beam_t *bm, uint
         if (ph >= 0.0 && ph < DSI_PLL_VBLANK_WINDOW_US) return 0;
     }
     return 1;
+}
+
+/* Re-check phase after screen_vsync() returns (#276(1)).
+ * Returns:
+ *   1 : confirmed inside VBLANK ([0, 700 us) after bm.at, or within 300 us before bm.at/wrap
+ *       because FIFO-7 panel_fn wakes ahead of SCHED_OTHER on_pop(), still deep in ~700 us VFP)
+ *   0 : confirmed outside VBLANK (spurious early wait_sync or late thread wake -> mid-picture)
+ *  -1 : beam not calibrated yet (bm->at <= 0 or period <= 8000 us) -> cannot verify, allow write */
+static inline int dsi_pll_guard_post_vsync_ok(const beam_t *bm, uint64_t now_us) {
+    if (!bm || bm->at <= 0.0) return -1;
+    const double T = (bm->period > 8000.0) ? bm->period : bm->own;
+    if (T <= 8000.0) return -1;
+    const double dt = (double)now_us - bm->at;
+    if (dt < 0.0) return (dt > -DSI_PLL_VBLANK_LEAD_US) ? 1 : 0;
+    const double ph = fmod(dt, T);
+    if (ph < DSI_PLL_VBLANK_WINDOW_US) return 1;
+    if (ph > T - DSI_PLL_VBLANK_LEAD_US) return 1;
+    return 0;
+}
+
+typedef int (*dsi_pll_vsync_fn)(void *ctx);
+typedef void (*dsi_pll_beam_fn)(void *ctx, beam_t *out);
+typedef uint64_t (*dsi_pll_now_fn)(void *ctx);
+
+/* Gate a media0_pll write on VBLANK when vblank_en=1 (#276(1)):
+ *   - If already inside [0, 700 us) after VSYNC, returns 1 immediately (0 waits).
+ *   - Otherwise waits for VSYNC and re-checks phase against fresh beam+now; retries at most once
+ *     (max 2 waits total) if wait_sync returned early or thread woke late.
+ *   - If still outside VBLANK (or wait_sync failed) after the retry, skips the write, increments
+ *     g->late, and returns 0. */
+static inline int dsi_pll_guard_wait_vblank(dsi_pll_guard_t *g, int vblank_en, const beam_t *bm,
+                                            dsi_pll_vsync_fn wait_vsync, dsi_pll_beam_fn get_beam,
+                                            dsi_pll_now_fn get_now, void *ctx) {
+    if (!vblank_en) return 1;
+    if (!dsi_pll_guard_need_vsync(1, bm, get_now(ctx))) return 1;
+    beam_t cur = bm ? *bm : (beam_t){ 0 };
+    for (int attempt = 0; attempt < 2; attempt++) {
+        const int rc = wait_vsync(ctx);
+        if (get_beam) get_beam(ctx, &cur);
+        const uint64_t t = get_now(ctx);
+        if (rc == 0 && dsi_pll_guard_post_vsync_ok(&cur, t) != 0) return 1;
+    }
+    if (g) g->late++;
+    return 0;
 }
 
 static inline void dsi_pll_guard_note_write(dsi_pll_guard_t *g, double ppm, uint64_t now_us) {

@@ -87,6 +87,99 @@ static void test_vblank_gate(void) {
     assert(dsi_pll_guard_need_vsync(1, &bm, 100100ULL) == 1);
 }
 
+typedef struct {
+    int      calls;
+    int      rcs[4];
+    uint64_t times[4];
+    beam_t   beams[4];
+    uint64_t initial_now;
+} mock_vsync_t;
+
+static int mock_wait_vsync(void *ctx) {
+    mock_vsync_t *m = (mock_vsync_t *)ctx;
+    const int idx = m->calls < 4 ? m->calls : 3;
+    m->calls++;
+    return m->rcs[idx];
+}
+
+static void mock_get_beam(void *ctx, beam_t *out) {
+    mock_vsync_t *m = (mock_vsync_t *)ctx;
+    const int idx = (m->calls > 0 && m->calls <= 4) ? m->calls - 1 : 0;
+    *out = m->beams[idx];
+}
+
+static uint64_t mock_get_now(void *ctx) {
+    mock_vsync_t *m = (mock_vsync_t *)ctx;
+    if (m->calls == 0) return m->initial_now;
+    const int idx = (m->calls <= 4) ? m->calls - 1 : 3;
+    return m->times[idx];
+}
+
+static void test_post_vsync_recheck_and_late(void) {
+    beam_t bm = { .at = 100000.0, .period = 16667.0, .own = 16667.0, .steady = 50 };
+    dsi_pll_guard_t g;
+    memset(&g, 0, sizeof g);
+
+    /* Case 1: already inside [0, 700 us) -> 0 waits, writes immediately */
+    mock_vsync_t m;
+    memset(&m, 0, sizeof m);
+    m.initial_now = 100250ULL;
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 0 && g.late == 0);
+
+    /* Case 2: mid-frame -> 1st wait lands inside [0, 700 us) -> 1 wait, ok */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    m.rcs[0] = 0; m.beams[0] = bm; m.times[0] = 116750ULL; /* +83 us after VSYNC */
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 1 && g.late == 0);
+
+    /* Case 3: FIFO-7 panel_fn wakes 120 us ahead of on_pop() bm.at -> inside VFP lead, ok */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    m.rcs[0] = 0; m.beams[0] = bm; m.times[0] = 116547ULL; /* T - 120 us */
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 1 && g.late == 0);
+
+    /* Case 4: spurious early 1st wait (mid-frame 5000 us), 2nd wait lands in VBLANK -> 2 waits, ok */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 105000ULL;
+    m.rcs[0] = 0; m.beams[0] = bm; m.times[0] = 105100ULL; /* mid-picture */
+    m.rcs[1] = 0; m.beams[1] = bm; m.times[1] = 116800ULL; /* +133 us after VSYNC */
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 2 && g.late == 0);
+
+    /* Case 5: both 1st and 2nd waits wake late (>=700 us) -> max 2 waits, skip + late++ */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    m.rcs[0] = 0; m.beams[0] = bm; m.times[0] = 117600ULL; /* +933 us (late) */
+    m.rcs[1] = 0; m.beams[1] = bm; m.times[1] = 134100ULL; /* +766 us (late) */
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 0);
+    assert(m.calls == 2 && g.late == 1);
+
+    /* Case 6: screen_vsync() fails (-1) both times -> skip + late++ */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    m.rcs[0] = -1; m.beams[0] = bm; m.times[0] = 116700ULL;
+    m.rcs[1] = -1; m.beams[1] = bm; m.times[1] = 133367ULL;
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 0);
+    assert(m.calls == 2 && g.late == 2);
+
+    /* Case 7: uncalibrated beam (bm.at == 0) -> 1 wait, allowed without false late */
+    beam_t uncal = { 0 };
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    m.rcs[0] = 0; m.beams[0] = uncal; m.times[0] = 116700ULL;
+    assert(dsi_pll_guard_wait_vblank(&g, 1, &uncal, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 1 && g.late == 2);
+
+    /* Case 8: vblank_en == 0 -> immediate 1, 0 waits */
+    memset(&m, 0, sizeof m);
+    m.initial_now = 108000ULL;
+    assert(dsi_pll_guard_wait_vblank(&g, 0, &bm, mock_wait_vsync, mock_get_beam, mock_get_now, &m) == 1);
+    assert(m.calls == 0 && g.late == 2);
+}
+
 static void test_dsi_irq_parser(void) {
     char dir[] = "/tmp/ofdm-dsi-XXXXXX";
     assert(mkdtemp(dir) != NULL);
@@ -173,6 +266,7 @@ static void test_dev_conf_keys(void) {
 int main(void) {
     test_deadband_and_rate_limit();
     test_vblank_gate();
+    test_post_vsync_recheck_and_late();
     test_dsi_irq_parser();
     test_dev_conf_keys();
     printf("dsi_pll_guard_test: ALL PASS\n");

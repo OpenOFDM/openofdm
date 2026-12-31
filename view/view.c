@@ -679,6 +679,7 @@ static int      g_dsi_err_valid = 0;
 static uint64_t g_dsi_err_total = 0;
 static uint64_t g_dsi_err_prev = 0;
 static int      g_dsi_err_seen = 0;
+static uint64_t g_pll_vblank_late = 0; /* #276(1): VBLANK-gated PLL writes skipped after 2 waits landed outside VBLANK */
 static int      g_inline_row = 1;  /* zero-hop inline DSP row decode directly into front buffer */
 static int      g_early = 1;       /* hand pictures to the display before their last rows are written */
 static int      g_lost = 0;        /* after a lost signal only a whole picture is shown (SIGNAL LOST itself: hud_warn.h) */
@@ -1630,13 +1631,20 @@ static void lat_pin_threads(int pin, int prio, int rt_hi) {
     closedir(d);
 }
 
+static int dsi_guard_vsync_cb(void *ctx) { (void)ctx; return screen_vsync(); }
+static void dsi_guard_beam_cb(void *ctx, beam_t *out) { (void)ctx; screen_beam(out); }
+static uint64_t dsi_guard_now_cb(void *ctx) { (void)ctx; return now_us(); }
+
 static int panel_clock_set_guarded(dsi_pll_guard_t *g, double ppm, const beam_t *bm,
                                    int vb_en, int db_en, int is_locked, uint64_t now) {
     if (!dsi_pll_guard_should_write(g, ppm, db_en, is_locked, now, vb_en)) {
         dsi_pll_guard_note_skip(g);
         return 1;
     }
-    if (dsi_pll_guard_need_vsync(vb_en, bm, now_us())) (void)screen_vsync();
+    if (!dsi_pll_guard_wait_vblank(g, vb_en, bm, dsi_guard_vsync_cb, dsi_guard_beam_cb, dsi_guard_now_cb, NULL)) {
+        __atomic_store_n(&g_pll_vblank_late, g->late, __ATOMIC_RELAXED);
+        return 1;
+    }
     const int ok = panel_clock_set(ppm);
     if (ok) dsi_pll_guard_note_write(g, ppm, now_us());
     else dsi_pll_guard_reset(g);
@@ -2391,6 +2399,13 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
         g_dsi_err_seen = 1;
         at = strlen(out);
         snprintf(out + at, n - at, " dsi_err=%llu/%llu", (unsigned long long)delta, (unsigned long long)tot);
+    }
+    {
+        const uint64_t late = __atomic_load_n(&g_pll_vblank_late, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&g_pll_vblank, __ATOMIC_RELAXED) || late > 0) {
+            at = strlen(out);
+            snprintf(out + at, n - at, " late=%llu", (unsigned long long)late);
+        }
     }
     pthread_mutex_unlock(&G.mu);
     pthread_mutex_unlock(&w->mu);
