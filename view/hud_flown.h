@@ -77,7 +77,7 @@ static inline void cells_hud_strip(const cells_hud_t *b, g3h_params_t *p) {
 }
 
 /* ---- over a picture ---- */
-#define FLOWN_PILLS ((unsigned)(WARN_HELD | WARN_LOST | WARN_NO_REC | WARN_DJI_STOPPED | WARN_NO_CARD | WARN_FULL | WARN_NEARLY_FULL | WARN_BATTERY))
+#define FLOWN_PILLS ((unsigned)(WARN_HELD | WARN_LOST | WARN_RANGE | WARN_RANGE_BAD | WARN_NO_REC | WARN_DJI_STOPPED | WARN_NO_CARD | WARN_FULL | WARN_NEARLY_FULL | WARN_BATTERY))
 enum { FLOWN_FULL_601, FLOWN_TV_601, FLOWN_TV_709 };            /* the picture's colours */
 /* A piece of the HUD at the picture's size: in place of each luma or chroma sample v comes add + v * keep / 256 */
 typedef struct { int on, x, y, w, h; size_t room; uint8_t *add, *add_uv; uint16_t *keep, *keep_uv; } flown_part_t;

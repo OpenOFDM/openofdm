@@ -2,7 +2,9 @@
 /*
  * hud_warn — warnings beside the reception HUD (setting "Warnings"), for the two things a pilot cannot see in time:
  *   weak signal          the picture is breaking up; on the N3 only when the signal is weak too. For the log only: the pilot sees it
- *                        in the picture and in the HUD's antennas.
+ *                        in the picture and in the HUD's antennas. With the Long range profile (range) it is shown:
+ *   WEAK SIGNAL          amber: the same limits. Long range keeps and repairs broken pictures, so they say less by themselves.
+ *   SIGNAL ALMOST LOST   red: about a third of the picture's data is wrong (WARN_CRIT10). Limits not tried in flight.
  *   SIGNAL LOST          no new picture for 0.3 s (WARN_LOST_US).
  *   SIGNAL LOST · 4 S    the same while the last picture is held (hold.h, setting "On signal loss"), with the seconds since
  *                        it; also with the warnings Off, as a picture that stands still must never pass for a live one.
@@ -24,7 +26,7 @@
 #include "panel_first.h"
 
 enum { WARN_SIGNAL = 1, WARN_NO_REC = 2, WARN_NO_CARD = 4, WARN_FULL = 8, WARN_NEARLY_FULL = 16, WARN_BATTERY = 32,
-       WARN_LOST = 64, WARN_DJI_STOPPED = 128, WARN_HELD = 256 };
+       WARN_LOST = 64, WARN_DJI_STOPPED = 128, WARN_HELD = 256, WARN_RANGE = 512, WARN_RANGE_BAD = 1024 };
 /* From the REC_* that record.c tells (panel_first.h), -1: no word. A recording that only waits for the panel is no reason to warn. */
 static inline int warn_rec(int word) { return word == REC_RUNS || word == REC_CELLS ? 1 : word == REC_OFF ? 0 : -1; }
 enum { WARNINGS_OFF, WARNINGS_SIGNAL, WARNINGS_ALL };       /* the setting */
@@ -68,6 +70,8 @@ static inline int conf_is(const char *path, const char *key, const char *value) 
  *     -17.9 dB 2 %,  -16.0 7 %,  -15.0 12 %,  -13.9 19 %,  -12.9 28 %,  -10.9 47 % */
 #define WARN_EVM10      (-150)
 #define WARN_EVM10_OK   (-160)
+#define WARN_CRIT10     (-125)      /* range: SIGNAL ALMOST LOST, some 30 % wrong; and until it is better than */
+#define WARN_CRIT10_OK  (-140)
 /* Where the radio measures each antenna's signal (N3, n3_snr.h) WEAK SIGNAL also needs the best one to be weak: a strong
  * signal can carry a noisy picture (two flights of 2026-12-24: 21 warnings, best antenna mostly 14 to 21 dB over the noise,
  * all pictures there). Far away on foot the same error came mostly with 0 to 7 dB.
@@ -93,13 +97,15 @@ typedef struct {
     int held;                       /* 1: and the last picture is held (hold.h): SIGNAL LOST with its seconds */
     int dji;                        /* 1 DJI's recorder runs, 0 not, -1 not known */
     int dji_wanted;                 /* the recording setting uses DJI's recorder (rec_mode_dji) */
+    int range;                      /* 1: the weak signal is shown too (Long range), while a picture is on the panel */
     int ll_no_card;                 /* 1: the lossless recording asked for ended at once, no SD card (cells_rec_no_card) */
 } warn_in_t;
-typedef struct { int weak, n_weak, n_out, n_rec, dji_ran; unsigned gone; int n_back, batt; } warn_t;    /* all zero: nothing seen yet */
+typedef struct { int weak, n_weak, crit, n_crit, n_out, n_rec, dji_ran; unsigned gone; int n_back, batt; } warn_t;    /* all zero: nothing seen yet */
 
 /* Every warning that comes and goes is a pill that blinks in the top bar: each one stays a while once it is there */
 #define WARN_ROUNDS_WEAK 5          /* 1 s of it, and 2 s without */
 #define WARN_ROUNDS_OK   10
+#define WARN_ROUNDS_CRIT 3          /* 0.6 s of it; WARN_ROUNDS_OK without */
 #define WARN_ROUNDS_OUT  25          /* 5 s: WEAK SIGNAL that is on stays so long without a lock (only where snr_known) */
 #define WARN_ROUNDS_BACK 5          /* SIGNAL LOST: at once, and until the picture has come for 1 s again (a stray picture
                                      * now and then, as without a quad, is no signal) */
@@ -137,14 +143,20 @@ static inline unsigned warn_step(warn_t *s, const warn_in_t *in) {
      * one. SIGNAL LOST takes its place at once. Elsewhere it goes out with the lock, as before. */
     if (in->locked && in->evm10 != 0) s->n_out = 0;
     if (!in->locked || in->evm10 == 0) {
-        s->n_weak = 0;
-        if (!in->snr_known || gone || s->n_out >= WARN_ROUNDS_OUT) s->weak = 0;
+        s->n_weak = s->n_crit = 0;
+        /* range: pictures go on without a lock for a while (fly_keep), and then the warning stays until SIGNAL LOST */
+        if (gone || (!in->range && (!in->snr_known || s->n_out >= WARN_ROUNDS_OUT))) s->weak = s->crit = 0;
         else if (s->weak) s->n_out++;
     } else if (warn_weak(in, s->weak) != s->weak) {
         if (++s->n_weak >= (s->weak ? WARN_ROUNDS_OK : WARN_ROUNDS_WEAK)) { s->weak = !s->weak; s->n_weak = 0; }
     } else s->n_weak = 0;
-    if (gone) out |= gone;
-    else if (s->weak) out |= WARN_SIGNAL;
+    if (!in->range) s->crit = s->n_crit = 0;
+    else if (in->locked && in->evm10 != 0) {
+        if ((s->crit ? in->evm10 >= WARN_CRIT10_OK : in->evm10 > WARN_CRIT10) == s->crit) s->n_crit = 0;
+        else if (++s->n_crit >= (s->crit ? WARN_ROUNDS_OK : WARN_ROUNDS_CRIT)) { s->crit = !s->crit; s->n_crit = 0; }
+    }
+    if (gone) out |= gone | (in->range && gone == WARN_HELD ? WARN_RANGE_BAD : 0u);     /* (then red, warn_card_draw_held) */
+    else if (s->weak) out |= WARN_SIGNAL | (!in->range ? 0u : s->crit ? WARN_RANGE_BAD : WARN_RANGE);
     s->batt = in->batt_pct >= 0 && !in->batt_charging && in->batt_pct <= (s->batt ? WARN_BATTERY_OFF : WARN_BATTERY_AT);
     if (s->batt) out |= WARN_BATTERY;
     out |= ll;
@@ -252,6 +264,7 @@ static inline hud_card_t warn_card_draw_held(const g3h_cache_t *c, unsigned warn
     static const struct { unsigned bit; const char *text; uint32_t rgb, ink; } T[] = {
         { WARN_HELD,        "SIGNAL LOST",         0xffb000u, 0x101010u },     /* (text: warn_held_text) amber: it searches */
         { WARN_LOST,        "SIGNAL LOST",         0xd81e1eu, 0xffffffu },
+        { WARN_RANGE_BAD,   "SIGNAL ALMOST LOST",  0xd81e1eu, 0xffffffu }, { WARN_RANGE, "WEAK SIGNAL", 0xffb000u, 0x101010u },
         { WARN_NO_REC,  "NO REC",     0xd81e1eu, 0xffffffu },
         { WARN_DJI_STOPPED, "DJI REC STOPPED",     0xd81e1eu, 0xffffffu },
         { WARN_NO_CARD,     "NO SD CARD",          0xd81e1eu, 0xffffffu }, { WARN_FULL,    "SD FULL",    0xd81e1eu, 0xffffffu },
@@ -259,9 +272,10 @@ static inline hud_card_t warn_card_draw_held(const g3h_cache_t *c, unsigned warn
     };
     static uint32_t px[WARN_CARD_W * WARN_CARD_H];
     static struct { int valid; unsigned warn; int held_s; char toast[48], rec[48]; g3h_params_t main; int mv, mx, my, mw, mh; hud_card_t card; } last;
-    warn &= ~(unsigned)WARN_SIGNAL;     /* for the log only */
+    warn &= ~(unsigned)WARN_SIGNAL;     /* for the log only (shown: WARN_RANGE, WARN_RANGE_BAD) */
     char ht[32];
     warn_held_text(ht, sizeof ht, held_s);
+    const int held_red = (warn & (WARN_HELD | WARN_RANGE_BAD)) == (WARN_HELD | WARN_RANGE_BAD);     /* Long range: after a red one not amber again */
     if (!(warn & WARN_HELD)) held_s = -1;
     const int strip = c->main_valid;
     if (!toast) toast = "";
@@ -286,7 +300,7 @@ static inline hud_card_t warn_card_draw_held(const g3h_cache_t *c, unsigned warn
     if (*tt) pw += (int)(g3h_measure_text(tt, th) + 0.5f) + 2 * pad + gap;
     if (*rt) pw += (int)(g3h_measure_text(rt, th) + 0.5f) + 2 * pad + dot + gap;
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
-        if (warn & T[i].bit) pw += (int)(g3h_measure_text(T[i].bit == WARN_HELD ? ht : T[i].text, th) + 0.5f) + 2 * pad + gap;
+        if ((warn & T[i].bit) && !(held_red && T[i].bit == WARN_RANGE_BAD)) pw += (int)(g3h_measure_text(T[i].bit == WARN_HELD ? ht : T[i].text, th) + 0.5f) + 2 * pad + gap;
     const int under = !strip || c->main_y + c->main_h / 2 < 540;
     const int mid = strip ? c->main_x + c->main_w / 2 : 960;
     int x = mid - pw / 2, y = !strip ? WARN_TOP : under ? c->main_y + c->main_h : c->main_y - ph;
@@ -318,11 +332,12 @@ static inline hud_card_t warn_card_draw_held(const g3h_cache_t *c, unsigned warn
         at += w + (float)gap;
     }
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
-        if (!(warn & T[i].bit)) continue;
+        if (!(warn & T[i].bit) || (held_red && T[i].bit == WARN_RANGE_BAD)) continue;
+        const int red = held_red && T[i].bit == WARN_HELD;
         const char *text = T[i].bit == WARN_HELD ? ht : T[i].text;
         const float w = (float)((int)(g3h_measure_text(text, th) + 0.5f) + 2 * pad);
-        g3h_draw_rot_rrect(px, W, H, at + w * 0.5f, top + (float)ph * 0.5f, w * 0.5f - 2.0f, (float)ph * 0.5f - 3.0f, 10.0f, 1.0f, 0.0f, T[i].rgb, 0.90f);
-        g3h_draw_text(px, W, H, at + (float)pad - 1.0f, top + ((float)ph - th) * 0.5f, text, th, 2.0f, T[i].ink, 1.0f);
+        g3h_draw_rot_rrect(px, W, H, at + w * 0.5f, top + (float)ph * 0.5f, w * 0.5f - 2.0f, (float)ph * 0.5f - 3.0f, 10.0f, 1.0f, 0.0f, red ? 0xd81e1eu : T[i].rgb, 0.90f);
+        g3h_draw_text(px, W, H, at + (float)pad - 1.0f, top + ((float)ph - th) * 0.5f, text, th, 2.0f, red ? 0xffffffu : T[i].ink, 1.0f);
         at += w + (float)gap;
     }
     last.valid = 1; last.warn = warn; last.held_s = held_s; last.mv = strip;

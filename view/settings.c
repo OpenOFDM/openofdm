@@ -157,6 +157,7 @@ static void profile_apply(ofdm_settings_t *s) {
         s->vfp_step = 32;
         s->lost = 0;
         s->hold = -1;
+        s->weak_show = 1;
         break;
     case OFDM_PROFILE_ULTRA_16:
         s->direct = s->pll_lock = s->inline_row = 1;
@@ -191,6 +192,7 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     s->osd = 1;
     s->osd_font = OSD_FONT_ALL;
     s->warnings = 1;    /* Signal and battery */
+    s->weak_show = 0;
     s->hud_side = 3;    /* Center */
     s->hud_vpos = 2;    /* Top */
     s->hud_size = 1;    /* Medium */

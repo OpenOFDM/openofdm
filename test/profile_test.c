@@ -68,6 +68,7 @@ int main(void) {
     /* long range: the 32-symbol engines, never the search page */
     s = both("engine=DSP (recommended)\n", "profile=long_range\n");
     CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine);
+    CHECK(s.weak_show);
     CHECK(!s.race && !s.direct && !s.early && s.match && s.fly_keep && s.soft_reacq && s.hide_odd && !s.lost && s.hold == -1 && !s.genlock_fast && !s.vfp_snap);
     s = both("engine=DSP 16-bit (test)\n", "profile=long_range\n");
     CHECK(s.profile_engine && s.bits16 && s.fly_keep && s.hold == -1);
@@ -132,7 +133,7 @@ int main(void) {
     s = both("engine=Long range\n", "");
     plain = both("engine=DSP (recommended)\n", "profile=long_range\n");
     CHECK(s.profile == OFDM_PROFILE_LONG_RANGE && s.profile_engine && s.race == 0 && s.engine == OFDM_ENGINE_DSP4 && same(&s, &plain));
-    CHECK(!s.lost && s.hold == -1 && s.fly_keep);
+    CHECK(!s.lost && s.hold == -1 && s.fly_keep && s.weak_show);
     /* dev.conf tuned for ultra: Racing keeps it, the other two leave out the latency keys and keep the rest */
     s = both("engine=Racing\n", DEV);
     CHECK(s.profile_engine && s.lat_prio && s.pll_ahead == 150 && s.lo_offset == 0);

@@ -33,7 +33,7 @@ The cause of the jump is not proven. It was seen with the new lock on; that it c
 |---|---|---|
 | `Racing` | the lowest latency | draws straight to the display: a late row can show as a tear |
 | `Normal` | whole pictures | a little later than Racing |
-| `Long range` | keeps the picture through a weak signal | **the SIGNAL LOST warning is off and the last picture stays: a frozen picture can look like a live one** |
+| `Long range` | keeps the picture through a weak signal | the last picture stays until a new one comes, with **SIGNAL LOST** and the seconds since the last complete picture. Before that, **WEAK SIGNAL** (amber) and **SIGNAL ALMOST LOST** (red) while the picture is breaking up (not with Warnings `Off`). Their limits come from a recording with noise added, **not from a flight: do not rely on them to know when to turn back** |
 | `DSP (recommended)` | as in `dev`, the default | |
 
 Every other new switch is off by default. They are in [SETTINGS.md](SETTINGS.md).

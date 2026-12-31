@@ -72,6 +72,7 @@ typedef struct {
                      * Not used while pll_lock has the clock */
     int osd_font;   /* OSD_FONT_* (osd_font.h): 1 = Betaflight's symbols, 2.. = its letters too, last = the SD card's */
     int warnings;   /* WARNINGS_* (hud_warn.h) */
+    int weak_show;  /* 1: WEAK SIGNAL and SIGNAL ALMOST LOST are shown (Long range profile; not with Warnings Off) */
     int rec_switch; /* 1 = the OSD's "&0".."&9" is the pilot's record switch (always, but dev.conf rec_switch=0) */
     int recording;  /* OFDM_REC_* (rec_mode.h): what the Record button and the switch start */
     int avi;        /* Recording is "AVI" (the N3): recording is then OFDM_REC_LOSSLESS */

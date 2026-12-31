@@ -480,7 +480,7 @@ static void *run(void *arg) {
 #endif
                                .armed = in.armed, .rec_switch = in.rec_switch,
                                .rec = rec, .card_mb = card_mb, .batt_pct = in.batt_pct, .batt_charging = in.batt_charging,
-                               .lost = in.lost, .held = in.held, .dji = dji, .dji_wanted = dji_wanted,
+                               .lost = in.lost, .held = in.held, .range = set.weak_show && !in.page, .dji = dji, .dji_wanted = dji_wanted,
                                .ll_no_card = cells_rec_no_card(mono_us()) };
         const unsigned w = warn_step(&warn, &wi);
         if (w != warned) fprintf(stderr, "hud: warnings 0x%02x (evm %.1f, armed %d, switch %d, recorder %d, card %ld MB, battery %d, best antenna %d dB)\n", w,

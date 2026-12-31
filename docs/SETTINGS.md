@@ -341,7 +341,7 @@ keys `lat_prio`, `lat_match`, `pll_ahead`, `pll_pct` and `split_row` of `dev.con
 | `racing` | `DSP ultra` | `direct`, `pll_lock`, `inline_row`, `lat_pin`, `lat_irq`, `lat_match`, `lat_prio`, `screen_noclean`, `dec_split`, `conceal_fast`, `fw_k2_early` on, `genlock_fast`, `vfp_snap` off, `pll_pct=95`, `race_log=0` (`pll_ahead` 150 follows from `lat_prio`) |
 | `ultra_16` | `DSP ultra 16` or `DSP ultra` | Full `racing` stack + 16-bit Door 2 4-symbol AP (`bits16=1`, `fw_16_ultra=2` -> 0-restart overlapped `ap_ofdm4w4.bin`; override `fw_16_ultra=1` for early-send `ap_ofdm4wu.bin`), `genlock_fast` on, `vfp_snap` off |
 | `normal` | `DSP race` | `direct`, `pll_lock`, `inline_row`, `lat_match`, `lat_prio`, `vfp_snap` off (a second buffer: no torn pictures), `early`, `match`, `lat_pin`, `lat_irq` on, `genlock_fast` off |
-| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost`, `vfp_snap` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, `genlock_fast` off, the last picture kept (`hold` always) |
+| `long_range` | `DSP (recommended)` or `DSP 16-bit (test)` | `direct`, `pll_lock`, `inline_row`, `early`, `lost`, `vfp_snap` off, `match`, `lat_pin`, `lat_irq`, `fly_keep`, `soft_reacq`, `hide_odd` on, `genlock_fast` off, the last picture kept (`hold` always), WEAK SIGNAL and SIGNAL ALMOST LOST shown (not with Warnings `Off`; not tried live) |
 
 ## Known problems
 

@@ -45,6 +45,32 @@ int main(void) {
         e.snr_known = 0; e.locked = 0; CHECK(run(&b, &e, 1) == 0);                  /* not measured: as it was */
         e.locked = 1; e.evm10 = -205; CHECK(run(&b, &e, WARN_ROUNDS_OK) == 0);
     }
+    /* Long range: shown, amber then red; without a lock until SIGNAL LOST; Off and the other modes: not shown */
+    {
+        warn_t b = { 0 };
+        warn_in_t e = FINE;
+        e.range = 1; CHECK(run(&b, &e, 100) == 0);
+        e.evm10 = -140; CHECK(run(&b, &e, WARN_ROUNDS_WEAK - 1) == 0 && run(&b, &e, 100) == (WARN_SIGNAL | WARN_RANGE));
+        e.evm10 = -110; CHECK(run(&b, &e, WARN_ROUNDS_CRIT - 1) == (WARN_SIGNAL | WARN_RANGE) && run(&b, &e, 1) == (WARN_SIGNAL | WARN_RANGE_BAD));
+        e.evm10 = -130; CHECK(run(&b, &e, 100) == (WARN_SIGNAL | WARN_RANGE_BAD));      /* between: it stays */
+        e.locked = 0; CHECK(run(&b, &e, 200) == (WARN_SIGNAL | WARN_RANGE_BAD));         /* pictures still come */
+        e.held = e.lost = 1; CHECK(run(&b, &e, 1) == (WARN_HELD | WARN_RANGE_BAD));     /* one pill, red */
+        e.held = e.lost = 0; e.locked = 1; e.evm10 = -150; CHECK(run(&b, &e, 100) == 0);
+        e.evm10 = -145; CHECK(run(&b, &e, WARN_ROUNDS_WEAK) == (WARN_SIGNAL | WARN_RANGE));
+        e.evm10 = -205; CHECK(run(&b, &e, WARN_ROUNDS_OK) == 0);
+        e.evm10 = -90; CHECK(run(&b, &e, WARN_ROUNDS_WEAK) == (WARN_SIGNAL | WARN_RANGE_BAD));
+        e.range = 0; CHECK(run(&b, &e, 1) == WARN_SIGNAL);
+        e.locked = 0; CHECK(run(&b, &e, 1) == 0);                                      /* a page or another channel: gone */
+        e.locked = e.range = 1; e.level = WARNINGS_OFF; CHECK(run(&b, &e, 100) == 0);
+        /* every pill that can be there with it fits */
+        static g3h_cache_t rc;
+        g3h_params_t q = { .shown = 15, .used = 1, .quality = 1, .cvbs_ok = 1, .channel = "R1", .tag = "720P", .sig_db = -90, .batt_pct = 10 };
+        for (q.side = 0; q.side < 4; q.side++) for (q.vpos = 0; q.vpos < 3; q.vpos++) for (q.size = 0; q.size < 4; q.size++) {
+            g3h_update_cache(&rc, &q);
+            const hud_card_t k = warn_card_draw(&rc, WARN_RANGE_BAD | WARN_DJI_STOPPED | WARN_NEARLY_FULL | WARN_BATTERY);
+            CHECK(k.valid && k.px != rc.main_px && k.x >= 0 && k.y >= 0 && k.x + k.w <= 1920 && k.y + k.h <= 1080);
+        }
+    }
     /* an EVM about the line (the bench, 2 times a second over and under it): WEAK SIGNAL once, not blinking */
     {
         warn_t b = { 0 };
