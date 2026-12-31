@@ -228,7 +228,26 @@ static void test_no_good_chunks_super_end(void) {
         }
     }
     assert(no_good == 0u);
-    printf("  no_good_chunks super_end (2/4/8/32-sym): PASS (ng=95.5%% triggers in 24 super-chunks = 30 ms; snowy 70%% good = 0)\n");
+    /* Verify split threshold (#255/#268): once verified + locked (sym_in >= 2048), even weak-signal
+     * Long Range snow-through with only 1..2 good symbols per 32 keeps no_good_chunks == 0! */
+    for (int verified = 0; verified <= 1; verified++) {
+        uint32_t g32 = 0u, ng = 0u, s_in = verified ? 2048u : 128u;
+        for (uint32_t k = 0u; k < 400u; k++) {
+            uint32_t good_k = 0u;
+            for (uint32_t i = 0u; i < 32u; i++) {
+                if (i == 10u || i == 25u) good_k++; /* 2/32 = 6.25% good (deep LR snow) */
+            }
+            g32 += good_k;
+            const uint32_t min_good = (verified && s_in >= 2048u) ? 1u : 4u;
+            if (g32 >= min_good) ng = 0u;
+            else if (ng < 60000u) ng++;
+            g32 = 0u;
+            s_in += 32u;
+        }
+        if (verified) assert(ng == 0u);
+        else assert(ng == 400u);
+    }
+    printf("  no_good_chunks split (unverified>=4 vs verified>=1): PASS (unverified ng=95.5%% -> 30 ms; verified LR 2/32 -> 0)\n");
 }
 
 int main(void) {

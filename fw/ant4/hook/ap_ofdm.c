@@ -4152,7 +4152,11 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 ? s2_keep_chunk(&kp, good_32, !do_auto_fe || fe.cp_coh_q10 >= cp_lock_thr)
                 : 0;
             if (super_end) {
-                if (good_32 >= 4u) {
+                /* Split threshold (#255/#268): once shift is verified and locked (>=2048 syms), a single
+                 * good symbol in 32 keeps weak-signal LR snow-through alive; during startup/unverified
+                 * lock require >=4 good symbols to reject ~4.5% false-good startup hangs. */
+                const uint32_t min_good = (kp.verified && g_ofdm_dem.weights_valid && g_ofdm_dem.sym_in >= 2048u) ? 1u : 4u;
+                if (good_32 >= min_good) {
                     no_good_chunks = 0u;
                 } else if (no_good_chunks < 60000u) {
                     no_good_chunks++;

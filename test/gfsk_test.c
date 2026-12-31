@@ -8,9 +8,11 @@
 
 #define OFDM_GFSK_TEST 1
 #define OFDM_GFSK_UPTIME_MS_FN mock_uptime_ms
+#define OFDM_GFSK_BOOT_ID_FN mock_boot_id
 #define PROP_VALUE_MAX 92
 
-static char g_reset[160], g_amp[160], g_sync[160];
+static char g_reset[160], g_amp[160], g_sync[160], g_mark[160];
+static char g_boot_id[64] = "boot-aaa-1111";
 static long long g_uptime_ms = 120000LL;
 
 #include "../gen/tg_open_ofdm_contract.h"
@@ -24,6 +26,7 @@ static long long g_uptime_ms = 120000LL;
 #define TG_GFSK_SYNC g_sync
 
 long long mock_uptime_ms(void) { return g_uptime_ms; }
+int mock_boot_id(char *out, size_t n) { snprintf(out, n, "%s", g_boot_id); return g_boot_id[0] != 0; }
 int __system_property_set(const char *name, const char *value);
 int __system_property_get(const char *name, char *value);
 
@@ -61,6 +64,9 @@ static void fresh(void) {
     g_stubborn = g_early = g_running = g_takes = g_dying = g_start_calls = 0;
     g_gfsk_muted = 0;
     g_uptime_ms = 120000LL;
+    snprintf(g_boot_id, sizeof g_boot_id, "boot-aaa-1111");
+    unlink(g_mark);
+    ofdm_gfsk_start(g_mark);
     __system_property_set("dji.gfsk_agent_service", "1");
     g_start_calls = 0;
 }
@@ -118,6 +124,40 @@ static void rolls_back_if_pin_missing(void) {
     CHECK(ofdm_gfsk_quiet() < 0);
     strcpy(g_amp, was);
     CHECK(g_running && at(g_reset) == '1' && !ofdm_gfsk_is_muted());
+    CHECK(access(g_mark, F_OK) != 0);
+}
+
+static void recovers_after_sigkill_even_when_mute_disabled(void) {
+    fresh();
+    CHECK(ofdm_gfsk_quiet() == 0);
+    CHECK(access(g_mark, F_OK) == 0);
+    CHECK(!g_running && ofdm_gfsk_is_muted());
+
+    /* Simulate SIGKILL: process dies without running atexit/ofdm_gfsk_back */
+    g_gfsk_muted = 0;
+    g_start_calls = 0;
+
+    /* Next viewer starts with mute_2g4=0 (only calls ofdm_gfsk_start, never quiet) */
+    ofdm_gfsk_start(g_mark);
+    CHECK(g_running && working() && g_start_calls == 1);
+    CHECK(access(g_mark, F_OK) != 0);
+}
+
+static void ignores_stale_mark_from_prior_boot(void) {
+    fresh();
+    CHECK(ofdm_gfsk_quiet() == 0);
+    CHECK(access(g_mark, F_OK) == 0);
+
+    /* Simulate reboot: kernel already started agent, new boot_id */
+    g_gfsk_muted = 0;
+    g_running = 1;
+    set_pin(g_reset, "1"); set_pin(g_amp, "0"); set_pin(g_sync, "1");
+    g_start_calls = 0;
+    snprintf(g_boot_id, sizeof g_boot_id, "boot-bbb-2222");
+
+    ofdm_gfsk_start(g_mark);
+    CHECK(g_start_calls == 0);
+    CHECK(access(g_mark, F_OK) != 0);
 }
 
 int main(void) {
@@ -126,6 +166,7 @@ int main(void) {
     snprintf(g_reset, sizeof g_reset, "%s/reset", dir);
     snprintf(g_amp, sizeof g_amp, "%s/amp", dir);
     snprintf(g_sync, sizeof g_sync, "%s/sync", dir);
+    snprintf(g_mark, sizeof g_mark, "%s/gfsk-muted", dir);
 
     skips_during_boot_guard();
     silent_once_agent_stopped();
@@ -133,6 +174,8 @@ int main(void) {
     restores_cleanly_and_idempotently();
     rolls_back_if_agent_stubborn();
     rolls_back_if_pin_missing();
+    recovers_after_sigkill_even_when_mute_disabled();
+    ignores_stale_mark_from_prior_boot();
 
     /* Prevent atexit from calling mock after temp dir removal */
     g_gfsk_muted = 0;

@@ -59,6 +59,9 @@ typedef struct {
     int vfp_snap;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP shadow-register coarse phase snap with auto PLL fallback */
     int vfp_step;     /* Genlock 1+4 Stage 2: max extra blank lines per frame during VFP snap (8..128, default 32) */
     int pll_pull_ppm; /* Genlock 1+4: temporary tapered media0_pll pull-in cap (0=default 240/250 ppm, or 250..1800 ppm; steady-state stays <=200 ppm) */
+    int pll_vblank;   /* dev.conf pll_vblank=1 (#267/#268): VBLANK-gate all media0_pll r[2] writes (both genlock_fast=0 and 1), default 0 */
+    int pll_deadband; /* dev.conf pll_deadband=1 (#267/#268): steady-state 0.5 ppm deadband + <=10 Hz rate limit once |slack|<80 us, default 0 */
+    int dsi_err_mon;  /* dev.conf dsi_err_mon=0|1 (#268): log dsi_host0_dsi_irq delta/total from /proc/interrupts (panel_fn, never rx), default 1 */
     int lost;       /* 1 = SIGNAL LOST on the last picture after 0.3 s, and only a whole picture ends it */
     int hold;       /* "On signal loss" (hold.h): seconds the last picture stays before the status page; 0 at once, -1 always */
     int panel_rows; /* with match: the panel reads its rows faster than they come (gl_timing_rows, default 1 in Race Mode) */

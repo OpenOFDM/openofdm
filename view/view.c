@@ -79,6 +79,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio, g_lat_pmqos;  /* Ultra: dev.conf la
 #include "ofdm_rx.h"
 #include "ofdm_rx_dsp.h"
 #include "ofdm_hud.h"
+#include "dsi_pll_guard.h"
 #include "ofdm_iq.h"
 #include "ofdm_nv12_qa.h"
 #include "panel_first.h"
@@ -669,6 +670,13 @@ static int      g_genlock_fast = 0; /* Genlock 1+4: 60Hz pre-lock at open + zero
 static int      g_vfp_snap = 0;     /* Genlock 1+4 Stage 2: bounded VOP0 VFP coarse phase snap with auto PLL fallback */
 static int      g_vfp_step = 32;    /* Genlock 1+4 Stage 2: max extra blank lines/frame (8..128) */
 static int      g_pll_pull_ppm = 0; /* Genlock 1+4: temporary tapered media0_pll pull-in cap (0=default, or 250..1800 ppm) */
+static int      g_pll_vblank = 0;   /* dev.conf pll_vblank=1 (#267/#268): VBLANK-gate media0_pll r[2] writes */
+static int      g_pll_deadband = 0; /* dev.conf pll_deadband=1 (#267/#268): steady-state 0.5 ppm deadband + <=10 Hz rate limit */
+static int      g_dsi_err_mon = 1;  /* dev.conf dsi_err_mon=0|1 (#268): read-only /proc/interrupts dsi_host0_dsi_irq counter */
+static int      g_dsi_err_valid = 0;
+static uint64_t g_dsi_err_total = 0;
+static uint64_t g_dsi_err_prev = 0;
+static int      g_dsi_err_seen = 0;
 static int      g_inline_row = 1;  /* zero-hop inline DSP row decode directly into front buffer */
 static int      g_early = 1;       /* hand pictures to the display before their last rows are written */
 static int      g_lost = 0;        /* after a lost signal only a whole picture is shown (SIGNAL LOST itself: hud_warn.h) */
@@ -920,6 +928,9 @@ static void on_hud_settings(const ofdm_settings_t *set) {
     __atomic_store_n(&g_vfp_snap, set->vfp_snap, __ATOMIC_RELAXED);
     __atomic_store_n(&g_vfp_step, set->vfp_step, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pll_pull_ppm, set->pll_pull_ppm, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_vblank, set->pll_vblank, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pll_deadband, set->pll_deadband, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_dsi_err_mon, set->dsi_err_mon, __ATOMIC_RELAXED);
     pthread_mutex_lock(&G.mu); gl_ahead_pll = set->pll_ahead; gl_pll_pct = set->pll_pct; gl_match_in = set->lat_match && set->pll_lock; pthread_mutex_unlock(&G.mu);
     __atomic_store_n(&g_lat_pin, set->lat_pin, __ATOMIC_RELAXED); __atomic_store_n(&g_lat_irq, set->lat_irq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_lat_prio, set->lat_prio, __ATOMIC_RELAXED);
@@ -1613,11 +1624,27 @@ static void lat_pin_threads(int pin, int prio, int rt_hi) {
     closedir(d);
 }
 
+static int panel_clock_set_guarded(dsi_pll_guard_t *g, double ppm, const beam_t *bm,
+                                   int vb_en, int db_en, int is_locked, uint64_t now) {
+    if (!dsi_pll_guard_should_write(g, ppm, db_en, is_locked, now, vb_en)) {
+        dsi_pll_guard_note_skip(g);
+        return 1;
+    }
+    if (dsi_pll_guard_need_vsync(vb_en, bm, now_us())) (void)screen_vsync();
+    const int ok = panel_clock_set(ppm);
+    if (ok) dsi_pll_guard_note_write(g, ppm, now_us());
+    else dsi_pll_guard_reset(g);
+    return ok;
+}
+
 static void *panel_fn(void *arg) {
     (void)arg;                                  /* (the live context: its pictures are hud_sample's now) */
     pin_core(-1);
     first_in_line(7);                                          /* nearly always asleep */
     uint64_t watched = 0;
+    uint64_t dsi_poll_t = 0;
+    dsi_pll_guard_t pll_guard;
+    memset(&pll_guard, 0, sizeof pll_guard);
     char panel_file[300], rec_file[300];
     run_path(panel_file, sizeof panel_file, PANEL_FILE); run_path(rec_file, sizeof rec_file, RECORDER_FILE);
     int told = screen_refresh() > 14000 ? PANEL_SLOW : PANEL_FREE;
@@ -1674,7 +1701,18 @@ static void *panel_fn(void *arg) {
         int say;
         const int rec = want || ours ? word_read(rec_file) : REC_OFF;
         const int opened = want && panel_clock_open();         /* once a viewer, with panel_follow or pll_lock only */
-        if (opened) fprintf(stderr, "open_ofdm: panel clock: %s\n", __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) ? "PLL genlock (pll_lock, race-ultra)" : "follows the camera (panel_follow)");
+        if (opened) {
+            dsi_pll_guard_reset(&pll_guard);
+            fprintf(stderr, "open_ofdm: panel clock: %s\n", __atomic_load_n(&g_pll_lock, __ATOMIC_RELAXED) ? "PLL genlock (pll_lock, race-ultra)" : "follows the camera (panel_follow)");
+        }
+        if (__atomic_load_n(&g_dsi_err_mon, __ATOMIC_RELAXED) && (dsi_poll_t == 0 || now - dsi_poll_t >= 2000000u)) {
+            dsi_poll_t = now;
+            uint64_t cnt = 0;
+            if (dsi_irq_count_read(DSI_INTERRUPTS_PATH, &cnt)) {
+                __atomic_store_n(&g_dsi_err_total, cnt, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_dsi_err_valid, 1, __ATOMIC_RELEASE);
+            }
+        }
         const int clock = panel_clock_is_open();
         const int pull_req = __atomic_load_n(&g_pll_pull_ppm, __ATOMIC_RELAXED);
         int pull_cap_updated = 0;
@@ -1874,8 +1912,13 @@ static void *panel_fn(void *arg) {
         } else {
             pull_unsteady = 0;
         }
+        const double slack_now = (G.g.set && runs_so && shows && bm.steady >= BEAM_STEADY) ? gl_slack(&G.g, &bm) : 1e9;
+        const int pll_is_locked = G.g.set && runs_so && shows && bm.steady >= BEAM_STEADY && fabs(slack_now) < DSI_PLL_LOCKED_SLACK_US;
         pll_t = now;
         pthread_mutex_unlock(&G.mu);
+        const int vb_en = __atomic_load_n(&g_pll_vblank, __ATOMIC_RELAXED);
+        const int db_en = __atomic_load_n(&g_pll_deadband, __ATOMIC_RELAXED);
+        if (!want || other) dsi_pll_guard_reset(&pll_guard);
         if (pull_cap_updated && pull_req > 0)
             fprintf(stderr, "open_ofdm: panel clock: temporary pull-in cap %.0f ppm (requested %d, steady-state <= 200 ppm)\n", pull_cap_eff, pull_req);
         if (log_pull_clamped) {
@@ -1892,7 +1935,7 @@ static void *panel_fn(void *arg) {
                     log_ttl_ms, log_pre_ms, log_want_ms, log_init_x * 1e-3, log_fin_x, log_blinks, vfp_snap_state_name(log_vfp_st),
                     log_steps, log_lines, log_exp, log_meas, log_ver, log_ppm, log_pull_cap, log_clamped_flag ? "(clamped)" : "", ground);
         if (no_use) fprintf(stderr, "open_ofdm: panel clock: does not move the panel, left alone from now on\n");
-        if (clock && !pll && !panel_clock_set(ppm)) {          /* DJI's camera view has, or had, the panel: from its own rate */
+        if (clock && !pll && !panel_clock_set_guarded(&pll_guard, ppm, &bm, vb_en, db_en, pll_is_locked, now)) { /* DJI's camera view has, or had, the panel: from its own rate */
             pthread_mutex_lock(&G.mu);
             gl_unclock(&G.g);
             pthread_mutex_unlock(&G.mu);
@@ -1904,10 +1947,12 @@ static void *panel_fn(void *arg) {
         if (request) fprintf(stderr, "open_ofdm: manual resync: %s, gnd=%d\n", blocked ? blocked : due ? "requested" : "busy", ground);
         if (blocked) hud_toast(blocked);
         if (due && word_read(rec_file) != REC_RUNS) {
+            dsi_pll_guard_reset(&pll_guard);
             const int ok = panel_set();
             if (manual) hud_toast(ok ? "DISPLAY RESYNCED" : "RESYNC FAILED");
         } else if (manual) hud_toast("RESYNC BUSY");
         else if (back) {
+            dsi_pll_guard_reset(&pll_guard);
             /* The recorder would keep the panel as it is: it stops first, and the UI does not start it again without a viewer */
             if (quit && g_stop && rec == REC_RUNS && __atomic_load_n(&g_match_first, __ATOMIC_RELAXED)) {
                 word_write(panel_file, PANEL_PAUSE);
@@ -1918,16 +1963,18 @@ static void *panel_fn(void *arg) {
                 screen_panel_end();
             }
         } else if (do_pll > 0) {
-            if (!panel_clock_set(pll_ppm)) {                   /* DJI's camera view has, or had, the panel: learn anew from 0 */
+            if (!panel_clock_set_guarded(&pll_guard, pll_ppm, &bm, vb_en, db_en, pll_is_locked, now)) { /* DJI's camera view has, or had, the panel: learn anew from 0 */
                 pthread_mutex_lock(&G.mu);
                 G.g.pll_trim = G.g.pll_learnt = G.g.pll_clock = 0.0;
                 pthread_mutex_unlock(&G.mu);
             }
         } else if (do_pll < 0) {
+            dsi_pll_guard_reset(&pll_guard);
             panel_clock_own();
         }
         if (quit) {
             pm_qos_close(&pmq);
+            dsi_pll_guard_reset(&pll_guard);
             vfp_snap_restore();
             /* The same camera again (keep): the panel keeps its timing, so the clock its rate. Else the next tune begins at 0 */
             if (!keep) {
@@ -1946,7 +1993,7 @@ static void *panel_fn(void *arg) {
                     pthread_mutex_unlock(&G.mu);
                     if (is == was) break;
                     was = is;
-                    if (!panel_clock_set(is)) {
+                    if (!panel_clock_set_guarded(&pll_guard, is, &bm, vb_en, 0, 0, now_us())) {
                         pthread_mutex_lock(&G.mu);
                         gl_unclock(&G.g);
                         pthread_mutex_unlock(&G.mu);
@@ -2330,6 +2377,14 @@ static void pic_times(pic_worker_t *w, char *out, size_t n) {
                  G.g.locked_once ? "LOCK" : (G.g.prelocked ? "PULL" : "WAIT"),
                  vfp_snap_state_name(G.g.vfp_state),
                  G.g.time_to_lock_ms, G.g.blinks_after_video, G.g.prelock_ms);
+    }
+    if (__atomic_load_n(&g_dsi_err_mon, __ATOMIC_RELAXED) && __atomic_load_n(&g_dsi_err_valid, __ATOMIC_ACQUIRE)) {
+        const uint64_t tot = __atomic_load_n(&g_dsi_err_total, __ATOMIC_ACQUIRE);
+        const uint64_t delta = (g_dsi_err_seen && tot >= g_dsi_err_prev) ? (tot - g_dsi_err_prev) : 0;
+        g_dsi_err_prev = tot;
+        g_dsi_err_seen = 1;
+        at = strlen(out);
+        snprintf(out + at, n - at, " dsi_err=%llu/%llu", (unsigned long long)delta, (unsigned long long)tot);
     }
     pthread_mutex_unlock(&G.mu);
     pthread_mutex_unlock(&w->mu);
@@ -6076,7 +6131,7 @@ static int viewer_main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "play") == 0) return play_main(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "thumbs") == 0) return thumbs_main(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "c2d-test") == 0) return screen_c2d_test();
-    if (argc >= 2 && strcmp(argv[1], "stock") == 0) { ofdm_gfsk_back(1); return radio_stock(1) == 0 ? 0 : 1; }
+    if (argc >= 2 && strcmp(argv[1], "stock") == 0) { ofdm_gfsk_start(GFSK_MUTE_MARK); ofdm_gfsk_back(1); return radio_stock(1) == 0 ? 0 : 1; }
     if (argc >= 3 && strcmp(argv[1], "load") == 0) return radio_load(argv[2], &g_stop) == 0 ? 0 : 1;
     if (argc >= 4 && strcmp(argv[1], "load-s2") == 0) return radio_load_s2(argv[2], argv[3], &g_stop) == 0 ? 0 : 1;
     if (argc >= 4 && strcmp(argv[1], "load-s2-lite") == 0) return radio_load_s2_lite(argv[2], argv[3], &g_stop) == 0 ? 0 : 1;
@@ -6244,6 +6299,7 @@ static int viewer_main(int argc, char **argv) {
     g_quiet = ofdm_race_quiet(&set) && !g_iq_mode && !iq_capture;
     g_iq_live = set.iq_live && !g_iq_mode && !set.iq_rec && !g_quiet;      /* the recorder needs the time for its card */
     g_iq_port = set.iq_port;
+    ofdm_gfsk_start(GFSK_MUTE_MARK); /* Recover dji_gfsk_agent after prior SIGKILL even when mute_2g4=0 */
     if (set.mute_2g4) {
         const int gr = ofdm_gfsk_quiet();
         fprintf(stderr, "open_ofdm: 2.4 GHz nRF52810 %s\n",

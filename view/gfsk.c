@@ -30,12 +30,65 @@
 
 static int g_gfsk_muted = 0;
 static int g_gfsk_atexit_armed = 0;
+static char g_gfsk_mark[300] = { 0 };
 
 int ofdm_gfsk_is_muted(void) {
     return g_gfsk_muted;
 }
 
 #if (defined(__ANDROID__) || defined(OFDM_GFSK_TEST)) && TG_CAPS_GFSK
+
+#ifndef OFDM_GFSK_BOOT_ID_FN
+static int ofdm_gfsk_boot_id(char *out, size_t n) {
+    out[0] = 0;
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (!f) return 0;
+    if (!fgets(out, (int)n, f)) { fclose(f); out[0] = 0; return 0; }
+    fclose(f);
+    size_t len = strlen(out);
+    while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r' || out[len - 1] == ' ')) out[--len] = 0;
+    return len > 0;
+}
+#else
+extern int OFDM_GFSK_BOOT_ID_FN(char *out, size_t n);
+#define ofdm_gfsk_boot_id OFDM_GFSK_BOOT_ID_FN
+#endif
+
+static void gfsk_mark_write(void) {
+    if (!g_gfsk_mark[0]) return;
+    char bid[64];
+    if (!ofdm_gfsk_boot_id(bid, sizeof bid)) snprintf(bid, sizeof bid, "nobootid");
+    FILE *f = fopen(g_gfsk_mark, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", bid);
+    fclose(f);
+}
+
+static void gfsk_mark_clear(void) {
+    if (g_gfsk_mark[0]) unlink(g_gfsk_mark);
+}
+
+void ofdm_gfsk_start(const char *mark_path) {
+    g_gfsk_mark[0] = 0;
+    if (!mark_path || !*mark_path) return;
+    snprintf(g_gfsk_mark, sizeof g_gfsk_mark, "%s", mark_path);
+    FILE *f = fopen(g_gfsk_mark, "r");
+    if (!f) return;
+    char saved_bid[64] = { 0 };
+    const int ok = fscanf(f, "%63s", saved_bid) == 1;
+    fclose(f);
+    char cur_bid[64] = { 0 };
+    const int have_cur = ofdm_gfsk_boot_id(cur_bid, sizeof cur_bid);
+    const int same_boot = !ok || !have_cur || strcmp(saved_bid, "nobootid") == 0 || strcmp(saved_bid, cur_bid) == 0;
+    if (!same_boot) {
+        fprintf(stderr, "open_ofdm: gfsk: ignoring stale mark from prior boot (saved=%s cur=%s)\n",
+                saved_bid, cur_bid);
+        gfsk_mark_clear();
+        return;
+    }
+    fprintf(stderr, "open_ofdm: gfsk: recovered dji_gfsk_agent after prior SIGKILL\n");
+    ofdm_gfsk_back(1);
+}
 
 #ifndef OFDM_GFSK_UPTIME_MS_FN
 static long long ofdm_gfsk_uptime_ms(void) {
@@ -75,7 +128,9 @@ static void gfsk_atexit(void) {
 }
 
 /* Stop agent first (while alive it resets a chip that stops answering); only once init reports
- * "stopped" hold nRF52810 in reset (gpio56=0) with sleep-state FEM (gpio91=1) and sync (gpio83=0). */
+ * "stopped" hold nRF52810 in reset (gpio56=0) with sleep-state FEM (gpio91=1) and sync (gpio83=0).
+ * Write GFSK_MUTE_MARK BEFORE stopping the agent so a SIGKILL/OOM mid-mute or mid-run always
+ * restores dji_gfsk_agent at the next viewer start even when mute_2g4=0. */
 int ofdm_gfsk_quiet(void) {
     const long long up_ms = ofdm_gfsk_uptime_ms();
     if (up_ms < (long long)TG_GFSK_UP_MS) {
@@ -83,6 +138,7 @@ int ofdm_gfsk_quiet(void) {
                 up_ms, (int)TG_GFSK_UP_MS);
         return 1;
     }
+    gfsk_mark_write();
     if (__system_property_set(GFSK_AGENT, "0") == 0 && gfsk_agent_gone() &&
         gfsk_pin(TG_GFSK_RESET, "0") == 0 &&
         gfsk_pin(TG_GFSK_AMPLIFIER, "1") == 0 &&
@@ -103,9 +159,15 @@ void ofdm_gfsk_back(int force) {
     g_gfsk_muted = 0;
     if (__system_property_set(GFSK_AGENT, "1") != 0)
         fprintf(stderr, "gfsk: its agent cannot be started\n");
+    else
+        gfsk_mark_clear();
 }
 
 #else
+
+void ofdm_gfsk_start(const char *mark_path) {
+    (void)mark_path;
+}
 
 int ofdm_gfsk_quiet(void) {
     return 1;
