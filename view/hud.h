@@ -16,6 +16,7 @@
 #define HUD_DB_NONE (-1000)     /* no level measured: shown as "--", not as a number */
 
 typedef struct {
+    int page;               /* a status page or the opening is on the screen, no picture: nothing of the HUD over it */
     unsigned ants;          /* active antenna bit: 1u << ant (0=R0, 1=R1, 2=A2, 3=A3) */
     uint32_t ant_pwr[4];    /* live RXDFE_POWER(0..3) & 0xffffff */
     int ant_dbm[4];         /* each antenna's own signal (estimate, not calibrated); 0: not known */

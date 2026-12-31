@@ -4,6 +4,7 @@
 #define ANALOG_SCREEN_H
 #include <stdint.h>
 #include "beam.h"
+#include "tg_contract.h"
 
 typedef struct screen_buf { uint8_t *y, *uv; int stride; } screen_buf_t;
 typedef struct { uint32_t pushed, shown, dropped, errors, flips, flip_sum, flip_min, flip_max; } screen_stats_t;
@@ -40,7 +41,12 @@ int  screen_native(void);               /* N3: verify all native timing words un
 #define SCREEN_START      7870
 #define SCREEN_START_NEW  8670
 #define SCREEN_START_FAST 100
+#if TG_CAPS_REC_KEY
 #define SCREEN_START_100  10120         /* from the panel's 100 Hz: 1.4, 1.4 and 1.5 ms later than the above, in flight */
+#else
+#define SCREEN_START_100  6770          /* G3, from the panel's 100 Hz: with 10120 the first start was 3.3 or 3.4 ms early 11 times of 11
+                                         * (27 to 31 December), and two more followed: the pilot saw black lines */
+#endif
 int  screen_stop(int h, int v, int pal);         /* pal: DJI's 50 Hz mode, where the timing is not ours to set */
 int  screen_start(void);
 int  screen_refresh(void);              /* the panel's, us */

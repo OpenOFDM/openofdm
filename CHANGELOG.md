@@ -5,6 +5,11 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **An opening animation, and the radio starts with it** (Goggles 3; tried there without a VTX, not flown): opening OpenOFDM plays one of nine
+  animations of 2 seconds, any of them, that ends in the channel list. Meanwhile the radio already starts on the last channel. If pictures come
+  in, they show at once, or the list closes for them by itself, as long as no key was pressed in it. Any key ends the animation.
+- **BACK in the channel list** goes to the menu on its left, and only BACK twice, quickly, back to the picture.
+- **No HUD while there is no picture**: the search page and the other pages are free of it, and of DJI's battery and storage signs (Goggles 3).
 - **OSD layouts** (installed on the Goggles 3, not yet looked at with a picture, not flown; not on the N3): *OSD layout* in the settings has **Standard**, only the flight
   controller's OSD, **Strip**, with the goggles' line as before (still the default), **Canopy**, the HUD of
   [fpvOS](https://github.com/gehee/kestrel-gnd) by gehee, **Slim** and **Corners**. The last three have five colours, and take the battery,
@@ -15,10 +20,15 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   how the OSD was drawn and what the HUD over it showed (some 0.7 KB). The player on the goggles, *Export MP4* and `tools/cells.c --osd` draw
   that: the layout, its colours and figures, the strip, the warnings, the characters, whatever is set today. Recordings made before
   are shown as until now; `tools/cells.c --layout osd.conf` draws one of them with a layout given by hand.
+- **UP / DOWN asks first** (tested on a computer, not yet on the goggles): while there is a picture, the first press shows *UP AGAIN CHANGES CHANNEL*
+  and only a second one within 2 seconds changes it, so a key hit by mistake no longer takes the picture. Without a picture for 2 seconds
+  one press does it, as before. The channel list is as it was.
+- **Goggles 3: fewer black lines when the picture starts** (tried on the goggles, three starts of the picture): the panel needs one start to come to the camera's
+  rate, not three. That one is still seen as a short black flash.
 - **The OSD page is short now**: layout, colours, size, and *More* for everything it had before.
 
 - **OpenOFDM stays on until you leave it** (tried on the Goggles 3 without a VTX, not flown, not on the N3): BACK in the picture no longer gives the radio back to DJI. The channel
-  list opens over the picture, which goes on, a recording too; OK changes the channel without a new start of the radio, and BACK
+  list opens over the picture, which goes on, a recording too; OK changes the channel without a new start of the radio, and BACK twice
   shows the picture again. To leave: *Back to DJI* in the list, or a DJI aircraft in Select Aircraft. A scan and Recordings
   need the picture closed: they ask first, and BACK in the list opens the last channel afterwards. If the list does not open
   within 3 seconds, the next BACK closes OpenOFDM as before.

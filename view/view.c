@@ -23,6 +23,7 @@
 #endif
 
 #include <errno.h>
+#include <glob.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <math.h>
@@ -75,6 +76,7 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "osd_log.h"
 #include "one_view.h"
 #include "stay.h"
+#include "boot_anim.h"
 #include "ofdm_frontend.h"
 #include "ofdm_rx.h"
 #include "ofdm_rx_dsp.h"
@@ -122,13 +124,18 @@ static volatile int g_ch_want = 0;                       /* MHz: chosen in the l
 static int g_iq_mode;                                    /* --iq: the IQ recorder's page (iq_rec_live), whatever engine is set */
 static volatile int g_iq_press;                          /* OK there: start or stop */
 
+static volatile sig_atomic_t g_sig;                      /* the signal that ended the viewer, for the log */
 static void on_sig(int sig) {
-    (void)sig;
+    g_sig = sig;
     g_stop = 1;
 }
 
+/* With the opening no longer than the list alone would have waited, and then the pilot is told (main) */
+#define BOOT_PLANE_US 6000000u
+static uint64_t g_boot_plane_until;     /* 0: not the opening */
+static int g_boot_no_plane;
 static int screen_wait_cb(void) {
-    return g_stop ? 0 : 1;
+    return !g_stop && !(g_boot_plane_until && now_us() > g_boot_plane_until);
 }
 
 /* ---- Input thread: BACK opens the channel list over the picture (stay.h), UP/DOWN steps OpenOFDM channels ---- */
@@ -196,6 +203,10 @@ static void live_mark(int on) {
     g_live_on = on;
 }
 static int pic_in_front(void);
+static uint64_t last_pic_us(void);
+static void boot_prepare(void);
+static void pin_core(int core);
+static int boot_key(void), boot_wants_list(void);
 static int g_manual_sync, g_sync_offset;
 static uint64_t g_sync_request;       /* time of release, consumed once by the panel thread */
 
@@ -225,6 +236,8 @@ static void *key_thread(void *arg) {
     sync_key_t right = { 0 };
     uint64_t ok_down = 0;           /* OK pressed at (us), with Switch or button (Start recording); 0: not held */
     int ok_fired = 0;               /* the hold has done its part: the release opens no bar */
+    uint64_t ch_asked = 0;          /* UP or DOWN over a picture, once (stay_channel) */
+    int ch_way = 0;
     uint64_t list_at = 0;           /* the list was asked for (us) and is not up yet; 0: not */
     int nfds = 0;
     if (fd_b >= 0) { pfds[nfds].fd = fd_b; pfds[nfds].events = POLLIN; nfds++; }
@@ -241,6 +254,7 @@ static void *key_thread(void *arg) {
             if (__atomic_load_n(&g_rec_hold, __ATOMIC_RELAXED) && !buttons_taken()) rec_hold_fire();
         }
         if (list_at && buttons_taken()) list_at = 0;            /* there it is */
+        if (boot_wants_list()) { list_at = now_us(); bar_open("--boot"); }
         if (g_over[0] && pic_in_front() && !buttons_taken()) { bar_open(g_over); g_over[0] = 0; }
         if (poll(pfds, (nfds_t)nfds, 150) <= 0) continue;
         for (int k = 0; k < nfds; k++) {
@@ -249,6 +263,7 @@ static void *key_thread(void *arg) {
             ssize_t n = read(pfds[k].fd, ev, sizeof ev);
             for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
                 if (ev[i].type != EV_KEY || ev[i].value == 2) continue;
+                if (ev[i].value == 1 && boot_key()) continue;
                 if (ev[i].code != TG_KEY_RIGHT_CODE && ev[i].value == 1) right.down = 0;
 #if !TG_CAPS_REC_KEY /* the G3 leaves OK to DJI's menu, unless Switch or button (Start recording) has the lease claim it (screen.c) */
                 if (!g_iq_mode && ev[i].code == TG_KEY_OK_CODE && __atomic_load_n(&screen_ok_held, __ATOMIC_RELAXED)) {
@@ -281,6 +296,7 @@ static void *key_thread(void *arg) {
                     if (what == STAY_LIST) { list_at = now_us(); bar_open("--list"); }
                     if (what != STAY_EXIT) continue;
                     if (list_at) fprintf(stderr, "open_ofdm: BACK: the channel list did not open, closing\n");
+                    if (!list_at) fprintf(stderr, "open_ofdm: BACK: no channel list for this viewer, closing\n");
                     g_back = !g_live_on; g_stop = 1; break;
                 }
 #if TG_CAPS_REC_KEY /* the N3 has no Record button: OK starts and stops the goggles' recorder (the lease claims the key) */
@@ -292,8 +308,12 @@ static void *key_thread(void *arg) {
                 }
 #endif
                 if (g_iq_mode && ev[i].code == TG_KEY_OK_CODE) __atomic_store_n(&g_iq_press, 1, __ATOMIC_RELAXED);
-                if (ev[i].code == TG_KEY_UP_CODE)   __atomic_fetch_add(&g_ch_delta, -1, __ATOMIC_RELAXED);
-                if (ev[i].code == TG_KEY_DOWN_CODE) __atomic_fetch_add(&g_ch_delta, +1, __ATOMIC_RELAXED);
+                if (ev[i].code == TG_KEY_UP_CODE || ev[i].code == TG_KEY_DOWN_CODE) {
+                    const int way = ev[i].code == TG_KEY_UP_CODE ? -1 : 1;
+                    if (stay_channel(&ch_asked, &ch_way, way, g_iq_mode ? 0u : last_pic_us(), now_us()))
+                        __atomic_fetch_add(&g_ch_delta, way, __ATOMIC_RELAXED);
+                    else hud_toast(way < 0 ? "UP AGAIN CHANGES CHANNEL" : "DOWN AGAIN CHANGES CHANNEL");
+                }
             }
         }
     }
@@ -305,6 +325,7 @@ static void *key_thread(void *arg) {
 static void keys_start(void) {
     const char *over = getenv(OFDM_OVER_ENV);       /* here: no other thread of ours reads the environment yet */
     if (over) { snprintf(g_over, sizeof g_over, "%s", over); unsetenv(OFDM_OVER_ENV); }
+    boot_prepare();
     if (!g_key_started) g_key_started = (pthread_create(&g_key_th, NULL, key_thread, NULL) == 0);
 }
 
@@ -377,6 +398,7 @@ static void analog_round(void) {
 /* The way out of a receiver: DJI's firmware into the radio, unless the radio is Analog's now. 0: it is as it should be */
 static int radio_give_back(void) {
     if (g_to_analog) { fprintf(stderr, "open_ofdm: the radio is left to Analog\n"); return 0; }
+    if (g_sig) fprintf(stderr, "open_ofdm: ended by signal %d\n", (int)g_sig);
     fprintf(stderr, "open_ofdm: restoring stock O4 radio firmware\n");
     return radio_stock(1);
 }
@@ -386,9 +408,12 @@ static const char *off_text(void) { return g_to_analog ? "Analog has the radio" 
 
 /* What the channel list and Select Aircraft ask of a viewer that runs (stay.h) */
 static void stay_round(void) {
-    static uint64_t asked;
+    static uint64_t asked, since;
+    static int told = -1;
     char p[300];
     if (!g_live_on) return;
+    const int seen = stay_seen(&since, last_pic_us(), now_us());
+    if (seen != told && cv_write(run_path(p, sizeof p, STAY_SEEN_FILE), seen) == 0) told = seen;
     const int mhz = cv_read(run_path(p, sizeof p, STAY_TUNE_FILE));
     if (mhz > 0) { unlink(p); __atomic_store_n(&g_ch_want, mhz, __ATOMIC_RELAXED); }
     if (cv_read(run_path(p, sizeof p, STAY_LEAVE_FILE)) > 0) { unlink(p); asked = now_us(); }
@@ -418,7 +443,7 @@ static void cam_start(void) {
     cam_path(g_cam_rec, sizeof g_cam_rec, RECORDER_FILE);
     cam_path(g_cam_close, sizeof g_cam_close, CAMVIEW_CLOSE);
     g_cam_acked = 1 << 30;              /* written anew in the first round */
-    static const char *const left[] = { STAY_LIVE_FILE, STAY_TUNE_FILE, STAY_LEAVE_FILE };      /* by a viewer that was killed */
+    static const char *const left[] = { STAY_LIVE_FILE, STAY_TUNE_FILE, STAY_LEAVE_FILE, STAY_SEEN_FILE };      /* by a viewer that was killed */
     for (size_t i = 0; i < sizeof left / sizeof *left; i++) { char p[300]; unlink(run_path(p, sizeof p, left[i])); }
     int waited = 0;
     cam_round(&waited);
@@ -803,6 +828,10 @@ static void hud_update_state(uint32_t peak, int gain_db, int ant, int locked, co
 static uint64_t g_hold_us = HOLD_DEFAULT_S * 1000000ull;     /* setting "On signal loss" (hold.h) */
 static int g_pic_on_panel;          /* what the panel shows is a received picture, not a status page */
 static int pic_in_front(void) { return __atomic_load_n(&g_pic_on_panel, __ATOMIC_RELAXED) && !screen_is_away(); }
+static uint64_t last_pic_us(void) {     /* the last picture of this channel, 0: none */
+    const live_ctx_t *l = __atomic_load_n(&g_live, __ATOMIC_ACQUIRE);
+    return l ? __atomic_load_n(&l->pic_us, __ATOMIC_ACQUIRE) : 0u;
+}
 static void hud_sample(hud_in_t *in) {
     const uint64_t w = __atomic_load_n(&g_hud_word, __ATOMIC_ACQUIRE);
     const uint32_t peak = (uint32_t)(w & 0xffffu);
@@ -838,10 +867,10 @@ static void hud_sample(hud_in_t *in) {
     if (rx >= 0 && !(locked && mode_id && now - locked_at < HUD_MODE_US)) snprintf(in->mode_tag, sizeof in->mode_tag, "%s", rx_hud_tag(rx));
     /* no new picture for WARN_LOST_US: SIGNAL LOST, or while the last one is held SIGNAL LOST and its seconds (hold.h). Counted from
      * the last picture of this channel, also while the stream starts anew */
-    const live_ctx_t *l = __atomic_load_n(&g_live, __ATOMIC_ACQUIRE);
-    const uint64_t pic = l ? __atomic_load_n(&l->pic_us, __ATOMIC_ACQUIRE) : 0u;
+    const uint64_t pic = last_pic_us();
     in->lost = pic && now > pic + WARN_LOST_US;
-    const int on_panel = __atomic_load_n(&g_pic_on_panel, __ATOMIC_RELAXED) && !screen_is_away();
+    in->page = !__atomic_load_n(&g_pic_on_panel, __ATOMIC_RELAXED);
+    const int on_panel = !in->page && !screen_is_away();
     if (__atomic_load_n(&g_sync_offset, __ATOMIC_RELAXED) && on_panel && locked && !in->lost) {
         beam_t b;
         screen_beam(&b);
@@ -973,10 +1002,162 @@ static const char *status_mode(const live_ctx_t *ctx) {
 
 static int tone_of(hud_color_t c) { return c.v > 200 ? PAGE_BAD : c.v > 150 ? PAGE_WAIT : c.v < 60 ? PAGE_GOOD : PAGE_NORMAL; }
 
+/* ---- The opening: an animation over the channel list's picture while the radio starts (boot_anim.h) ----
+ * READY until the first page would be drawn, PLAYS, then ASKS the key thread for the real list, WAITS until it is up, OVER */
+enum { BOOT_NONE, BOOT_READY, BOOT_PLAYS, BOOT_ASKS, BOOT_WAITS, BOOT_OVER };
+#define BOOT_SETTLE_US 400000u          /* the list has the keys: until it is drawn too */
+static struct {
+    int state, skip, started;
+    pthread_t th;
+    uint8_t *list;
+    boot_anim_t anim;
+    live_ctx_t *ctx;
+    uint64_t asked, up;                 /* key thread only */
+    char name[32];
+} g_boot;
+
+static int boot_state(void) { return __atomic_load_n(&g_boot.state, __ATOMIC_ACQUIRE); }
+static void boot_set(int state) { __atomic_store_n(&g_boot.state, state, __ATOMIC_RELEASE); }
+
+/* One of the animations, any of them. Without one, or without the list's picture, there is just the list */
+static void boot_prepare(void) {
+    const char *path = getenv(OFDM_BOOT_ENV);
+    if (!path) return;
+    size_t n = 0;
+    g_boot.list = ba_read(path, BA_LIST_BYTES, &n);
+    unlink(path);
+    unsetenv(OFDM_BOOT_ENV);
+    if (n != BA_LIST_BYTES) { free(g_boot.list); g_boot.list = NULL; }
+    char pat[512];
+    glob_t g = { 0 };
+    if (g_boot.list && glob(ofdm_file(pat, sizeof pat, "assets/boot_*.oob"), 0, NULL, &g) == 0 && g.gl_pathc) {
+        const char *one = g.gl_pathv[(now_us() / 7u + (uint64_t)getpid()) % g.gl_pathc], *name = strrchr(one, '/');
+        snprintf(g_boot.name, sizeof g_boot.name, "%s", name ? name + 1 : one);
+        if (ba_open(&g_boot.anim, one) < 0) fprintf(stderr, "open_ofdm: opening: %s cannot be read\n", g_boot.name);
+    }
+    globfree(&g);
+    boot_set(BOOT_READY);
+}
+
+typedef struct { screen_buf_t *b; int from, until; } boot_part_t;
+static void *boot_part(void *arg) {
+    const boot_part_t *p = (const boot_part_t *)arg;
+    ba_draw(&g_boot.anim, g_boot.list, p->b->y, p->b->uv, p->b->stride, p->from, p->until);
+    return NULL;
+}
+
+/* The frame (whole: the list alone) on the panel. 1: there; 0: no buffer free; -1: a picture has the panel */
+static int boot_push(int whole) {
+    live_ctx_t *ctx = g_boot.ctx;
+    pthread_mutex_lock(&ctx->screen_mu);
+    if (!ctx->screen_ok || ctx->screen_w != BA_W || ctx->screen_h != BA_H || __atomic_load_n(&ctx->shown_frames, __ATOMIC_RELAXED)) {
+        pthread_mutex_unlock(&ctx->screen_mu);
+        return -1;
+    }
+    screen_buf_t *b = screen_get();
+    if (b && whole) ba_list(g_boot.list, b->y, b->uv, b->stride);
+    else if (b) {                                              /* on three cores: 30 ms on one, and a frame lasts 33 */
+        boot_part_t p[3] = { { b, 0, 360 }, { b, 360, 720 }, { b, 720, BA_H } };
+        pthread_t th[2];
+        int on[2];
+        for (int i = 0; i < 2; i++) on[i] = pthread_create(&th[i], NULL, boot_part, &p[i]) == 0;
+        boot_part(&p[2]);
+        for (int i = 0; i < 2; i++) if (on[i]) pthread_join(th[i], NULL); else boot_part(&p[i]);
+    }
+    if (b) screen_push(b);
+    pthread_mutex_unlock(&ctx->screen_mu);
+    return b != NULL;
+}
+
+static void *boot_fn(void *arg) {
+    (void)arg;
+    pthread_setname_np(pthread_self(), "oo_boot");
+    pin_core(-1);
+    boot_anim_t *a = &g_boot.anim;
+    const uint64_t t0 = now_us(), each = a->fps ? 1000000u / (uint64_t)a->fps : 1u;
+    int shown = 0, r = 1;
+    for (int k = 0; a->file && !g_stop && !__atomic_load_n(&g_boot.skip, __ATOMIC_RELAXED) && r >= 0; k++) {
+        if (ba_step(a) <= 0) break;
+        const uint64_t due = t0 + (uint64_t)k * each;
+        if (now_us() > due + each) continue;                   /* late: only what the next frame builds on */
+        r = boot_push(0);
+        shown += r > 0;
+        const uint64_t now = now_us();
+        if (now < due + each) usleep((useconds_t)(due + each - now));
+    }
+    if (r >= 0 && g_boot.list)
+        for (int i = 0; i < 50 && !g_stop && (r = boot_push(1)) == 0; i++) usleep(5000);
+    fprintf(stderr, "open_ofdm: opening: %s, %d of %d frames in %.2f s%s\n", g_boot.name[0] ? g_boot.name : "no animation", shown, a->frames,
+            (double)(now_us() - t0) * 1e-6, r < 0 ? ", then the picture" : __atomic_load_n(&g_boot.skip, __ATOMIC_RELAXED) ? ", ended by a key" : "");
+    int was = BOOT_PLAYS;                                      /* (a page that says what went wrong may have ended it) */
+    __atomic_compare_exchange_n(&g_boot.state, &was, r < 0 ? BOOT_OVER : BOOT_ASKS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    return NULL;
+}
+
+/* Does the opening keep the screen from this page? The first page starts it. One that says what went wrong is always shown */
+static int boot_holds(live_ctx_t *ctx, int bad) {
+    int s = boot_state();
+    if (s == BOOT_NONE || s == BOOT_OVER) return 0;
+    if (bad || g_stop) {
+        __atomic_store_n(&g_boot.skip, 1, __ATOMIC_RELAXED);
+        boot_set(BOOT_OVER);
+        return 0;
+    }
+    if (s != BOOT_READY) return 1;
+    pthread_mutex_lock(&ctx->screen_mu);
+    g_boot_plane_until = now_us() + BOOT_PLANE_US;
+    ensure_screen(ctx, BA_W, BA_H);
+    g_boot_plane_until = 0;
+    const int ok = ctx->screen_ok;
+    pthread_mutex_unlock(&ctx->screen_mu);
+    if (!ok) { g_boot_no_plane = !g_stop; g_stop = 1; boot_set(BOOT_OVER); return 1; }
+    live_mark(1);                                              /* the list may be used before the radio is ready: its channel waits */
+    g_boot.ctx = ctx;
+    boot_set(BOOT_PLAYS);
+    g_boot.started = pthread_create(&g_boot.th, NULL, boot_fn, NULL) == 0;
+    if (!g_boot.started) boot_set(BOOT_ASKS);
+    return g_boot.list != NULL;
+}
+
+/* Before the screen is closed */
+static void boot_end(void) {
+    __atomic_store_n(&g_boot.skip, 1, __ATOMIC_RELAXED);
+    if (g_boot.started) { pthread_join(g_boot.th, NULL); g_boot.started = 0; }
+    ba_close(&g_boot.anim);
+}
+
+/* A key while it runs ends it, and does nothing else (key thread) */
+static int boot_key(void) {
+    const int s = boot_state();
+    if (s == BOOT_PLAYS) __atomic_store_n(&g_boot.skip, 1, __ATOMIC_RELAXED);
+    return s == BOOT_PLAYS || s == BOOT_ASKS;
+}
+
+/* 1, once: the animation is over, the list is wanted (key thread) */
+static int boot_wants_list(void) {
+    const int s = boot_state();
+    const uint64_t now = now_us();
+    if (s == BOOT_ASKS && !g_stop) {
+        if (pic_in_front()) { boot_set(BOOT_OVER); return 0; }
+        g_boot.asked = now;
+        boot_set(BOOT_WAITS);
+        return 1;
+    }
+    if (s == BOOT_WAITS) {
+        if (!g_boot.up && buttons_taken()) g_boot.up = now;
+        if ((g_boot.up && now - g_boot.up > BOOT_SETTLE_US) || now - g_boot.asked > STAY_LIST_US) {
+            if (!g_boot.up) fprintf(stderr, "open_ofdm: opening: the channel list did not come up\n");
+            boot_set(BOOT_OVER);
+        }
+    }
+    return 0;
+}
+
 /* The page while there is no picture (page.h). Plain words for the pilot; the receiver's numbers only with the setting
  * ui_mode = Advanced (hud_ui_advanced). */
 static void draw_status_screen(live_ctx_t *ctx, const char *headline, hud_color_t tone,
                                const char *subline, const live_info_t *in) {
+    if (boot_holds(ctx, tone_of(tone) == PAGE_BAD)) return;
     pthread_mutex_lock(&ctx->screen_mu);
     ensure_screen(ctx, 1920, 1080);                            /* the plane is shown pixel for pixel: a page fills the panel */
     screen_buf_t *b = ctx->screen_ok ? screen_get() : NULL;
@@ -4820,6 +5001,7 @@ out_screen:
     unlink(run_path(iq_key, sizeof iq_key, IQ_KEY_FILE));
     __atomic_store_n(&g_live, NULL, __ATOMIC_RELEASE);
     cam_stop();
+    boot_end();
     if (lctx.screen_ok) screen_close();
     panel_clock_end();                                         /* also if the screen never opened */
     pthread_mutex_destroy(&lctx.screen_mu);
@@ -5496,6 +5678,7 @@ out_screen:
     hud_stop();
     __atomic_store_n(&g_live, NULL, __ATOMIC_RELEASE);
     cam_stop();
+    boot_end();
     if (lctx.screen_ok) screen_close();
     panel_clock_end();                                         /* also if the screen never opened */
     pthread_mutex_destroy(&lctx.screen_mu);
@@ -6076,9 +6259,13 @@ int main(int argc, char **argv) {
     char osd[300];                                      /* the colour OSD font that comes with the mod (osd_card.h) */
     setenv(OSD_COLOUR_ENV, ofdm_file(osd, sizeof osd, OSD_COLOUR_ASSET), 1);
     const int r = viewer_main(argc, argv);
-    if (r != 0 || !from_list || !g_back) return r;
+    if (!g_boot_no_plane && (r != 0 || !from_list || !g_back)) return r;
     for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
     char bin[256];
+    if (g_boot_no_plane) {
+        execl(ofdm_bin(bin, sizeof bin, "channels"), "channels", "--taken", (char *)NULL);
+        return r;
+    }
     setenv(OFDM_STAY_ENV, "1", 1);                    /* not left either: "Back to DJI" is in that list */
     execl(ofdm_bin(bin, sizeof bin, "channels"), "channels", (char *)NULL);
     return r;

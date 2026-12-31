@@ -489,8 +489,8 @@ static void *run(void *arg) {
         char toast[48];
         toast_now(toast, sizeof toast);
         if (!*toast && !in.lost && !in.held && !(w & (WARN_LOST | WARN_HELD))) snprintf(toast, sizeof toast, "%s", in.sync);
-        /* DJI's camera view has the screen (screen_away): no card over it, and the UI shows its own battery */
-        const int away = screen_is_away();
+        /* DJI's camera view has the screen (screen_away): no card over it, and the UI shows its own battery. Nor over a page */
+        const int away = screen_is_away() || in.page;
         if (in.held) held_s = in.held_s;
         const hud_card_t card = away ? (hud_card_t){ 0 } : warn_card_draw_held(&g_cache, w, toast, NULL, held_s)   /* no REC line: DJI's own counter runs */;
         static cells_hud_t b;                       /* the same for the lossless recording */

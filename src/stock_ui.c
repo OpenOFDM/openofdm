@@ -181,7 +181,7 @@ static void (*g_image_opacity)(void *, int);
 static struct { void *view; int image; bg_supp s; } g_gone[GONE_MAX];
 static int g_ngone;
 static ofdm_bg_view g_card, g_rec_card;
-static ofdm_bg_view g_batt;
+static ofdm_bg_view g_batt, g_notes;
 
 static void *vmt_of(void *o) { return o ? *(void **)o : NULL; }
 
@@ -309,16 +309,25 @@ static void stay_awake(int on)
 
 static int g_hud_battery;
 static int g_settled = 1;
+static int g_page, g_opening;
 static int g_menu_used;
 
 void ofdm_stock_ui_menu(int used) { __atomic_store_n(&g_menu_used, used, __ATOMIC_RELAXED); }
+
+/* page: no picture, one of our pages is on the screen: DJI's battery and storage signs are not drawn over it.
+ * opening: the first seconds, with the animation: its notes wait as well (on the pages they show: they may matter) */
+void ofdm_stock_ui_page(int page, int opening)
+{
+    __atomic_store_n(&g_page, page, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_opening, opening, __ATOMIC_RELAXED);
+}
 
 static void apply(void *arg)
 {
     static int was;
     (void)arg;
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
-    const int on = ofdm_stock_ui_active();
+    const int on = ofdm_stock_ui_active(), page = on && __atomic_load_n(&g_page, __ATOMIC_RELAXED);
     void *osd = root ? child(root, U.osd, 0) : NULL;
     stay_awake(on || __atomic_load_n(&g_menu_used, __ATOMIC_RELAXED));
     if (root) menu_apply(root, on && __atomic_load_n(&g_player, __ATOMIC_RELAXED));
@@ -326,13 +335,14 @@ static void apply(void *arg)
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         if (g_group_class) gone_apply(root, osd, on);
         if (U.batt) {
-            const int hide_batt = on && __atomic_load_n(&g_hud_battery, __ATOMIC_RELAXED) &&
-                                  g_overlay && g_overlay->overlay_shown();
+            const int hide_batt = page || (on && __atomic_load_n(&g_hud_battery, __ATOMIC_RELAXED) &&
+                                  g_overlay && g_overlay->overlay_shown());
             ofdm_bgview_tick(&g_batt, hide_batt, child(osd, U.batt, 0), U.get_opacity, U.set_opacity);
         }
         ofdm_bgview_tick(&g_card, on, child(indicators, U.sd, -1), U.get_opacity, U.set_opacity);
         const int rec = on && U.rec_flicker && ofdm_record_runs();
-        ofdm_bgview_tick(&g_rec_card, rec, child(indicators, U.sd, 0), U.get_opacity, U.set_opacity);
+        ofdm_bgview_tick(&g_rec_card, rec || page, child(indicators, U.sd, 0), U.get_opacity, U.set_opacity);
+        ofdm_bgview_tick(&g_notes, on && __atomic_load_n(&g_opening, __ATOMIC_RELAXED), child(root, U.notes, 0), U.get_opacity, U.set_opacity);
         show_rec(indicators, rec);
         rec_time(rec ? ofdm_record_cells_secs() : -1);
         if (on != was) {
@@ -344,7 +354,7 @@ static void apply(void *arg)
             TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
             was = on;
         }
-        if (!on && !g_batt.s.suppressed && !g_card.s.suppressed && !g_rec_card.s.suppressed && !g_ngone && !g_nmenu && !g_fed)
+        if (!on && !g_batt.s.suppressed && !g_notes.s.suppressed && !g_card.s.suppressed && !g_rec_card.s.suppressed && !g_ngone && !g_nmenu && !g_fed)
             __atomic_store_n(&g_settled, 1, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);

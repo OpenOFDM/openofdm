@@ -36,6 +36,8 @@
 #include "settings_page.h"
 #include "../view/camera_view.h"
 #include "../view/stay.h"
+#define BA_LIST_ONLY
+#include "../view/boot_anim.h"
 
 #define NUM_CH OFDM_NUM_CH
 
@@ -245,8 +247,8 @@ static void draw(tg_ui *ui, const view_t *v, const ch_row_t rows[NUM_CH]) {
     for (int c = 0; c < PAGE_COLS[v->page]; c++)
         for (int r = 0; r < 4; r++) draw_cell(ui, v, rows, c, r);
 
-    kit_keys(ui, v->scanning ? "BACK|Stop the scan" : v->focus ? g_iq_net ? "OK|Stream this channel|BACK|Menu" : g_iq ? "OK|Open the recorder|BACK|Menu" : g_stay ? "OK|Watch|<|Menu|BACK|Picture" : "OK|Watch|BACK|Menu"
-             : g_stay ? "OK|Select|BACK|Picture" : "OK|Select|BACK|Close");
+    kit_keys(ui, v->scanning ? "BACK|Stop the scan" : v->focus ? g_iq_net ? "OK|Stream this channel|BACK|Menu" : g_iq ? "OK|Open the recorder|BACK|Menu" : g_stay ? "OK|Watch|BACK|Menu|2x BACK|Picture" : "OK|Watch|BACK|Menu"
+             : g_stay ? "OK|Select|2x BACK|Picture" : "OK|Select|BACK|Close");
     tg_ui_present(ui);
 }
 
@@ -477,6 +479,7 @@ static int camera_view_first(void) {
 /* The list's screen. The video plane may still be DJI's for a moment after its camera view or liveview: tried again,
  * and if it stays taken the pilot is told, never left without a word. Analog may have started since main() looked (after
  * power-on its service comes up some seconds after the menu): then it has the plane, and is asked for it here */
+static void plane_taken(void) { tell_user("OpenOFDM cannot open", "The video plane is taken (DJI's camera view or live view). Try again in a moment."); }
 static tg_ui *open_list(const char *analog_dir) {
     for (int i = 0; i < OPEN_TRIES; i++) {
         if (ofdm_analog_state(analog_dir) > 0) {
@@ -488,7 +491,7 @@ static tg_ui *open_list(const char *analog_dir) {
         if (ui) return ui;
         if (i + 1 < OPEN_TRIES) usleep(1000 * 1000);
     }
-    tell_user("OpenOFDM cannot open", "The video plane is taken (DJI's camera view or live view). Try again in a moment.");
+    plane_taken();
     return NULL;
 }
 
@@ -732,15 +735,38 @@ static int settings_alone(const page_env_t *env) {
 /* The viewer ends, for a scan or Recordings: they need the radio or the video plane. 1: go on; 0: kept, or it did not end */
 static int stop_picture(tg_ui *ui, view_t *v, const ch_row_t rows[NUM_CH], const char *what) {
     if (!viewer_runs()) return 1;
-    char t[64];
+    char t[64], seen[300];
     snprintf(t, sizeof t, "Stop the picture for %s?", what);
-    const int a = kit_ask(ui, t, "The live picture stops, and so does a recording. BACK in the list starts the channel again.", "Stop it", "Keep watching", 1);
+    /* no picture: nothing to lose, no question */
+    const int a = viewer_live() && cv_read(run_file(seen, sizeof seen, STAY_SEEN_FILE)) <= 0 ? 1 : kit_ask(ui, t, "The live picture stops, and so does a recording. BACK in the list starts the channel again.", "Stop it", "Keep watching", 1);
     if (a != 1) return 0;
     snprintf(v->status, sizeof v->status, "Closing the picture...");
     draw(ui, v, rows);
     if (tp_close_view(getenv("TG_RUN_DIR")) == 0) return 1;
     snprintf(v->status, sizeof v->status, "The picture did not close");
     return 0;
+}
+
+/* The opening (paths.h OFDM_BOOT_ENV): the list as it will be, into a file for the viewer. 0: written */
+static int boot_list(const view_t *v, const ch_row_t rows[NUM_CH]) {
+    tg_ui *ui = tg_ui_open_canvas("open_ofdm_channels");
+    if (!ui) return -1;
+    uint8_t *nv12 = malloc(BA_LIST_BYTES);
+    int ok = 0;
+    if (nv12) {
+        g_stay = 1;                             /* the viewer runs under the real one */
+        draw(ui, v, rows);
+        g_stay = 0;
+        ba_from_rgb(tg_ui_pixels(ui), nv12);
+        unlink(OFDM_BOOT_FILE);
+        const int fd = open(OFDM_BOOT_FILE, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        ok = fd >= 0 && write(fd, nv12, BA_LIST_BYTES) == BA_LIST_BYTES;
+        if (fd >= 0) close(fd);
+        if (!ok) unlink(OFDM_BOOT_FILE);
+    }
+    free(nv12);
+    tg_ui_close(ui);
+    return ok ? 0 : -1;
 }
 
 int main(int argc, char **argv) {
@@ -755,6 +781,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 10 && (r = picture_bar(&env)) != 0; i++) usleep(200 * 1000);
         return r;
     }
+    if (argc > 1 && !strcmp(argv[1], "--taken")) { plane_taken(); return 0; }       /* (view.c: no screen for the opening) */
     if (argc > 1 && !strcmp(argv[1], "--settings")) return settings_alone(&env);
     const int iq_menu = argc > 1 && !strcmp(argv[1], "--iq-menu");
     g_iq_net = argc > 1 && !strcmp(argv[1], "--iq-capture");   /* the website opens the stream's list, */
@@ -807,18 +834,25 @@ int main(int argc, char **argv) {
     if (last >= 0) grid_to_channel(&v, last);
     else grid_enter(&v);
     v.side = side_of_band(v.page);
-    if (getenv(OFDM_SIDE_ENV)) {                               /* back from Recordings: there again */
+    const int from_rec = getenv(OFDM_SIDE_ENV) != NULL;
+    if (from_rec) {                               /* back from Recordings: there again */
         unsetenv(OFDM_SIDE_ENV);
         v.focus = 0;
         for (int i = 0; i < g_side; i++) if (SIDE[i].open == recordings_open) v.side = i;
     }
 
-    int launch = straight ? last : -1, recordings = 0, leave = 0;
+    int launch = straight ? last : -1, recordings = 0, leave = 0, boot = 0;
     /* asked for by BACK in the picture: a viewer that ended meanwhile needs no list */
-    const int over_only = argc > 1 && !strcmp(argv[1], "--list");
+    int by_itself = argc > 1 && !strcmp(argv[1], "--boot");    /* after the opening: closes for a picture until a key is pressed */
+    const int over_only = by_itself || (argc > 1 && !strcmp(argv[1], "--list"));
     if (over_only && !viewer_live()) return 0;
     if (launch < 0 && !camera_view_first()) return 0;
     g_stay = !straight && !g_iq && !picture_only && (getenv(OFDM_STAY_ENV) || viewer_live());
+    /* opened from the menu: the animation, and the radio starts on the last channel meanwhile (not on the N3: its list is a card) */
+    if (argc == 1 && !CH_POPUP && !from_rec && !g_stay && !viewer_runs() && last >= 0 && radio_free(analog_dir, NULL) && boot_list(&v, rows) == 0) {
+        launch = last;
+        boot = 1;
+    }
     unsetenv(OFDM_STAY_ENV);
     tg_ui *ui = launch >= 0 ? NULL : open_list(analog_dir);
     if (launch < 0) {
@@ -835,11 +869,24 @@ int main(int argc, char **argv) {
         if (r != PAGE_WATCH) { kit_close(ui); return 0; }
         launch = last;                          /* none watched yet: the list, to choose one */
     }
+    int drawn = 0;
+    int64_t back_ms = 0;
     while (launch < 0) {
-        draw(ui, &v, rows);
-        const int k = kit_key(ui, 500);
+        if (!by_itself || !drawn++) draw(ui, &v, rows);
+        const int k = kit_key(ui, by_itself ? 150 : 500);
+        if (by_itself && k == TG_UI_NONE) {
+            char seen[300];
+            if (viewer_live() && cv_read(run_file(seen, sizeof seen, STAY_SEEN_FILE)) > 0) { kit_close(ui); return 0; }
+            continue;
+        }
+        by_itself = 0;
         if (k == TG_UI_EXIT) { leave = !viewer_runs(); break; }      /* (over a picture only the list closes) */
-        if (g_stay && k == TG_UI_BACK) break;                       /* to the picture, from wherever */
+        if (g_stay && k == TG_UI_BACK) {                            /* once: the menu on the left, twice: the picture */
+            if (stay_twice(&back_ms, tgc_mono_ms())) break;
+            if (v.focus) { v.focus = 0; v.side = side_of_band(v.page); }
+            continue;
+        }
+        if (k != TG_UI_NONE) back_ms = 0;
         if (v.focus == 0) {
             if (k == TG_UI_UP && v.side > 0) v.side--;
             else if (k == TG_UI_DOWN && v.side < side_n() - 1) v.side++;
@@ -893,7 +940,8 @@ int main(int argc, char **argv) {
         }
         if (launch < 0) launch = ofdm_ch_index(conf_path[0] ? read_saved_freq(conf_path) : v.saved_freq);
     }
-    if (launch >= 0 && !radio_free(analog_dir, ui)) launch = -1;
+    if (launch >= 0 && !radio_free(analog_dir, ui)) { launch = -1; if (boot) unlink(OFDM_BOOT_FILE); }
+    if (boot && launch >= 0) setenv(OFDM_BOOT_ENV, OFDM_BOOT_FILE, 1);
     if (ui) kit_close(ui);
 
     if (recordings) {
