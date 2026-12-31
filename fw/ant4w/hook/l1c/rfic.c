@@ -190,8 +190,10 @@ int s2_amt_lite_init_afe(void)
         }
     }
 
-    /* PMU AFE domain acknowledge (stock L1C 0x73036596). */
+    /* PMU AFE domain acknowledge (stock L1C 0x73036596 / 0x73026452): PMU_PLL2 (0x40004028) is write-protected by PMU_LOCK. */
+    S2_REG32(0x40004008u) = 0x00736867u; /* unlock PMU */
     S2_REG32(PMU_AFE_HANDSHAKE) |= 0x01000000u;
+    S2_REG32(0x40004008u) = 0u;
     for (unsigned t = 0u; t < 10000u; t++) {
         if ((int32_t)S2_REG32(PMU_AFE_HANDSHAKE) < 0) break;
         delay_us(1u);
@@ -218,7 +220,8 @@ int s2_amt_lite_init_afe(void)
     S2_REG32(0x40004118u) = 0x00ff0000u;
     S2_REG32(0x40004008u) = 0u;
 
-    /* Enable RXDFE clocks (stock L1C 0x30ac4 / 0x30b40). */
+    /* Enable RXDFE clocks (stock L1C 0x30ac4 / 0x30b40). Unlock MDM_RST first. */
+    S2_REG32(S2_MDM_RST_LOCK) = S2_UNLOCK_MAGIC;
     S2_REG32(0x50013160u) = 0x00f00000u;
     if ((S2_REG32(0x50013014u) & 0x40u) == 0u) {
         S2_REG32(0x5001300cu) = 0x40u;

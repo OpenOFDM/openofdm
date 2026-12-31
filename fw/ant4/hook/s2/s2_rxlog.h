@@ -181,7 +181,7 @@ static inline void s2_rxlog_aged(uint32_t sym_in)
 
 static inline void s2_rxlog_built(uint32_t sym_in, uint32_t cyc)
 {
-    const uint32_t us = cyc / 416u;
+    const uint32_t us = cyc / 624u;
     s2_rxlog_aged(sym_in);
     g_rxlog_w_sym = sym_in;
     g_rxlog.b.builds++;

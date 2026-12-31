@@ -373,7 +373,8 @@ static __attribute__((unused)) void l1c_restore_rx_stock(void) { g_pk_rf_cfg = 0
 /* Receive only: no writes to the transmitter or to the cores' reset and release registers */
 static int is_write_forbidden(uint32_t addr)
 {
-    if (addr >= 0x52080000u && addr < 0x520a0000u) return 1; /* TXDFETOP/TXDFE/TXSRP/TXBRP */
+    if (addr >= 0x52080000u && addr < 0x520a0000u) return 1; /* TXDFETOP/TXDFE/TXSRP */
+    if (addr >= 0x520b0000u && addr < 0x520b1000u) return 1; /* TXBRP_TOP (0x520b0000..0x520b0137) */
     if (addr >= 0x50013150u && addr < 0x50013160u) return 1; /* CP/TX core release regs */
     return 0;
 }

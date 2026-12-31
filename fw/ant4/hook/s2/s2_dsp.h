@@ -136,7 +136,7 @@ static inline void s2_dsp_stage_boot(const uint8_t *code, uint32_t len)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-/* Copy a Sparrow2 DSP section container to S2_DSP_STAGE_ADDR (0x73200000) for bootstrap loading. */
+/* Copy a Sparrow2 DSP section container to S2_DSP_STAGE_ADDR (0x73350000) for bootstrap loading. */
 static inline void s2_dsp_stage_container(const uint8_t *blob, uint32_t len)
 {
     volatile uint8_t *dst = (volatile uint8_t *)(uintptr_t)S2_DSP_STAGE_ADDR;
@@ -149,6 +149,7 @@ static inline void s2_dsp_stage_container(const uint8_t *blob, uint32_t len)
 /* Put Sparrow2's CEVA DSP cleanly into stall/reset (no live RF/TX side effects). */
 static inline void s2_dsp_halt(void)
 {
+    S2_REG32(S2_MDM_RST_LOCK)        = S2_UNLOCK_MAGIC;
     S2_REG32(S2_DSP_STALL_REG)       = 1u;
     S2_REG32(S2_MDM_DSP_RST_ASSERT0) = 0x40u;
     s2_dsp_spin(200u);
@@ -163,6 +164,7 @@ static inline void s2_dsp_halt(void)
  */
 static inline void s2_dsp_boot_at(uint32_t boot_vec_addr)
 {
+    S2_REG32(S2_MDM_RST_LOCK)     = S2_UNLOCK_MAGIC;
     S2_REG32(S2_DSP_BOOT_VEC_REG) = boot_vec_addr;
     S2_REG32(S2_DSP_STALL_REG)    = 1u;
     s2_dsp_spin(200u);

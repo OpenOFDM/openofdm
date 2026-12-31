@@ -37,7 +37,7 @@ static void chunk(int image, int bad_from, int bad_to) {                /* bad_f
     proc += 900u;
     for (int i = 0; i < 32; i++) {
         /* as the AP does: banks of 4 are put one by one, and between them weights are built and the window moves */
-        if (image && mid && i && !(i & 3)) { s2_rxlog_built(sym, 150u * 416u); s2_rxlog_moved(2, sym); }
+        if (image && mid && i && !(i & 3)) { s2_rxlog_built(sym, 150u * 624u); s2_rxlog_moved(2, sym); }
         p[i].magic = S2_OFDM_SYM_PKT_MAGIC;
         p[i].sym_idx = sym++;
         p[i].reserved = image ? g_rxlog_out[i] : 0u;
@@ -80,7 +80,7 @@ int main(void) {
     /* quiet: the figures come through */
     fresh();
     for (int i = 0; i < 10; i++) {
-        if (i == 4) { s2_rxlog_built(sym - 12u, 160u * 416u); s2_rxlog_built(sym, 210u * 416u); }
+        if (i == 4) { s2_rxlog_built(sym - 12u, 160u * 624u); s2_rxlog_built(sym, 210u * 624u); }
         if (i == 6) { fe.cp_coh_q10 = 620; fe.cfo_resid_hz = -140; fe.clip_mask = 2; }
         if (i == 7) { s2_rxlog_moved(-2, sym + 4u); ovr = 3; }
         chunk(1, 99, 0);

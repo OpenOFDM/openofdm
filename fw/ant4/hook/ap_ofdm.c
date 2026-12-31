@@ -3998,7 +3998,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 if (relock_found || ring_lapped || jump_reanchor || host_reacq || ((k & (4u * c_mul - 1u)) == 0u)) {
                     if (g_ap_cp_mrc_on) {
                         volatile struct s2_cp_mrc_ctrl *mc = s2_cp_mrc_ctrl_ap();
-                        fe.cp_build_us = mc->last_build_cyc / 416u;
+                        fe.cp_build_us = mc->last_build_cyc / S2_CP_CLK_MHZ;
                         fe.cp_builds   = mc->build_cnt;
                     }
                     fe.share_q8 = g_ap_share_q8;

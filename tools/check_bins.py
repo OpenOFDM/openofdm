@@ -29,8 +29,14 @@ REPO = Path(__file__).resolve().parent.parent
 
 def shipped() -> dict[str, bytes]:
     manifest = json.loads((REPO / "mod.json").read_text(encoding="utf-8"))
-    names = [a for a in manifest.get("assets", []) if isinstance(a, str) and a.endswith(".bin")]
-    return {Path(a).name: (REPO / a).read_bytes() for a in names}
+    out: dict[str, bytes] = {}
+    for a in manifest.get("assets", []):
+        if not (isinstance(a, str) and a.endswith(".bin")):
+            continue
+        matches = sorted(REPO.glob(a)) if any(c in a for c in "*?[") else [REPO / a]
+        for p in matches:
+            out[p.name] = p.read_bytes()
+    return out
 
 
 def load(path: Path):
@@ -94,7 +100,7 @@ def main() -> int:
     for how, raw in built:
         by_bytes.setdefault(raw, how)
     # the 2-antenna AP image has a builder that compares by itself
-    r = subprocess.run([sys.executable, str(REPO / "fw" / "hook" / "build_ap_ofdm.py"), "--check"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(REPO / "fw" / "hook" / "build_ap_ofdm.py"), "--toolchain", "ndk", "--check"], capture_output=True, text=True)
     two = "fw/hook/build_ap_ofdm.py" if r.returncode == 0 else None
 
     missing = []
