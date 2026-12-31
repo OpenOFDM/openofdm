@@ -662,9 +662,9 @@ out:
     return r;
 }
 
-/* Largest images taken. The AP runs from ITCM 0x400..0x57000, the CP from 0..0x6e000 (ap_ofdm.ld, cp_ofdm.ld); the 4-antenna
- * images of e607670 with our settings are up to 168 KiB and 70 KiB. */
-#define AP_IMAGE_MOST 196608u
+/* Largest images taken. The AP runs from ITCM 0x400..0x57000 (347 KiB), the CP from 0..0x6e000 (ap_ofdm.ld, cp_ofdm.ld);
+ * the 4-antenna IRC + N3 level AP images reach ~197 KiB and CP images ~94 KiB. */
+#define AP_IMAGE_MOST 229376u
 #define CP_IMAGE_MOST 98304u
 
 int radio_load_s2(const char *ap_path, const char *cp_path, const volatile int *stop) {

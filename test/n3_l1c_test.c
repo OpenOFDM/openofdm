@@ -38,7 +38,7 @@ static uint32_t *slot(uint32_t addr)
 
 static uint32_t *mock32(uint32_t addr)
 {
-    if (addr >= 0x52080000u && addr <= 0x5209ffffu) tx_window_touched = 1;
+    if (s2_addr_is_tx_forbidden(addr)) tx_window_touched = 1;
     if (addr == SPI0 + 0x44u || addr == SPI1 + 0x44u) {
         /* The status poll: the data register now holds the word just sent. */
         uint32_t port = addr == SPI1 + 0x44u;
@@ -127,7 +127,9 @@ static void check_no_tx(void)
         CHECK(!((wrs[i].bank == 3 || wrs[i].bank == 8) && wrs[i].reg == 0x45u && wrs[i].val != 0),
               "bank %u reg 45 = %02x", wrs[i].bank, wrs[i].val);
     }
-    CHECK(!tx_window_touched, "TXDFE address touched");
+    CHECK(!tx_window_touched, "TXDFE/TXBRP address touched");
+    CHECK(s2_addr_is_tx_forbidden(0x52080000u) && s2_addr_is_tx_forbidden(0x520b0000u) &&
+          s2_addr_is_tx_forbidden(0x520b0134u), "TXDFE/TXBRP guard");
 }
 
 #ifdef S2_BOARD_N3

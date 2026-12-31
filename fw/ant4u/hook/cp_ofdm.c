@@ -851,6 +851,7 @@ static void cp_mrc_service(void)
 int main(void)
 {
     s2_cp_mpu_init_sdk();
+    s2_cp_clk_init_624();
 
     uint32_t *p = (uint32_t *)&g_mbox;
     for (uint32_t i = 0u; i < sizeof(g_mbox) / sizeof(uint32_t); i++) p[i] = 0u;

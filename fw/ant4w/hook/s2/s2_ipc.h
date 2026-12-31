@@ -20,9 +20,9 @@
 #define S2_CORE_DSP            0x60u
 
 /* Key verified IPC channels (ipc.bin @ 0x61000000, 25 rows) */
-#define S2_IPC_CH_CP2AP_CTL    10u  /* Type 2, 1 x 4096 B: local_cmd responses */
-#define S2_IPC_CH_AP2CP_CTL    11u  /* Type 3, 1 x 1024 B: local_cmd requests (0xfeedface) */
-#define S2_IPC_CH_CP2AP_LOG    12u  /* Type 2, 1 x 2048 B: CP logs / telemetry */
+#define S2_IPC_CH_CP2AP_IPC_V1 10u  /* Type 2, 1 x 4096 B: ipc_v1 CP->AP (0x720000) */
+#define S2_IPC_CH_AP2CP_CTL    11u  /* Type 3, 1 x 1024 B: local_cmd requests (0x720001, 0xfeedface) */
+#define S2_IPC_CH_CP2AP_CTL    12u  /* Type 2, 1 x 2048 B: local_cmd responses/TM/events (0x720001) */
 #define S2_IPC_CH_AP2L1C_DIAG  15u  /* Type 3, 1 x 1024 B: L1C diag request */
 #define S2_IPC_CH_L1C2AP_DIAG  16u  /* Type 2, 1 x   64 B: DAFL1C */
 #define S2_IPC_CH_AP2DSP_DIAG  17u  /* Type 3, 1 x 1024 B: DSP diag request */
@@ -116,6 +116,7 @@ static inline uint32_t s2_ipc_dtcm_to_global(uint32_t owner_core, uint32_t local
     if ((local_addr & 0xff000000u) != 0x20000000u) {
         return local_addr;
     }
+    if (owner_core == S2_CORE_AP)  return S2_AP_DTCM_GLOBAL  + (local_addr & 0x00ffffffu);
     if (owner_core == S2_CORE_CP)  return S2_CP_DTCM_GLOBAL  + (local_addr & 0x00ffffffu);
     if (owner_core == S2_CORE_L1C) return S2_L1C_DTCM_GLOBAL + (local_addr & 0x00ffffffu);
     return local_addr;

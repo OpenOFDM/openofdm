@@ -944,6 +944,16 @@ int s2_radio_reacq(void) {
 
 static void *s2_reader_fn(void *arg) {
     (void)arg;
+#if defined(__linux__)
+    /* Keep the USB reader off CPU0 (where all peripheral IRQs land) and on CPU2,
+     * matching view.c lat_pin_threads (which leaves CPU3 for decode and matches comm). */
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) {
+        cpu_set_t cs;
+        CPU_ZERO(&cs);
+        CPU_SET(2, &cs);
+        (void)sched_setaffinity(0, sizeof cs, &cs);
+    }
+#endif
     const struct sched_param sp = { .sched_priority = 10 };
     (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 

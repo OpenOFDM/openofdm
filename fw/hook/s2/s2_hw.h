@@ -25,6 +25,7 @@
 /* AP (Cortex-M7) */
 #define S2_AP_ITCM_LOAD_BASE   0x00000400u  /* LK chain-load entry / VTOR */
 #define S2_AP_ITCM_END         0x00057000u  /* BLFA starts at 0x00057000 */
+#define S2_AP_DTCM_GLOBAL      0x60200000u  /* Global bus alias of AP local DTCM (lower 512 KiB mapped on CP/L1C) */
 #define S2_AP_DTCM_STACK_TOP   0x2006e500u  /* Stock stock AP firmware initial SP */
 
 /* CP (Cortex-M7) global bus view (from LK / AP / L1C) */
@@ -60,7 +61,7 @@
 #define S2_PWR_TABLE_ADDR      0x73000000u  /* pwr.bin (8 KiB active bank) */
 #define S2_RF_NVRAM_ADDR       0x73002800u  /* rf_nvram.bin (10 KiB) */
 #define S2_L1C_OVERLAY_ADDR    0x73018000u  /* Sparrow2 stock L1C segment.bin */
-#define S2_DSP_STAGE_ADDR      0x73350000u  /* LK decrypts dsp.img here; later reused by L1P RX */
+#define S2_DSP_STAGE_ADDR      0x73350000u  /* Clean-room DSP container staging (stock LK decrypts dsp.img at 0x73200000) */
 #define S2_IQ_RING_SAFE_BASE   0x73280000u  /* Collision-free 1,248 KiB RXDFE I/Q ring window */
 #define S2_IQ_RING_SAFE_SIZE   0x00138000u
 #define S2_DSP_BOOT_ADDR       0x73340000u  /* DSP bootstrap bootstrap loader copy destination */
@@ -70,9 +71,14 @@
 /* ---- Peripheral MMIO bases --------------------------------------------- */
 #define S2_PERIPH_BASE         0x40000000u
 #define S2_SYS_CTRL_BASE       0x40001000u
+#define S2_SYS_CTRL_LOCK       0x40001004u  /* Write S2_UNLOCK_MAGIC to unlock PMCTRL */
 #define S2_PMU_BASE            0x40004000u
+#define S2_PMU_LOCK_REG        (S2_PMU_BASE + 0x008u) /* Write S2_UNLOCK_MAGIC to unlock, 0 to relock */
+#define S2_PMU_CLK_DIV_114     (S2_PMU_BASE + 0x114u) /* Packed hi16-masked dividers: [3:0]=AP, [7:4]=CP, [15:8]=DSP */
+#define S2_CP_CLK_MHZ          624u                   /* Stock CP clock: 1248 MHz / 2 via 0x40004114=0x00f00010 */
+#define S2_UNLOCK_MAGIC        0x00736867u  /* "ghs\0" write-protect unlock key */
 #define S2_UART0_BASE          0x48020000u  /* Console UART -> E3T /dev/ttyS1 (52 MHz, shift=2) */
-#define S2_UART1_BASE          0x48021000u  /* Auxiliary UART (52 MHz, shift=2) */
+#define S2_UART1_BASE          0x48021000u  /* Auxiliary UART (52 MHz under LK, 104 MHz under AP, shift=2) */
 #define S2_GPIO0_BASE          0x48028000u
 #define S2_GPIO1_BASE          0x48029000u
 #define S2_GPIO2_BASE          0x4802a000u
@@ -80,6 +86,7 @@
 
 /* Modem subsystem clock / reset / kickoff controller (Sparrow2 LK & stock L1C firmware) */
 #define S2_MDM_RST_BASE        0x50013000u
+#define S2_MDM_RST_LOCK        0x50013008u  /* Write S2_UNLOCK_MAGIC to unlock MDM_CRG_RST */
 #define S2_MDM_L1C_RST_CLR     0x50013138u  /* Bit 4 toggled by LK tbb[7] (kick off l1c) */
 #define S2_MDM_L1C_RST_SET     0x5001313cu
 #define S2_MDM_L1C_RST_STAT    0x50013140u
@@ -98,11 +105,14 @@
 #define S2_RXDFE_BASE          0x52040000u
 #define S2_TXDFE_BASE          0x52080000u  /* FORBIDDEN: transmit hardware block */
 #define S2_TXDFE_END           0x5209ffffu
+#define S2_TXBRP_BASE          0x520b0000u  /* FORBIDDEN: TXBRP_TOP transmit block (0x520b0000..0x520b0137) */
+#define S2_TXBRP_END           0x520b0fffu
 
 /* ---- Receive-only hardware safety guard -------------------------------- */
 static inline int s2_addr_is_tx_forbidden(uint32_t addr)
 {
-    return (addr >= S2_TXDFE_BASE && addr <= S2_TXDFE_END);
+    return (addr >= S2_TXDFE_BASE && addr <= S2_TXDFE_END) ||
+           (addr >= S2_TXBRP_BASE && addr <= S2_TXBRP_END);
 }
 
 /*
@@ -111,12 +121,34 @@ static inline int s2_addr_is_tx_forbidden(uint32_t addr)
  */
 static inline void s2_kick_cp_from_reset(void)
 {
+    S2_REG32(S2_SYS_CTRL_LOCK) = S2_UNLOCK_MAGIC;
+    S2_REG32(S2_MDM_RST_LOCK)  = S2_UNLOCK_MAGIC;
     S2_REG32(S2_SYS_CP_GATE1) = 0u;
     uint32_t v = S2_REG32(S2_MDM_CP_RST_STAT);
     S2_REG32(S2_MDM_CP_RST_CLR) = (~v) | (1u << 4);
     v = S2_REG32(S2_MDM_CP_RST_STAT);
     S2_REG32(S2_MDM_CP_RST_SET) = v | (1u << 4);
     S2_REG32(S2_SYS_CP_GATE0) = 0u;
+}
+
+/*
+ * Set CP Cortex-M7 clock divider to /2 (624 MHz = 1248 MHz / 2), matching stock
+ * cp_bllk.bin SystemInit (0x399c -> 0x0b8cc(1): PMU 0x40004114 = 0x00f00010).
+ * Uses the hi16 write-enable mask (0x00f00000) so AP [3:0] and DSP [15:8] stay untouched.
+ */
+static inline void s2_cp_clk_init_624(void)
+{
+    for (uint32_t t = 0u; t < 16u; t++) {
+        if (((S2_REG32(S2_PMU_CLK_DIV_114) >> 4) & 0xfu) == 1u) {
+            break;
+        }
+        S2_REG32(S2_PMU_LOCK_REG)    = S2_UNLOCK_MAGIC;
+        S2_REG32(S2_PMU_CLK_DIV_114) = 0x00f00010u; /* hi16 mask [7:4], div=1 -> /2 */
+        S2_REG32(S2_PMU_LOCK_REG)    = 0u;
+    }
+#if defined(__arm__) || defined(__thumb__)
+    __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
+#endif
 }
 
 /*
