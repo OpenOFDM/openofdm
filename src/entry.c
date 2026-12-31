@@ -195,6 +195,15 @@ static int menu_used(void) {
     return age >= 0 && age < OFDM_MENU_AWAKE_MS;
 }
 
+#define OPENING_ROUNDS 13   /* 3 s: the animation and the list after it (view/boot_anim.h) */
+#define DARK_ROUNDS 40      /* 10 s without a picture: a page again, not the last picture held */
+static void page_step(int on, int live) {
+    static int rounds, dark;
+    rounds = on ? rounds + (rounds < OPENING_ROUNDS) : 0;
+    dark = !on ? DARK_ROUNDS : live ? 0 : dark + (dark < DARK_ROUNDS);
+    ofdm_stock_ui_page(on && dark >= DARK_ROUNDS, on && rounds < OPENING_ROUNDS);
+}
+
 static void *worker(void *arg) {
     (void)arg;
     for (int i = 0; i < 160; i++) {
@@ -213,6 +222,7 @@ static void *worker(void *arg) {
         const int batt = on ? read_hud_battery(&sw, &refresh, &live) : 0;
         ofdm_stock_ui_player(on && player_running());
         ofdm_stock_ui_menu(menu_used());
+        page_step(on, live);
         ofdm_stock_ui_set(on, batt);
         ofdm_record_live(live);
         ofdm_record_step(on, sw, refresh);

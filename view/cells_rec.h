@@ -6,6 +6,7 @@
 #define OFDM_CELLS_REC_H
 #include "ofdm_datalink.h"
 #include "ofdm_mode.h"
+#include "cells_hud.h"
 
 #define CELLS_WISH "record.cells"       /* in the mod's run folder, made by record.c: recording is wanted. Taken away by the
                                          * recorder when it cannot (no card, card full): then nothing is being recorded */
@@ -16,6 +17,9 @@ void cells_rec_picture(const uint8_t *cells, size_t n, const ofdm_mode_t *mode, 
 /* What the next pictures' records tell (cells_file.h cells_meta_t): OFDM_CONCEAL_* of the cells' doubts, OFDM_ENGINE_*, the
  * AP image; -2 / NULL: as it was */
 void cells_rec_meta(int marks, int engine, const char *image);
+/* What the screen looks like from now on (cells_hud.h; b->fc is filled in here): it goes into every picture's record. b->size 0:
+ * not known, no block. The decoder's thread never waits for it: it takes what it had before while this one writes */
+void cells_rec_hud(const cells_hud_t *b);
 void cells_rec_stop(void);              /* the end of the viewer; at most 3 s, whatever the card does */
 /* where to, and the start without a wish: for tests and measurements */
 int  cells_rec_begin(const char *dir, int any_disk);

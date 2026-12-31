@@ -16,6 +16,7 @@
 #define HUD_DB_NONE (-1000)     /* no level measured: shown as "--", not as a number */
 
 typedef struct {
+    int page;               /* a status page or the opening is on the screen, no picture: nothing of the HUD over it */
     unsigned ants;          /* active antenna bit: 1u << ant (0=R0, 1=R1, 2=A2, 3=A3) */
     uint32_t ant_pwr[4];    /* live RXDFE_POWER(0..3) & 0xffffff */
     int ant_dbm[4];         /* each antenna's own signal (estimate, not calibrated); 0: not known */
@@ -62,6 +63,13 @@ void hud_toast(const char *text);
  * hud_ui_read reads it now; the HUD's thread reads it again every second. */
 int  hud_ui_advanced(void);
 void hud_ui_read(const char *config);
+
+/* The flight controller's OSD as it came, for a layout that shows its figures (hud_canopy.h). From the receiving thread: it never
+ * waits, copies at most every 100 ms and nothing with the classic layout */
+void hud_osd(const ofdm_osd_t *o, uint64_t now);
+/* The HUD size (0..3) while a layout of hud_canopy.h is on the screen, -1 while none is: only then may the OSD leave out what
+ * the layout shows. Any thread */
+int  hud_canopy_size(void);
 
 void hud_start(hud_sample_fn sample, const char *config, hud_settings_fn on_settings);
 void hud_stop(void);

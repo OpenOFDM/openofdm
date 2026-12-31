@@ -52,6 +52,14 @@ Measured 2026-12-28 on the photodiode bench (A-B-A, 150 flashes an arm, level 13
 with `race_log=1 rx_log=1`. The radio itself, timed in the extra reception log (stall words 26 to 30), never fell more than about
 210 µs behind in those soaks: the torn pictures came from the goggles' side.
 
+**Chunks sent a bank earlier (`S2_ULTRA_EARLY`, in the ultra radio images `assets/ap_ofdm4f2.bin` and the extra-log
+`ap_ofdm4fl2.bin`).** In ultra a chunk waited for its last DSP step (ROT_SLICE) in the next bank's batch and went to USB two
+banks after it came. Now the AP kicks that step on its own as soon as the DSP is free, it runs while the AP waits for the next
+samples, and the chunk goes out the moment it is done. The 8- and 32-symbol modes are unchanged (the code is only in the ultra
+path). −0.13 ms in A-B-A; with the line between pictures, 0.026 % torn over 30 minutes at `pll_ahead=150`.
+The two images are built from the source they shipped from before (449c31a's `fw/ant4`, NDK r28.2, its build stamp kept) with
+only this change, not from dev's newer `fw/ant4` headers: without `S2_ULTRA_EARLY` that source gives the old images byte for byte.
+
 Tradeoffs: core 3 is reserved for the receiving thread, so work added to it (lossless recording, for instance) takes the gain
 back; recording was off in the soaks. The remaining torn pictures (about 0.25 %; 0.36 % in the 26 Dec soaks) come mostly from the radio sometimes holding a
 chunk for up to 1.3 ms; `pll_ahead=420` cuts them to about 0.11 % for +0.44 ms.

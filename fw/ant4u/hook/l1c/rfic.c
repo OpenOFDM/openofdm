@@ -165,8 +165,10 @@ int s2_amt_lite_init_afe(void)
         }
     }
 
-    /* PMU AFE domain acknowledge (stock L1C 0x73036596). */
+    /* PMU AFE domain acknowledge (stock L1C 0x73036596 / 0x73026452): PMU_PLL2 (0x40004028) is write-protected by PMU_LOCK. */
+    S2_REG32(0x40004008u) = 0x00736867u; /* unlock PMU */
     S2_REG32(PMU_AFE_HANDSHAKE) |= 0x01000000u;
+    S2_REG32(0x40004008u) = 0u;
     for (unsigned t = 0u; t < 10000u; t++) {
         if ((int32_t)S2_REG32(PMU_AFE_HANDSHAKE) < 0) break;
         delay_us(1u);
@@ -193,7 +195,8 @@ int s2_amt_lite_init_afe(void)
     S2_REG32(0x40004118u) = 0x00ff0000u;
     S2_REG32(0x40004008u) = 0u;
 
-    /* Enable RXDFE clocks (stock L1C 0x30ac4 / 0x30b40). */
+    /* Enable RXDFE clocks (stock L1C 0x30ac4 / 0x30b40). Unlock MDM_RST first. */
+    S2_REG32(S2_MDM_RST_LOCK) = S2_UNLOCK_MAGIC;
     S2_REG32(0x50013160u) = 0x00f00000u;
     if ((S2_REG32(0x50013014u) & 0x40u) == 0u) {
         S2_REG32(0x5001300cu) = 0x40u;
@@ -418,11 +421,12 @@ static uint8_t gain_db_to_rfic_idx(int32_t gain_db, int32_t trim_steps)
 
 #if defined(S2_BOARD_N3)
 /* The external receive amplifiers, as DJI's N3 firmware drives them (docs/N3-L1C-MAP.md): each antenna has one pin
- * pattern with its amplifier on and one with it bypassed. The amplifier is bypassed when the wanted gain falls to -1 dB
- * and on again from +9 dB. While it is bypassed the RF chip gives 18 dB more, and the factory trim for that state counts
+ * pattern with its amplifier on and one with it bypassed. DJI's bypasses it when the wanted gain falls to -1 dB and turns
+ * it on again from +9 dB. Here: bypassed from 12 dB, on again from 27 dB, so a near transmitter skips the amplifiers. The
+ * gap is wider than what a change-over takes back (amplifier minus step, 6 to 12 dB), so it does not switch back. While it is bypassed the RF chip gives 18 dB more, and the factory trim for that state counts
  * instead of the usual one, so the sum stays about the same. The switch pins are 16 low, 17 high in both states. */
-#define N3_LNA_OFF_DB  (-1)
-#define N3_LNA_ON_DB   9
+#define N3_LNA_OFF_DB  12
+#define N3_LNA_ON_DB   27
 #define N3_LNA_STEP_DB 18
 static uint32_t g_lna_old;              /* 0: DJI's values, 1: as before, 2: DJI's with the switches as before */
 static uint32_t g_lna_ants, g_lna_byp;  /* antennas in use, and those with the amplifier bypassed */

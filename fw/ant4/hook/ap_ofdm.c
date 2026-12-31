@@ -189,7 +189,9 @@ static inline int dsp_wait_done_poll_usb(volatile struct s2_dsp_rpc_mbox *mb)
 {
     uint32_t spins = 2000000u;
     while (mb->cmd_op != 0u && --spins) {
+        S2_RXLOG_CTL(0);
         (void)s2_dwc3_poll(&g_usb);
+        S2_RXLOG_CTL(1);
     }
     cm7_dsb();
     if (mb->cmd_op != 0u) return -3;
@@ -1406,6 +1408,7 @@ static void s2_demod_kick_bank_async(volatile struct s2_dsp_rpc_mbox *mb, uint32
 
 #ifdef S2_ULTRA_EARLY
 /* Ultra, sent a bank earlier: kick pending ROT_SLICE on Bank `b` as soon as the AP has its rotations, without waiting.
+ * It runs while the AP waits for the next bank's samples, and the chunk goes to USB the moment the DSP is done.
  * #67h: overlaps per-symbol DDMA_OUT(448 B, a3=1) with the next symbol's ROT_SLICE and compacts Batch 2 to 384 B! */
 static int s2_demod_kick_rot_slice(volatile struct s2_dsp_rpc_mbox *mb, uint32_t b)
 {
@@ -3912,13 +3915,16 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     S2_RXLOG_MOVED(cp_s, g_ofdm_dem.sym_in + g_dem_idx_off + bank_syms);
                 }
 
+                S2_RXLOG_MARK(S2_RXLOG_ST_POST);
                 uint32_t t_wait = cm7_cycles();
                 int timed_out = 1;
                 while ((uint32_t)(cm7_cycles() - t_wait) < 100u * 416000u) {
+                    S2_RXLOG_CTL(0);
                     (void)s2_dwc3_poll(&g_usb);
                     midstream_ctl_poll(&agc);
+                    S2_RXLOG_CTL(1);
                     if (!g_usb.configured) { stream_err = -10; break; }
-#ifdef S2_ULTRA_EARLY
+#if defined(S2_ULTRA_EARLY) && !defined(S2_ULTRA_EARLY_FIXED)   /* FIXED: always when the samples are there, below */
                     if (early_slot < n_slots && mb->cmd_op == 0u && !g_usb.ep1_in_busy) {
                         cm7_dsb();
                         if (s2_dwc3_bulk_tx_start(&g_usb, tx_buf[early_slot], tx_chunk_sz) != 0) { stream_err = -1; break; }
@@ -3957,6 +3963,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     break;
                 }
                 cm7_dsb();
+                S2_RXLOG_MARK(S2_RXLOG_ST_WAIT);
 
                 if (b == 0u) {
                     uint32_t now_cyc = cm7_cycles();
@@ -3985,6 +3992,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                     if (wr_ptr2 >= rx_ring_base && wr_ptr2 < rx_ring_base + rx_ring_len) {
                         uint32_t wr_samp2 = ((wr_ptr2 - rx_ring_base) >> 3) & ring_mask;
                         uint32_t lag = (wr_samp2 - rd_samp) & ring_mask;
+                        S2_RXLOG_LAG(lag, batch_samps);
                         int is_lap = (k > 0u || b > 0u) && (bank_dt_cyc > 850000u); /* >2.04 ms vs 2.43 ms ring */
                         if (is_lap || lag > ring_samps - 4096u || lag < batch_samps) {
                             if (fr[1] == 0xffffffffu) {
@@ -4035,8 +4043,15 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 /* CONCURRENTLY on AP: process Bank `prev_b` while DSP executes Bank `cur_b`!
                  * Never block on CP weight build inside the live streaming loop (allow_sync_wait=0). */
                 int32_t slip_sub = 0;
+                /* first bank of each 32-sym (1.25 ms) super-chunk, once the last words of the block before are in their packets:
+                 * with one bank a chunk (ultra) those go into the chunk before in this same pass, so it is taken one chunk later */
+#ifdef S2_RXLOG
+                const uint32_t rxlog_b = (n_banks > 1u) ? 1u : 0u, rxlog_k = (n_banks > 1u) ? 0u : 1u;
+                if (b == rxlog_b && (k & (c_mul - 1u)) == rxlog_k) {
+#else
                 const uint32_t rxlog_b = (n_banks > 1u) ? 1u : 0u;
-                if (b == rxlog_b && (k & (c_mul - 1u)) == 0u) { /* first bank of each 32-sym (1.25 ms) super-chunk */
+                if (b == rxlog_b && (k & (c_mul - 1u)) == 0u) {
+#endif
                     S2_RXLOG_TAKE(&g_ofdm_dem, do_auto_fe ? &fe : 0, k >> c_sh, g_dem_idx_off, c->a0 >> S2_DEMOD_TRACK_SHIFT, track,
                                   tg.prev_bad, g_ap_cp_mrc_on, g_ap_share_q8, overruns, restart_cnt, skip_ah_cnt,
                                   sum_proc_us, sum_ap_us, sum_dsp_us);
@@ -4046,6 +4061,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 }
                 (void)s2_demod_ap_process_bank(prev_b, ants, 0, c_tmp, g_tmp, good_tmp,
                                                ph_tmp, bp_tmp, idx_tmp, &slip_sub, &ap_cyc);
+                S2_RXLOG_MARK(S2_RXLOG_ST_AP);
                 pi_slip_pend += slip_sub;
                 for (uint32_t gi = 0u; gi < 4u; gi++) if (good_tmp[gi]) good_k++;
 
@@ -4057,10 +4073,13 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #ifdef S2_AP_RELOCK
                     g_s2_shift_hint = s2_relock_shift(&g_relock, &fe);
 #endif
+                    S2_RXLOG_GATHER(0);
                     drc = s2_demod_lock_and_gather_bank(mb, cur_b, ants, &dsp_cyc, &ap_cyc);
+                    S2_RXLOG_GATHER(1);
                     if (drc != 0) { stream_err = drc; break; }
                     s2_keep_detected(&kp, do_auto_fe ? fe.nco_hz : 0);
                 }
+                S2_RXLOG_MARK(S2_RXLOG_ST_DSP);
 
                 /* Kick async USB 3.0 TX as soon as the DSP finishes the final ROT_SLICE of a chunk:
                  * - n_banks >= 2 (8/32-sym): at b == 1 of chunk k >= 1, tx_buf[prev_slot] (k-1) is complete.
@@ -4132,6 +4151,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
                 }
                 }
 
+                S2_RXLOG_MARK(S2_RXLOG_ST_USB);
                 cur_b ^= 1u;
                 proc_cyc += cm7_cycles() - t_sub0;
             }
@@ -4284,7 +4304,7 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #endif
                     if (g_ap_cp_mrc_on) {
                         volatile struct s2_cp_mrc_ctrl *mc = s2_cp_mrc_ctrl_ap();
-                        fe.cp_build_us = mc->last_build_cyc / 416u;
+                        fe.cp_build_us = mc->last_build_cyc / S2_CP_CLK_MHZ;
                         fe.cp_builds   = mc->build_cnt;
                     }
                     fe.share_q8 = g_ap_share_q8;

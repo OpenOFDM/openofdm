@@ -55,8 +55,9 @@ RF chip's gain is 18 dB higher and the second factory trim of `amt.bin` counts (
 amplifier is worth about 24 to 30 dB. The survey below read `0x4b` and `0x02` on all three channels. As sequencer commands
 `0x2100` is "pin 16 low" and `0x2103` "pin 17 high", not "both high".
 
-The N3 build of `fw/ant4u/` does this since 2026-12-23 (`test.txt lna = 0`: as before). Tried at one weak spot on one N3
-(5880 MHz): a picture with it, mostly none without. The Goggles 3
+The N3 build of `fw/ant4u/` does this since 2026-12-23 (`test.txt lna = 0`: as before), with DJI's -1 and 9 dB.
+Since 2026-12-29 it bypasses from 12 dB and turns on again from 27 dB (runs on one N3; the effect on noise is not
+measured). Tried at one weak spot on one N3 (5880 MHz): a picture with it, mostly none without. The Goggles 3
 driver also sends `0xd8` and `0x03` on four antennas; whether that is bypassed there too is not known.
 
 At power-on DJI's firmware also sets pins 32 and 36

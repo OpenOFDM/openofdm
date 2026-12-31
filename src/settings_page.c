@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "tgc.h"
+#include "../view/dev_conf.h"
 #include "paths.h"
 #include "settings_page.h"
 #include "osd_page.h"
@@ -27,7 +28,7 @@
 #define VALUES   16
 
 /* When a row is shown */
-enum { ADV = 1, E3T = 2, MATCH = 4, OSD = 8, HUD = 16, RX34 = 32, G3 = 64, DSP = 128, REC = 256 };
+enum { ADV = 1, E3T = 2, MATCH = 4, OSD = 8, HUD = 16, RX34 = 32, G3 = 64, DSP = 128, REC = 256, LEGACY_SYNC = 512 };
 /* What a row without a key opens */
 enum { GO_NONE, GO_PICTURE, GO_OSD, GO_RECORDINGS, GO_LOGS, GO_IQ };
 
@@ -39,7 +40,8 @@ static const srow_t PICTURE[] = {
     { "look",   "Look", "The picture's colours. Natural is as received. Custom is what you set under Adjust colours.", 0, 0 },
     { NULL,     "Adjust colours", "Brightness, contrast, saturation, gamma and warmth.", 0, GO_PICTURE },
     { "aspect", "Shape", "Native shows every pixel 1:1 in the middle, 1.5 to 3 ms later. Camera aspect ratio adds side bars for 4:3 cameras and the 540 modes.", 0, 0 },
-    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Sparkles only paints over single specks. Hide (cells) is a test. E3T: no Hide.", ADV, 0 },
+    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Hide (cells) is a test. E3T: no Hide.", ADV, 0 },
+    { "sparkle", "Sparkle filter", "Paints over single white, black or coloured specks, from the picture around them. Works together with Glitch cleanup. Tip: it does not remove bands, and leaves a very broken picture as it came.", 0, 0 },
 };
 static const srow_t RADIO[] = {
     { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
@@ -55,7 +57,7 @@ static const srow_t RADIO[] = {
 };
 static const srow_t OSDHUD[] = {
     { "osd",      "OSD", "What your flight controller draws: battery, timer, warnings.", 0, 0 },
-    { NULL,       "OSD size, place, elements", "Move and resize the OSD, choose its characters, hide parts of it.", OSD, GO_OSD },
+    { NULL,       "OSD layout", "What lies over the picture: your OSD alone, with the strip, or one of the HUD layouts. All of it can be dragged into place on openofdm.org.", 0, GO_OSD },
     { "hud_side", "HUD", "The goggles' own line: antennas, channel, signal, video mode, battery.", 0, 0 },
     { "hud_vpos", "HUD position", "With HUD in the center: at which edge it is.", HUD, 0 },
     { "hud_size", "HUD size", "How large the HUD is.", HUD, 0 },
@@ -73,16 +75,23 @@ static const srow_t RECORD[] = {
 #endif
       , 0, 0 },
     { NULL,        "Watch recordings", "Watch lossless recordings, export a video, delete.", REC, GO_RECORDINGS },
-    { "rec_all",   "DJI: all 60 pictures", "With Panel at camera rate, DJI's recordings get all 60 pictures a second. Not tested.", ADV | MATCH, 0 },
+    { "rec_all",   "DJI: all 60 pictures", "With Panel at camera rate, DJI's recordings get all 60 pictures a second. Not tested.", ADV | MATCH | G3, 0 },
     { "rec_times", "DJI: true speed", "Corrects the times in finished files, so that they play at true speed. Hardly tested.", ADV, 0 },
-    { "match_first", "DJI: wait for the panel", "A recording starts only when the panel is set, 6 seconds at the most. Not flown.", ADV | MATCH, 0 },
+    { "match_first", "DJI: wait for the panel", "A recording starts only when the panel is set, 6 seconds at the most. Not flown.", ADV | MATCH | LEGACY_SYNC, 0 },
 };
 static const srow_t DISPLAY[] = {
     { "early",        "Early display", "Shows each picture before its last rows are there: up to 10 ms sooner. Off if the bottom tears.", 0, 0 },
+#if TG_PANEL_FIXED
+    { "match",        "Align on start", "Bench test with Early display at 60 fps. Briefly blanks the LCD to target 3.7 ms.", 0, 0 },
+    { "panel_follow", "Follow camera", "After alignment, adjust the N3 pixel clock to correct drift. Bench test only.", MATCH, 0 },
+    { "manual_sync",  "Manual resync", "For E3T, race and ultra. Hold RIGHT for 2 seconds on the ground, then release.", MATCH | LEGACY_SYNC, 0 },
+    { "sync_offset",  "Show sync offset", "Estimated offset from the target on the fixed 60 Hz panel. Positive means late. Requires Early display.", 0, 0 },
+#else
     { "match",        "Panel at camera rate", "The panel runs at the camera's rate: about 6 ms sooner. Black for a moment when it is set.", 0, 0 },
     { "panel_follow", "Panel follows the camera", "Keeps the panel in step with the camera, so that the delay does not grow while you fly.", MATCH, 0 },
     { "manual_sync",  "Manual resync", "On the ground: hold RIGHT for 2 seconds, then let go. Black for a moment.", MATCH, 0 },
     { "sync_offset",  "Show sync offset", "How far the panel is from the camera, in ms. Positive: late.", MATCH, 0 },
+#endif
 };
 static const srow_t MORE[] = {
     { "ui_mode", "Advanced settings", "Shows more rows, and the tab Display. Full list: also every setting in one list on tinkerglass' own page.", 0, 0 },
@@ -105,6 +114,7 @@ typedef struct {
     int tab, sel;                       /* sel: of the rows shown, -1: the tab bar */
     int dirty_tab, dirty_row;           /* a value not stored yet; dirty_row -1: none */
     int failed, watching;
+    char sparkle[512];                  /* the file of "Sparkle filter", the one row mod.json does not have */
 } set_t;
 
 static const char *mod_id(void) {
@@ -129,6 +139,10 @@ static int shown(const set_t *s, int when) {
     if (when & HUD && !strcmp(val(s, "hud_side"), "Off")) return 0;
     if (when & G3 && !TG_CAPS_WIDE) return 0;
     if (when & REC && !TG_CAPS_RECORDINGS) return 0;
+    if (TG_PANEL_FIXED && (when & LEGACY_SYNC)) {
+        const char *engine = val(s, "engine");
+        if (strcmp(engine, "E3T") && strcmp(engine, "DSP race") && strcmp(engine, "DSP ultra")) return 0;
+    }
     return 1;
 }
 /* The rows of tab t that are shown now, by their place in TABS; how many */
@@ -150,8 +164,20 @@ static int load(set_t *s, int first) {
             sval_t *v = &s->val[t][r];
             char now[TGC_CFG_VALUE] = "";
             if (!key || (s->dirty_row == r && s->dirty_tab == t)) continue;
-            if (first && tgc_cfg_field_get(mod_id(), key, &v->f) != 1) v->f.type[0] = 0;
-            if (!v->f.type[0] || tgc_cfg_get(mod_id(), key, now, sizeof now) < 0) continue;
+            if (!strcmp(key, "sparkle")) {
+                char file[32] = "";
+                if (first) {
+                    memset(&v->f, 0, sizeof v->f);
+                    snprintf(v->f.key, sizeof v->f.key, "%s", key);
+                    snprintf(v->f.type, sizeof v->f.type, "bool");
+                    snprintf(v->f.def, sizeof v->f.def, "0");
+                }
+                if (tgc_read(s->sparkle, file, sizeof file) < 0) file[0] = 0;
+                snprintf(now, sizeof now, "%d", strstr(file, "on=1") != NULL);
+            } else {
+                if (first && tgc_cfg_field_get(mod_id(), key, &v->f) != 1) v->f.type[0] = 0;
+                if (!v->f.type[0] || tgc_cfg_get(mod_id(), key, now, sizeof now) < 0) continue;
+            }
             if (strcmp(now, v->v)) { snprintf(v->v, sizeof v->v, "%s", now); changed = 1; }
         }
     return changed;
@@ -162,7 +188,8 @@ static void store(set_t *s) {
     const sval_t *v = &s->val[s->dirty_tab][s->dirty_row];
     const char *k = TABS[s->dirty_tab].row[s->dirty_row].key, *x = v->v;
     s->dirty_row = -1;
-    s->failed = tgc_cfg_set(mod_id(), 1, &k, &x, NULL, NULL, 0) < 0;
+    if (!strcmp(k, "sparkle")) s->failed = tgc_write_atomic(s->sparkle, x[0] == '1' ? "on=1\n" : "on=0\n", 5, 0644) < 0;
+    else s->failed = tgc_cfg_set(mod_id(), 1, &k, &x, NULL, NULL, 0) < 0;
     if (s->failed) { tgc_log('W', "open_ofdm", "settings: %s not stored", k); load(s, 0); }
 }
 
@@ -305,6 +332,7 @@ int settings_page(tg_ui *ui, const page_env_t *env, int watching) {
     memset(&s, 0, sizeof s);
     s.dirty_row = s.sel = -1;
     s.watching = watching;
+    snprintf(s.sparkle, sizeof s.sparkle, "%s/%s", env->data_dir, OFDM_SPARKLE_FILE);
     load(&s, 1);
     s.tab = shown(&s, TABS[last_tab].when) ? last_tab : 0;
     int ret = -1;

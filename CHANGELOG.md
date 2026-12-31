@@ -5,6 +5,50 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ## [Unreleased]
 
+- **An opening animation, and the radio starts with it** (Goggles 3; tried there without a VTX, not flown): opening OpenOFDM plays one of nine
+  animations of 2 seconds, any of them, that ends in the channel list. Meanwhile the radio already starts on the last channel. If pictures come
+  in, they show at once, or the list closes for them by itself, as long as no key was pressed in it. Any key ends the animation.
+- **BACK in the channel list** goes to the menu on its left, and only BACK twice, quickly, back to the picture.
+- **No HUD while there is no picture**: the search page and the other pages are free of it, and of DJI's battery and storage signs (Goggles 3).
+- **OSD layouts** (installed on the Goggles 3, not yet looked at with a picture, not flown; not on the N3): *OSD layout* in the settings has **Standard**, only the flight
+  controller's OSD, **Strip**, with the goggles' line as before (still the default), **Canopy**, the HUD of
+  [fpvOS](https://github.com/gehee/kestrel-gnd) by gehee, **Slim** and **Corners**. The last three have five colours, and take the battery,
+  flight and link figures out of Betaflight's OSD; its warnings stay.
+- **Arrange it yourself** on [openofdm.org](https://openofdm.org), goggles on USB: drag every element of Betaflight's OSD to another place, and every
+  figure of the layouts into another line, out of it, or away.
+- **Lossless recordings keep the OSD you flew with** (tested on a computer, not yet on the goggles): every picture of a `.cells` file now also says
+  how the OSD was drawn and what the HUD over it showed (some 0.7 KB). The player on the goggles, *Export MP4* and `tools/cells.c --osd` draw
+  that: the layout, its colours and figures, the strip, the warnings, the characters, whatever is set today. Recordings made before
+  are shown as until now; `tools/cells.c --layout osd.conf` draws one of them with a layout given by hand.
+- **UP / DOWN asks first** (tested on a computer, not yet on the goggles): while there is a picture, the first press shows *UP AGAIN CHANGES CHANNEL*
+  and only a second one within 2 seconds changes it, so a key hit by mistake no longer takes the picture. Without a picture for 2 seconds
+  one press does it, as before. The channel list is as it was.
+- **Goggles 3: fewer black lines when the picture starts** (tried on the goggles, three starts of the picture): the panel needs one start to come to the camera's
+  rate, not three. That one is still seen as a short black flash.
+- **The OSD page is short now**: layout, colours, size, and *More* for everything it had before.
+
+- **OpenOFDM stays on until you leave it** (tried on the Goggles 3 without a VTX, not flown, not on the N3): BACK in the picture no longer gives the radio back to DJI. The channel
+  list opens over the picture, which goes on, a recording too; OK changes the channel without a new start of the radio, and BACK twice
+  shows the picture again. To leave: *Back to DJI* in the list, or a DJI aircraft in Select Aircraft. A scan and Recordings
+  need the picture closed: they ask first, and BACK in the list opens the last channel afterwards. If the list does not open
+  within 3 seconds, the next BACK closes OpenOFDM as before.
+- **Goggles 3: Export MP4 is about four times as fast** (tried on the goggles from the menu: 37 s of 720p60 in 26 s). The encoder's
+  output is copied once instead of being searched byte by byte in slow memory, the scaling uses NEON, reading, drawing and
+  encoding go on at once, and the encoder runs at a higher clock. The pictures given to it are the same as before; with
+  *Glitch cleanup* on, a few blocks may be hidden differently, as in the player.
+- **Goggles 3: the export waits when the goggles are hot.** It never did: these goggles have no thermal zones, so no temperature was
+  read. It now reads other sensors (80 °C until 72 °C, chosen, not measured; not yet seen to wait).
+- The export writes its pace, the temperature and the processor's load to the log every 10 seconds.
+
+- **Goggles N3, DSP: no more flat strip at the bottom right** (tried on the goggles: none in about 5800 pictures): some
+  pictures began a few symbols early and ended short. The picture is waited for one symbol longer, and where a frame
+  begins now follows three rules of [fpvDROID](https://github.com/Auburn/fpvDROID) by Auburn: a frame on schedule begins
+  when its picture is due, a header a symbol late leaves it in place, and a header told by its sync symbol replaces a
+  frame begun too early. The log counts these. Goggles 3 is not changed.
+
+- **Goggles N3, DSP: the receive amplifiers are skipped earlier** (its effect on noise is not measured): each antenna's amplifier
+  is bypassed from a gain of 12 dB down and on again from 27 dB, instead of -1 and 9 dB as DJI's firmware has it. For
+  less noise in the picture with a near transmitter. Goggles 3 is not changed.
 - **Goggles 3 and N3, DSP: no noise on the screen before the picture.** Without a VTX on the channel, noise that looked
   like a picture's start was shown: a band at the top of the *Searching* page, after some seconds the whole panel,
   under SIGNAL LOST. Rows and pictures now reach the panel only after the radio has locked. After a lock all is as
@@ -31,6 +75,8 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
   default), the joystick held in for 2 seconds starts or stops a recording, as the Record button would, whoever began
   it. **This changes the default:** the viewer now claims OK in the picture, so a short press opens the picture bar,
   not DJI's menu. *Automatic* leaves OK to DJI as before.
+- **The mod's page in tinkerglass** (on the goggles and on tinkerglass.org) has one row now, *Detail*: *Recording* moved to
+  *Full list* with the rest. All settings stay in OpenOFDM, Settings.
 
 - **Goggles N3: *Recording* has the choice *AVI*** (not tried from the menu); before it was the test key `avi=1`.
   It records at the video mode's rate (60, 540p90: 90, 1080p30: 30), up to 60 Mbit/s or 450 MB a minute (before:
@@ -42,10 +88,18 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 - **BACK in the live picture goes back to the channel list** (N3 and Goggles 3, not tried on either), when the channel was
   picked there. From there BACK twice more returns to DJI.
 
-### Goggles N3: closer to the Goggles 3 (not tried on the goggles yet)
+### Goggles N3 display and receiver changes
 
 - **Early display works.** It took the Goggles 3's 100 Hz panel for granted and never handed a picture over early.
-- **Panel at camera rate, Panel follows the camera, sync offset and manual resync** work, by the panel's pixel clock only.
+- **Startup alignment for standard and 16-bit DSP.** With Early display at 60 fps, *Align on start* targets a
+  refresh 3.7 ms after the estimated picture start. The LCD keeps its native 60 Hz timing and may briefly go black.
+  Turn off *Follow camera* to test alignment alone.
+- **Clock correction after alignment.** The N3 viewer reuses the camera rate and phase feedback loop. It verifies
+  the pixel clock path before adjusting the PLL, limits correction to ±100 ppm and restores the native rate
+  on loss of lock. The log now shows phase, target error and applied correction.
+  In four [720p60 bench runs](docs/N3.md#camera-following-results), standard DSP aligned on the first attempt
+  each time. With following enabled, estimated USB-to-refresh delay averaged 3.46 ms.
+- **E3T, DSP race and DSP ultra** retain their existing panel timing controls and manual resync.
 - **DSP race and DSP ultra** really send smaller pieces from the radio; its programs are rebuilt.
 - **No black screen in the menus:** the goggles stay awake for at least 60 s after the last button press on an OpenOFDM page
   (N3 and Goggles 3).
@@ -66,10 +120,10 @@ Versions marked `-experimental` are test builds: fly them only where losing the 
 
 ### All goggles
 
-- **Glitch cleanup: Sparkles only** (new option, not the default). Single white, black or coloured specks in a good picture are
+- **Settings: Sparkle filter** (new switch, off by default; works together with Glitch cleanup). Single white, black or coloured specks in a good picture are
   painted over from beside them; nothing old is shown. From about 15 % of the picture broken on it does nothing at all, so a
   weak signal is shown as it came. DSP and E3T, both goggles. Simulated only, not tried on the goggles yet
-  ([SETTINGS.md](docs/SETTINGS.md#sparkles-only)).
+  ([SETTINGS.md](docs/SETTINGS.md#sparkle-filter)).
 
 ### DSP ultra: 3.249 ms (Spacebug)
 

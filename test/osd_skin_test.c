@@ -204,6 +204,8 @@ int main(void) {
     CHECK(osd_look_write(&l, text, sizeof text) < (int)sizeof text);
     osd_look_read(&back, text); CHECK(!memcmp(&l, &back, sizeof l));
     l.hide = (1u << OSD_EL_COUNT) - 1; l.areas = 0x1ff; l.size = OSD_SIZE_HDZERO;       /* the longest */
+    for (int i = 0; i < OP_COUNT; i++) l.place[i] = 1 + 19 * 64 + 52;
+    for (int i = 0; i < 2; i++) osd_slots_read("altitude,satellites,frequency|quality,goggles|altitude,satellites,frequency,antennas|altitude,satellites,frequency,antennas", l.slot[i]);
     CHECK(osd_look_write(&l, text, sizeof text) < (int)sizeof text);
     osd_look_read(&back, text); CHECK(!memcmp(&l, &back, sizeof l));
     osd_look_read(&l, "");

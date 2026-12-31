@@ -5,6 +5,8 @@
  * A file is a row of records, each a multiple of CELLS_ALIGN long and complete in itself (no index, no end mark): one that
  * was cut off by a pulled battery plays up to there. Little-endian, as both ends are. A picture with an OSD of 50x18:
  * 720p60 172032 bytes (620 MB a minute), 540p90 102400 (553 MB a minute), 540p90 crop 98304, 1080p30 331776, 540p60 98304.
+ * After 0.2.4 a block between the head and the OSD tells what the screen looked like (cells_hud.h, some 0.7 KB); where the
+ * last page was nearly full, a picture is a page longer with it.
  * The rate is the mode's (cells_period_ns); since 0.2.3 a record also says it (period_ns, 0 in older files). */
 #ifndef OFDM_CELLS_FILE_H
 #define OFDM_CELLS_FILE_H
@@ -20,6 +22,7 @@
 #define CELLS_VERSION 2                  /* 2: with the grades (OFDM_SYMBOL_*) of "Hide (cells)"; without, a record stays
                                           * version 1 (marks, engine and image lie in what version 1 had as zeros) */
 #define CELLS_ALIGN   4096u
+#define CELLS_HUD_MAX 2048u              /* bytes the block of cells_hud.h takes at most */
 #define CELLS_GRADE_MAX 2048u            /* grade runs a picture at most (a symbol's cells have one grade: ~500 a picture) */
 enum { CELLS_PICTURE = 1, CELLS_SKIP };  /* CELLS_SKIP: only in the buffer, never in a file */
 
@@ -57,7 +60,7 @@ static inline uint32_t cells_round(size_t n) { return (uint32_t)((n + CELLS_ALIG
 static inline size_t cells_bits(size_t n) { return (n + 7u) / 8u; }
 /* the most a picture can take, all rows doubted */
 static inline uint32_t cells_room(const ofdm_mode_t *m, int osd_n) {
-    return cells_round(sizeof(cells_rec_t) + (size_t)osd_n * 2u + (ofdm_mode_stream(m) + 1u) / 2u
+    return cells_round(sizeof(cells_rec_t) + CELLS_HUD_MAX + (size_t)osd_n * 2u + (ofdm_mode_stream(m) + 1u) / 2u
                        + (size_t)m->rows * cells_bits(ofdm_mode_row_cells(m)) + 4u * CELLS_GRADE_MAX + 4u);
 }
 
@@ -66,6 +69,8 @@ typedef struct {
     int  marks;                          /* OFDM_CONCEAL_*, -1: not told */
     int  engine;                         /* OFDM_ENGINE_*, -1: not told */
     char image[32];
+    const void *hud;                     /* cells_hud.h's block, NULL: none */
+    size_t hud_n;                        /* its bytes, a multiple of 4 */
 } cells_meta_t;
 
 /* The grades (bits 5..7 of a cell, OFDM_SYMBOL_*) of n cells as runs at `to`; returns how many, 0 when there are none or
@@ -142,6 +147,7 @@ static inline uint32_t cells_put(uint8_t *to, const ofdm_mode_t *m, const uint8_
     const size_t rc = ofdm_mode_row_cells(m), max = ofdm_mode_stream(m);
     if (n > max) n = max;
     size_t at = sizeof h;
+    if (meta && meta->hud && meta->hud_n <= CELLS_HUD_MAX) { memcpy(to + at, meta->hud, meta->hud_n); at += meta->hud_n; }
     if (osd && cols > 0 && rows > 0) {
         h.osd_cols = (uint16_t)cols; h.osd_rows = (uint16_t)rows; h.osd_at = (uint32_t)at;
         for (int r = 0; r < rows; r++, at += 2u * (size_t)cols) memcpy(to + at, osd + r * stride, 2u * (size_t)cols);

@@ -6,10 +6,11 @@
 #define OFDM_PANEL_CLOCK_H
 
 /* The viewer starts. mark: a file that is there while the clock may be moved. One left by a viewer that was killed: the clock gets its
- * own rate again, whatever `on` says. Without that file and with `on` 0 the registers are never looked at */
+ * own rate again, whatever `on` says. Without that file and with `on` 0 the registers are never looked at. */
 void panel_clock_start(const char *mark, int on);
 /* 1: just opened, the clock can be moved from now on (once); 0: it was before, or it cannot be. Tried once a viewer */
 int  panel_clock_open(void);
+int  panel_clock_open_native(void);  /* N3 standard DSP and 16-bit DSP */
 int  panel_clock_is_open(void);
 /* 0: not moved, it is at its own rate: somebody else has the panel (or had since the last call: begin again from 0), or a crash */
 int  panel_clock_set(double ppm);

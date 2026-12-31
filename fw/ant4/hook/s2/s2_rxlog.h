@@ -28,6 +28,15 @@
 #define S2_RXLOG_CP           (1u << 5) /* the CP makes the weights */
 #define S2_RXLOG_TRACK_SHIFT  8u        /* 4 bits: S2_DEMOD_TRACK_* now */
 
+/* The parts of the streaming loop the stall words time (words 26..30) */
+#define S2_RXLOG_ST_WAIT  0u            /* waiting for the bank's samples (and the host's control poll meanwhile) */
+#define S2_RXLOG_ST_AP    1u            /* DSP kicked, the AP's work on the bank before */
+#define S2_RXLOG_ST_DSP   2u            /* waiting for the DSP, the first gather */
+#define S2_RXLOG_ST_USB   3u            /* handing a finished chunk to USB, with its wait */
+#define S2_RXLOG_ST_POST  4u            /* the rest: the end of the chunk (tracking, gain, CP), the next slip */
+#define S2_RXLOG_ST_N     5u
+#define S2_RXLOG_LATE_US  300u
+
 struct s2_rxlog {
     uint32_t id;                /*  0 */
     uint32_t chunk;             /*  1 */
@@ -58,7 +67,17 @@ struct s2_rxlog {
     uint32_t proc_us;           /* 23: time spent on chunks, all together: whole, AP, DSP */
     uint32_t ap_us;             /* 24 */
     uint32_t dsp_us;            /* 25 */
-    uint32_t spare[5];          /* 26: 0 */
+    uint16_t lag_max_us;        /* 26: since the last block: the most a bank started behind the ring's write pointer, beyond its own batch */
+    uint16_t iter_max_us;       /*     the longest the loop was busy (not waiting for samples) between two bank starts */
+    uint16_t late;              /* 27: banks started more than S2_RXLOG_LATE_US behind, from the start of the stream */
+    uint16_t gather_max_us;     /*     the longest table gather (after a relock, in the DSP part) */
+    uint16_t ap_max_us;         /* 28: the longest single stretch of each part of the loop since the last block (S2_RXLOG_ST_*) */
+    uint16_t dsp_max_us;
+    uint16_t usb_max_us;        /* 29 */
+    uint16_t post_max_us;
+    uint16_t ctl_max_us;        /* 30: the longest single poll of USB (s2_dwc3_poll) or of the host's control */
+    uint8_t  cause;             /*     S2_RXLOG_ST_* busiest between the two bank starts before lag_max_us */
+    uint8_t  late_n;            /*     banks late since the last block, at most 255 */
     uint32_t sum;               /* 31: s2_rxlog_sum() */
 };
 _Static_assert(sizeof(struct s2_rxlog) == 4u * S2_RXLOG_WORDS, "s2_rxlog size");
@@ -81,10 +100,75 @@ static uint32_t g_rxlog_w_sym;          /* sym_in when the weights were taken */
 static uint32_t g_rxlog_age, g_rxlog_build_max;
 static uint32_t g_rxlog_word_off;       /* 0, 8, 16, 24 across 4x 8-sym micro-chunks (always 0 on 32-sym chunks) */
 
+/* Stalls: each part's time since the last bank start, the maxima since the last block, in CM7 cycles (416 MHz) */
+static uint32_t g_st_last, g_st_cur[S2_RXLOG_ST_N], g_st_max[S2_RXLOG_ST_N];
+static uint32_t g_st_lag_max, g_st_iter_max, g_st_ctl_max, g_st_ctl_t0, g_st_cause, g_st_late_n, g_st_gather_max, g_st_g0;
+
 static inline void s2_rxlog_reset(void)
 {
     for (uint32_t i = 0u; i < S2_RXLOG_WORDS; i++) g_rxlog.w[i] = g_rxlog_out[i] = 0u;
     g_rxlog_w_sym = g_rxlog_age = g_rxlog_build_max = g_rxlog_word_off = 0u;
+    for (uint32_t i = 0u; i < S2_RXLOG_ST_N; i++) g_st_cur[i] = g_st_max[i] = 0u;
+    g_st_last = g_st_lag_max = g_st_iter_max = g_st_ctl_max = g_st_cause = g_st_late_n = g_st_gather_max = 0u;
+}
+
+static inline uint16_t s2_rxlog_us16(uint32_t cyc) { const uint32_t us = cyc / 416u; return (uint16_t)(us > 65535u ? 65535u : us); }
+
+/* The part that ends now */
+static inline void s2_rxlog_mark(uint32_t site)
+{
+    const uint32_t now = cm7_cycles();
+    if (g_st_last) {
+        const uint32_t d = now - g_st_last;
+        g_st_cur[site] += d;
+        if (d > g_st_max[site]) g_st_max[site] = d;
+    }
+    g_st_last = now;
+}
+
+/* A bank starts with `lag` samples written that it has not read, `batch` of them its own (27 per us) */
+static inline void s2_rxlog_lag(uint32_t lag, uint32_t batch)
+{
+    const uint32_t behind_us = lag > batch ? (lag - batch) / 27u : 0u;
+    uint32_t busy = 0u, top = S2_RXLOG_ST_AP;
+    for (uint32_t i = 1u; i < S2_RXLOG_ST_N; i++) {
+        busy += g_st_cur[i];
+        if (g_st_cur[i] > g_st_cur[top]) top = i;
+    }
+    if (busy > g_st_iter_max) g_st_iter_max = busy;
+    if (behind_us > g_st_lag_max) { g_st_lag_max = behind_us; g_st_cause = top; }
+    if (behind_us > S2_RXLOG_LATE_US) { g_rxlog.b.late++; if (g_st_late_n < 255u) g_st_late_n++; }
+    for (uint32_t i = 0u; i < S2_RXLOG_ST_N; i++) g_st_cur[i] = 0u;
+}
+
+static inline void s2_rxlog_gather(int end)
+{
+    if (!end) { g_st_g0 = cm7_cycles(); return; }
+    const uint32_t d = cm7_cycles() - g_st_g0;
+    if (d > g_st_gather_max) g_st_gather_max = d;
+}
+
+static inline void s2_rxlog_ctl(int end)
+{
+    if (!end) { g_st_ctl_t0 = cm7_cycles(); return; }
+    const uint32_t d = cm7_cycles() - g_st_ctl_t0;
+    if (d > g_st_ctl_max) g_st_ctl_max = d;
+}
+
+static inline void s2_rxlog_stall_take(struct s2_rxlog *b)
+{
+    b->lag_max_us  = (uint16_t)(g_st_lag_max > 65535u ? 65535u : g_st_lag_max);
+    b->iter_max_us = s2_rxlog_us16(g_st_iter_max);
+    b->ap_max_us   = s2_rxlog_us16(g_st_max[S2_RXLOG_ST_AP]);
+    b->dsp_max_us  = s2_rxlog_us16(g_st_max[S2_RXLOG_ST_DSP]);
+    b->usb_max_us  = s2_rxlog_us16(g_st_max[S2_RXLOG_ST_USB]);
+    b->post_max_us = s2_rxlog_us16(g_st_max[S2_RXLOG_ST_POST]);
+    b->ctl_max_us  = s2_rxlog_us16(g_st_ctl_max);
+    b->gather_max_us = s2_rxlog_us16(g_st_gather_max);
+    b->cause       = (uint8_t)g_st_cause;
+    b->late_n      = (uint8_t)g_st_late_n;
+    for (uint32_t i = 0u; i < S2_RXLOG_ST_N; i++) g_st_max[i] = 0u;
+    g_st_lag_max = g_st_iter_max = g_st_ctl_max = g_st_cause = g_st_late_n = g_st_gather_max = 0u;
 }
 
 /* sym_in starts again at 0 with every restart */
@@ -97,7 +181,7 @@ static inline void s2_rxlog_aged(uint32_t sym_in)
 
 static inline void s2_rxlog_built(uint32_t sym_in, uint32_t cyc)
 {
-    const uint32_t us = cyc / 416u;
+    const uint32_t us = cyc / 624u;
     s2_rxlog_aged(sym_in);
     g_rxlog_w_sym = sym_in;
     g_rxlog.b.builds++;
@@ -156,14 +240,18 @@ static __attribute__((noinline)) void s2_rxlog_take(const struct s2_ofdm_demod *
     b->proc_us = proc_us;
     b->ap_us   = ap_us;
     b->dsp_us  = dsp_us;
+    s2_rxlog_stall_take(b);
     b->sum     = s2_rxlog_sum(g_rxlog.w);
     for (uint32_t i = 0u; i < S2_RXLOG_WORDS; i++) g_rxlog_out[i] = g_rxlog.w[i];
 }
 
 /* The packets of a stream lie in buffers of 8 or 32, each on a DEM_TX_SLOT boundary: the address + sub-chunk offset tells the word */
-static inline void s2_rxlog_put(const uint32_t *pkt_axi, uint32_t n)
+/* `stride`: the TX slots' spacing, the place of the first packet in its chunk is its offset in the slot (0x1000 with 4-sym
+ * ultra chunks, where `& 0x3fff` would add the slot's number times 8.5) */
+static inline void s2_rxlog_put(const uint32_t *pkt_axi, uint32_t n, uint32_t stride)
 {
-    uint32_t i = g_rxlog_word_off + ((pkt_axi[0] & 0x3fffu) / (uint32_t)sizeof(struct s2_ofdm_sym_pkt));
+    const uint32_t m = stride ? stride : 0x4000u;
+    uint32_t i = g_rxlog_word_off + (((pkt_axi[0] & 0xfffffu) % m) / (uint32_t)sizeof(struct s2_ofdm_sym_pkt));
     for (uint32_t f = 0u; f < n; f++, i++)
         ((struct s2_ofdm_sym_pkt *)(uintptr_t)pkt_axi[f])->reserved = g_rxlog_out[i & (S2_RXLOG_WORDS - 1u)];
 }
@@ -172,7 +260,11 @@ static inline void s2_rxlog_put(const uint32_t *pkt_axi, uint32_t n)
 #define S2_RXLOG_BUILT(sym, cyc)  s2_rxlog_built(sym, cyc)
 #define S2_RXLOG_MOVED(d, sym)    s2_rxlog_moved(d, sym)
 #define S2_RXLOG_TAKE(...)        s2_rxlog_take(__VA_ARGS__)
-#define S2_RXLOG_PUT(axi, n)      s2_rxlog_put(axi, n)
+#define S2_RXLOG_PUT(axi, n)      s2_rxlog_put(axi, n, g_dem_slot_stride)
+#define S2_RXLOG_MARK(site)       s2_rxlog_mark(site)
+#define S2_RXLOG_LAG(lag, batch)  s2_rxlog_lag(lag, batch)
+#define S2_RXLOG_CTL(end)         s2_rxlog_ctl(end)
+#define S2_RXLOG_GATHER(end)      s2_rxlog_gather(end)
 #else
 #define S2_RXLOG_RESET()          ((void)0)
 #define S2_RXLOG_SET_OFF(off)     ((void)(off))
@@ -180,6 +272,10 @@ static inline void s2_rxlog_put(const uint32_t *pkt_axi, uint32_t n)
 #define S2_RXLOG_MOVED(d, sym)    ((void)0)
 #define S2_RXLOG_TAKE(...)        ((void)0)
 #define S2_RXLOG_PUT(axi, n)      ((void)0)
+#define S2_RXLOG_MARK(site)       ((void)0)
+#define S2_RXLOG_LAG(lag, batch)  ((void)0)
+#define S2_RXLOG_CTL(end)         ((void)0)
+#define S2_RXLOG_GATHER(end)      ((void)0)
 #endif
 
 #endif /* S2_RXLOG_H */

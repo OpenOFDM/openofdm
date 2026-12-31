@@ -6,7 +6,8 @@ there and play on a Mac; the longer one (569 MB, a 70 s video) took between two 
 view of the goggles running beside it. N3: nothing tried.
 On a computer, `tools/cells2video.py` does the same job.
 
-What it does: reads `OFDM_nnnn.cells` from the card, hides broken blocks as *Glitch cleanup* is set, draws the OSD in,
+What it does: reads `OFDM_nnnn.cells` from the card, hides broken blocks as *Glitch cleanup* is set, draws the OSD and the HUD in
+as they were in flight (the recording says it, `view/cells_hud.h`; one made before that gets the OSD as it is set now),
 makes the pixels square, encodes, and writes the video next to the recording. The recording is only ever read.
 
 ## Try it
@@ -40,8 +41,38 @@ By hand, over USB: `open_ofdm_view convert --last --backend jpeg` (all options: 
 - **Refused:** while OpenOFDM or Analog receives, while DJI's recorder writes, battery below 20 % and not charging, not
   enough space (300 MB stay free), a second conversion.
 - **Ended:** when one of these begins, battery below 10 %, card full or gone. OpenOFDM opened meanwhile wins.
-- **Waits:** from 80 °C on the hottest sensor until 72 °C. **These two numbers are guesses**, to be set from a real run.
+- **Waits:** from 80 °C on the hottest sensor until 72 °C. The Goggles 3 have no thermal zones (until 2026-12-30 it never waited there); it
+  reads `f8046000.omc/temp0` and on instead: 37 °C after power-on, 58 °C after several conversions. **These two numbers are guesses**, to be set from a real run.
 - A battery level or temperature that cannot be read does not stop it; the log says so.
+
+## Where the time goes
+
+A real 720p60 export (Goggles 3, 2026-12-24, 478 pictures) took 52 ms a picture: decode 11.1, draw 10.4, encode and write 30.8.
+Most of the
+last was not the encoder: its output was searched for start codes byte by byte, three times, in memory that is slow to read. Now
+it is copied once and the copy is looked at; scaling and the luma's colour step use NEON.
+
+Reading, drawing and encoding now go on at once (`view/cells_convert.c`), and the encoder is told 120 pictures a second for a video
+of 60: its clock goes by that (200 to 280 MHz, 9.9 to 6.1 ms a picture; 240 is refused). The file has its own times.
+
+Goggles 3, 2026-12-30, 348 pictures of a real 720p60 recording, by the converter alone from the USB shell, files on the internal memory:
+
+| | A picture, all | decode | draw | encode and write |
+|---|---|---|---|---|
+| before | 47.5, 48.1 ms | 8.8, 9.4 | 7.7, 7.8 | 27.7, 27.1 |
+| output copied once, NEON | 20.2 to 20.4 ms | 7.9 to 9.5 | 3.3 to 4.4 | 3.7 to 4.3 |
+| and all at once | 12.0 to 14.9 ms | 6.7 to 7.0 | 3.6 to 3.7 | 7.1 to 7.7, meanwhile |
+
+From the menu and the card, the second state: OFDM_0087, 6138 pictures (102 s, 1.06 GB) in 105 s, with a live view of the goggles running
+over USB. Such a view takes much of the processor: with it the last state needed 17 to 21 ms a picture. The last state, without it:
+OFDM_0086, 381 MB, 2199 pictures (36.7 s) in 26.2 s, 11.9 ms a picture (from the encoder's clock in the kernel log). While it runs, a
+line every 10 s in `open_ofdm.log` tells its pace, the temperature and how busy the processor is.
+
+What is left is the processor: some 20 ms of its time a picture, and DJI's own programs keep about one of the four cores busy. Scaling each
+row right after decoding it did not help (12.7 to 15.8 ms).
+
+Two runs of the same program do not give the same file: the encoder's choice, not ours; the pictures it is given are the same as before,
+bit for bit. The log line `venc: h264, ...` at the end tells wait, copies and writing apart.
 
 ## The encoders compared
 

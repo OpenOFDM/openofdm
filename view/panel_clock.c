@@ -16,8 +16,7 @@ void panel_clock_start(const char *mark, int on) {
     snprintf(P.mark, sizeof P.mark, "%s", mark);
     P.on = on;
     if (access(P.mark, F_OK) == 0) {
-        if (trim_open_recover(TRIM_PULL_MAX_PPM) == 0) {
-            trim_close();
+        if ((TG_PANEL_FIXED ? trim_recover() : trim_open_recover(TRIM_PULL_MAX_PPM)) == 0 && trim_close()) {
             unlink(P.mark);
             fprintf(stderr, "open_ofdm: panel clock: the last viewer was killed, at its own rate again\n");
         } else fprintf(stderr, "open_ofdm: panel clock: the last viewer was killed, it may still be moved: restart the goggles\n");
@@ -25,12 +24,12 @@ void panel_clock_start(const char *mark, int on) {
     pthread_mutex_unlock(&P.mu);
 }
 
-int panel_clock_open(void) {
+static int open_clock(int native) {
     int r = 0;
     pthread_mutex_lock(&P.mu);
     if (P.on && !P.open && !crashed()) {
         P.on = 0;                                           /* once, whatever comes of it */
-        if (trim_open() == 0) {
+        if ((native ? trim_open_native() : trim_open()) == 0) {
             /* Only for a SIGKILL, so it need not reach the flash: after a power cut the PLL is as it was anyway */
             const int fd = open(P.mark, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
             if (fd < 0) { perror("open_ofdm: panel clock: not moved, no mark"); trim_close(); }
@@ -41,6 +40,9 @@ int panel_clock_open(void) {
     return r;
 }
 
+int panel_clock_open(void) { return open_clock(0); }
+int panel_clock_open_native(void) { return open_clock(1); }
+
 int panel_clock_is_open(void) {
     pthread_mutex_lock(&P.mu);
     const int r = P.open;
@@ -50,13 +52,17 @@ int panel_clock_is_open(void) {
 
 int panel_clock_set(double ppm) {
     pthread_mutex_lock(&P.mu);
-    const int ok = P.open && !P.given && !P.anew && !crashed();
+    int ok = P.open && !P.given && !P.anew && !crashed();
     P.anew = 0;
     if (ok) {
-        trim_set(ppm);
+        ok = trim_set(ppm);
         /* The handler sets the flag first, then the clock: if its clock came before this one, the flag is seen here */
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (crashed()) trim_own();
+        if (!ok && TG_PANEL_FIXED) {
+            fprintf(stderr, "open_ofdm: N3 trim rejected or readback failed, disabling correction\n");
+            if (trim_close() && !crashed()) unlink(P.mark);
+            P.open = 0;
+        } else if (crashed()) { trim_own(); ok = 0; }
     }
     pthread_mutex_unlock(&P.mu);
     return ok;
@@ -87,7 +93,7 @@ void panel_clock_take(void) {
 
 void panel_clock_end(void) {
     pthread_mutex_lock(&P.mu);
-    if (P.open) { trim_close(); if (!crashed()) unlink(P.mark); }
+    if (P.open && trim_close() && !crashed()) unlink(P.mark);
     P.open = P.on = 0;
     pthread_mutex_unlock(&P.mu);
 }

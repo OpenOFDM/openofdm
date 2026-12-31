@@ -46,7 +46,7 @@ such a page is open. Not tried on the goggles yet.
 | OSD & HUD | **OSD** | On | The flight controller's MSP DisplayPort OSD | Flown |
 | OSD & HUD | **HUD** | `Center` | Antenna, channel, signal, mode, battery | Flown |
 | OSD & HUD | **HUD position**, **HUD size** | `Top`, `Medium` | Where and how large the HUD is | Flown |
-| OSD & HUD | **OSD size, place, elements** | | Opens [the OSD page](#the-osd-page) | |
+| OSD & HUD | **OSD layout** | `Strip` | Opens [the OSD page](#the-osd-page) | |
 | Recording | **Record** (Recording) | `Lossless (60 fps)` | What the Record button and the radio switch start. `Off`: nothing. `DJI (30 fps)`: the goggles' own recorder, small files. `Lossless (60 fps)`: every received picture as it is, 620 MB a minute (540p90: all 90 a second, about 550 MB), folder `OpenOFDM`; [`tools/cells2video.py`](../tools/README.md#cells2videopy-lossless-recordings-to-mp4-the-easy-way) makes videos of it. `AVI` (N3 only): the picture as shown, at the video mode's rate, up to 450 MB a minute, plays on a computer as it is. `Both`: the two side by side; DJI's recording often breaks up then | DJI flown, Lossless on the computer |
 | Recording | **Start** (Start recording) | `Switch or button` | The Record button, and the sign `&0`..`&9` of the flight controller's OSD (Betaflight: AUX value, see [below](#record-with-a-switch-on-your-radio)), always. A switch that is already on when the channel opens starts the recording too. `Automatic`: also starts once by itself at the first picture of each opening; the button or the switch stop it. Goggles 3, `Switch or button`: the joystick held in for 2 s starts or stops it too, and a short press opens the picture bar instead of DJI's menu | Switch flown; OK held not tried on the goggles |
 | Recording | **Watch recordings** | | Opens the page Recordings: watch, export a video (N3: MOV), delete | |
@@ -63,16 +63,19 @@ such a page is open. Not tried on the goggles yet.
 | Radio | **E3T antennas** (Antennas) | `Quad (4 antennas)` | Only `E3T`. All 4 antennas or only the strongest | Flown |
 | Radio | **E3T receiver** | `Flown` | Only `E3T`. `v3`: new gain control and a surer lock. `v4`: also a better channel estimation, and it holds its lock through a fade | `v4` a few flights; `v3` simulated |
 | Radio | **DC per radio frame** | On | Only `E3T` with `v3` or `v4`. Removes the receiver's own offset in every radio frame, for weak signals | Gain simulated |
-| Picture | **Glitch cleanup** | `Hide` | `Soften`: draws broken blocks soft instead of as coloured flashes. `Hide`: replaces single odd blocks by the same place of the picture before, or by a smooth patch, only where the reception was uncertain; nothing is more than 2 pictures old. `Hide rows`: also a row with an eighth of its cells in doubt, whole, from the picture before (at most 6 in a row). `Hide (cells)` (test, `DSP 4 antennas` with Weights that follow, not `+ corrected`, no extra log): as `Hide`, but the DSP also sends for every carrier whether it lay near the decision threshold, and a block counts as broken by what its doubtful cells could have done to it; it takes effect at the next start of the stream (other firmware: `ap_ofdm4fd2`/`ap_ofdm4sd2` + `dsp_rpc4d`, 15.1 instead of 12.3 MB/s over USB). `Sparkles only`: single specks in a good picture are painted over; from about 15 % broken on nothing is touched ([below](#sparkles-only)). Not tried on the goggles yet. **With `E3T`, `Hide` and `Hide rows` soften**: E3T could not be flown with them | `Hide` flown with `DSP` |
+| Picture | **Glitch cleanup** | `Hide` | `Soften`: draws broken blocks soft instead of as coloured flashes. `Hide`: replaces single odd blocks by the same place of the picture before, or by a smooth patch, only where the reception was uncertain; nothing is more than 2 pictures old. `Hide rows`: also a row with an eighth of its cells in doubt, whole, from the picture before (at most 6 in a row). `Hide (cells)` (test, `DSP 4 antennas` with Weights that follow, not `+ corrected`, no extra log): as `Hide`, but the DSP also sends for every carrier whether it lay near the decision threshold, and a block counts as broken by what its doubtful cells could have done to it; it takes effect at the next start of the stream (other firmware: `ap_ofdm4fd2`/`ap_ofdm4sd2` + `dsp_rpc4d`, 15.1 instead of 12.3 MB/s over USB). **With `E3T`, `Hide` and `Hide rows` soften**: E3T could not be flown with them | `Hide` flown with `DSP` |
+| Picture | **Sparkle filter** | off | Paints over single specks, beside Glitch cleanup ([below](#sparkle-filter)). |
 | OSD & HUD | **Warnings** | `Signal and battery` | SIGNAL LOST on a picture that stands still, the goggles' battery; `Recording too`: also NO REC. `Off`: none, SIGNAL LOST neither | Not tried live |
-| Recording | **DJI: all 60 pictures** (Record all 60 pictures) | Off | With *Panel at camera rate*: DJI's recording gets all 60 pictures a second instead of 30 | Not tried live |
+| Recording | **DJI: all 60 pictures** (Record all 60 pictures, Goggles 3) | Off | With *Panel at camera rate*: DJI's recording gets all 60 pictures a second instead of 30 | Not tried live |
 | Recording | **DJI: true speed** (Recordings at true speed) | Off | Writes the true frame times into the finished file | Hardly |
-| Recording | **DJI: wait for the panel** (Set the panel first) | Off | With *Panel at camera rate*: lets a recording wait until the panel is set | Simulated |
+| Recording | **DJI: wait for the panel** (Goggles 3 and N3 E3T, race or ultra) | Off | With *Panel at camera rate*: lets a recording wait until the panel is set | Simulated |
 | Display | **Early display** | On | Hands the picture over before its last rows are written | Flown |
-| Display | **Panel at camera rate** | On | Runs the panel at 60 Hz in step with the camera instead of 100 Hz: about 6 ms less latency. The panel goes black for a moment when it changes | Flown |
-| Display | **Panel follows the camera** | On | With *Panel at camera rate*: the panel's clock follows the camera, so the latency does not creep up (0.4 ms a minute). N3: not tried | Bench, 55 minutes |
-| Display | **Manual resync** (Manual display resync) | Off | Enables a deliberate hold and release over live video to realign the display on the ground. N3: not tried | Host tests only |
-| Display | **Show sync offset** | Off | Shows the signed difference between the panel refresh and its target over live video | Host tests only |
+| Display | **Panel at camera rate** (Goggles 3) | On | Runs the panel at 60 Hz in step with the camera instead of 100 Hz: about 6 ms less latency. The panel goes black for a moment when it changes | Flown |
+| Display | **Panel follows the camera** | On | With *Panel at camera rate*: the panel's clock follows the camera, so the latency does not creep up (0.4 ms a minute). Goggles 3 only | Bench, 55 minutes |
+| Display | **Align on start** (N3 standard and 16-bit DSP) | On | With Early display at 60 fps, briefly restart LCD output to align refreshes about 3.7 ms after the fitted picture starts | Host tests |
+| Display | **Follow camera** (N3 standard and 16-bit DSP) | On | After alignment, correct the measured drift with the fractional pixel clock | Host tests |
+| Display | **Manual resync** (Goggles 3 and N3 E3T, race or ultra) | Off | Enables a deliberate hold and release over live video to realign the display on the ground | Host tests only |
+| Display | **Show sync offset** | Off | Shows the estimated signed difference between the panel refresh and its target over live video | Host tests only |
 | More | **Tester Logs** | | Opens [Tester Logs](#tester-logs) | |
 | More | **IQ** | | Opens *IQ recorder* (Goggles N3: not tried yet) and *IQ stream*: raw samples, no picture ([TESTING.md](TESTING.md#iq-recorder)) | The page on a Goggles 3 |
 
@@ -95,10 +98,17 @@ save
 A change of the switch starts or stops the recording, one to two seconds later. The sign itself is not drawn. If nothing
 is recorded, look for `record switch on` in the log: if it is missing, the sign does not reach the goggles.
 
-## Display timing
+## Display timing on Goggles N3
+
+With standard and 16-bit DSP, **Early display** uses the LCD's native 60 Hz timing. **Align on start** (`match`) and **Follow camera** (`panel_follow`)
+appear as **Panel at camera rate** and **Panel follows the camera** in the full list. Both default to On.
+Turn off **Follow camera** to test startup alignment alone. Turn off **Align on start** for passive measurement.
+**Show sync offset** works independently with Early display. E3T, race and ultra keep the earlier display controls, including manual resync.
+See [the N3 bench test](N3.md#check-display-timing-on-the-bench) for the log fields and limits.
+
+## Display timing on Goggles 3
 
 All of this is on the tab **Display** (Advanced settings on). **Early display** and **Panel at camera rate** are on by default and have to stay on for it. The next two controls work independently.
-The N3's panel has one fixed timing: only its pixel clock is moved there (not tried on the goggles).
 
 - **Show sync offset** (`sync_offset`) displays the same offset as `slack` in the receiver log. For example,
   `SYNC +10.3 MS` means the panel starts scanning 10.3 ms later than the target. Negative means early.
@@ -180,7 +190,7 @@ are used. For another font copy your own to the folder `OpenOFDM/fonts` on the S
 
 ![The OSD page](media/readme/osd.png)
 
-**Settings → OSD & HUD → OSD size, place, elements** has all of the OSD's settings, with a sample of what they
+**Settings → OSD & HUD → OSD layout** has the layout, its colours and its size; **More** has all of the OSD's other settings. Both have a sample of what they
 do: on or off, characters, font file, size, place, brightness, the black edge, and which elements and areas are hidden.
 LEFT and RIGHT change a value; it is stored at once. The sample is a drawn Betaflight OSD, not your quad's.
 
@@ -196,10 +206,37 @@ it within about a second:
 | `bright` | `40`..`100` (`100`) | How bright the characters are, in percent |
 | `outline` | `1`, `0` | `0`: without the black edge round the characters |
 | `hide` | names with commas between, none | Elements that are not shown: `satellites`, `position` (latitude and longitude), `altitude`, `home` (distance), `arrow` (way home), `speed`, `distance` (flown), `battery`, `current`, `mah`, `timer`, `link`, `rssi`. Known by Betaflight's symbols, so not with INAV or ArduPilot |
+| `layout` | `classic`, `standard`, `canopy`, `slim`, `corners` | The [layout](#osd-layouts); `classic` is Strip |
+| `colour` | `kestrel`, `ember`, `ice`, `mono`, `violet` | The colours of the last three |
+| `bf` | `rest`, `all`, `off` | The flight controller's OSD beside them: without what the layout shows itself, whole, or not at all (then without its warnings too) |
 | `hide_areas` | digits `1`..`9`, none | Ninths of the OSD that are not shown at all, warnings neither: `1` top left, `3` top right, `9` bottom right. With any flight controller |
 
+| `place` | `name:row.column` or `name:-`, commas between | Betaflight's elements at a place of your own, counted from 0 on the flight controller's grid, or not shown. The names are `cell` and those of `hide`, with `latitude` and `longitude` for `position` |
+| `left`, `right` | five lists with `\|` between | What the two blades show: figures, upper bar, lower bar, first row, second row. As released: `cell,current\|cell,sag\|mode,pack,mah,satellites\|goggles` |
+
+### OSD layouts
+
+**Standard** is the flight controller's OSD and nothing else, **Strip** has the goggles' line with it. The other three replace that
+line by two blades in the lower corners. Installed on the Goggles 3, not yet tried with a picture, not flown.
+
+On [openofdm.org/settings](https://openofdm.org/settings) (OSD layout) you drag everything to where you want it, with the goggles on USB. As released:
+
+- **Canopy**: ground, rails, bars and two rows of text, as in fpvOS. **Slim**: without the rows. **Corners**: only figures and bars.
+- **Left**: a cell's voltage (or the pack's), current, a bar for the cell (3.3 to 4.2 V) and one for how far it sags under its average
+  of about 10 seconds, mode, mAh, satellites, the goggles' battery; REC and the flight time in the rail.
+- **Right**: speed, the signal in dB, distance home, bars for the RC link and for the picture's quality (amber and red when it breaks
+  up), channel, mode, altitude and the antennas.
+- The aircraft's figures are read out of **Betaflight's OSD**: what is not switched on there is not shown. Put *Average cell voltage* on it
+  for the bars. With INAV or ArduPilot only the links and the goggles' battery are shown, and their OSD is not changed.
+- What a layout shows is taken out of the OSD in the goggles, and what else stands in the lower corners moves up. The page after a
+  flight stays whole. Recordings: DJI's recorder has the screen as you see it; a `.cells` file keeps the whole OSD
+  and what the screen looked like, and the player and the export show it so, whatever is set by then. Files made before that show the whole OSD.
+- The setting **HUD size** counts for the layouts too; **HUD** and **HUD position** only for the strip.
+- Two elements at one place: the later one takes the next free line. The page after a flight is not rearranged.
+
 What is hidden is missing in the goggles and in what they record from the screen (DJI's recorder). Lossless recordings
-(`.cells`) keep the OSD as it was received, and the record switch works as before.
+(`.cells`) keep the OSD as it was received, with the settings it was shown with: played or exported, what was hidden stays hidden.
+The record switch works as before.
 
 ## Tester Logs
 
@@ -304,7 +341,7 @@ says `profile ... NOT applied: it is made for ...`. Bench only, nothing in the m
 
 ## Known problems
 
-- **Panel at camera rate**: when the first seconds of reception were uneven, the panel may be set once more, only while the OSD says `DISARMED`: the picture is black for another moment. If you arm before that, it can stay a few milliseconds later than it has to be until you land.
+- **Panel at camera rate** (Goggles 3): when the first seconds of reception were uneven, the panel may be set once more, only while the OSD says `DISARMED`: the picture is black for another moment. If you arm before that, it can stay a few milliseconds later than it has to be until you land.
 - **With a weak signal** `DSP` loses the picture earlier than `E3T` (simulated). Use `E3T` for distance.
 - **A `DSP` engine that does not start** shows a message and brings the DJI radio back. `E3T` is not tried in its place.
 
@@ -324,16 +361,16 @@ The goggles keep a mod.json of at most 12 KiB as compact JSON (`limits.mod_manif
 - **E3T receiver** (`rx`): E3T only. Flown is the receiver with the most flights, the one of the first version. v3 has a new gain control, a surer lock and picture starts found deeper in noise. v4 also has a better channel estimation and holds its lock through a fade. v4 has flown only a few times, v3 not yet. A change tunes anew: the picture is gone for a second or two, so change it on the ground.
 - **DC per radio frame** (`dc_frame`): With v3 and v4: takes the receiver's own offset off every radio frame instead of following it slowly. Meant for weak signals. Flown never does it. A change tunes anew, as with Receiver.
 - **Antennas** (`diversity`), on the page Settings **E3T antennas**: Quad monitors all four antennas and switches with OFDM-safe hysteresis when another antenna is stronger; Single locks onto the strongest antenna at tune time.
-- **Glitch cleanup** (`broken`): Show: as received. Soften: a block that was received badly is drawn soft and in the colour around it instead of as a coloured flash; nothing old is shown, but thin things such as wires and branches can vanish in a soft spot. Hide: single white, black or coloured blocks that stand out are replaced by the same place of the picture before (never more than 2 pictures old) or by a smooth patch between the neighbours; only where reception was uncertain. Hide rows: also a row with an eighth of its cells in doubt is shown whole as in the picture before (at most 6 pictures in a row). Hide (cells) (a test): as Hide, but each carrier's own doubt from the DSP's slicer decides which blocks may be broken, not only how well the whole symbol came; it needs DSP 4 antennas with following weights and starts with the next stream. With E3T, Hide and Hide rows soften instead: E3T could not be flown with them. When the signal is really gone most of the picture stays broken: land or turn back as without them. Sparkles only: single specks ("salt and pepper") in a good picture are painted over, and a bad picture is left alone ([Sparkles only](#sparkles-only)).
+- **Glitch cleanup** (`broken`): Show: as received. Soften: a block that was received badly is drawn soft and in the colour around it instead of as a coloured flash; nothing old is shown, but thin things such as wires and branches can vanish in a soft spot. Hide: single white, black or coloured blocks that stand out are replaced by the same place of the picture before (never more than 2 pictures old) or by a smooth patch between the neighbours; only where reception was uncertain. Hide rows: also a row with an eighth of its cells in doubt is shown whole as in the picture before (at most 6 pictures in a row). Hide (cells) (a test): as Hide, but each carrier's own doubt from the DSP's slicer decides which blocks may be broken, not only how well the whole symbol came; it needs DSP 4 antennas with following weights and starts with the next stream. With E3T, Hide and Hide rows soften instead: E3T could not be flown with them. When the signal is really gone most of the picture stays broken: land or turn back as without them. The switch Sparkle filter is separate ([Sparkle filter](#sparkle-filter)).
 - **RF Band** (`band`): Auto detects Wide (720p60/540p90/1080p30, 27 MS/s) vs Narrow (540p60, 17 MS/s) from cyclic prefix on each tune. DSP does so too (not tried with a 540p60 transmitter); DSP 16-bit receives Wide only.
 - **Video mode** (`video_mode`): Auto takes the mode the VTX names in its status byte; 540p90 is told from 720p60 only by that byte, so without it no 540p90 picture is shown. A fixed mode (720p60, 1080p30, 540p90) is decoded from the start; if the VTX names another one, that one counts. 540p90 also gives the panel 90 Hz with Panel at camera rate (as dev.conf panel_90); not on the Goggles N3, whose LCD keeps its one 60 Hz timing (there the DSP engine decodes 540p90 and the panel shows it at 60 Hz; E3T on the N3 is 540p60 only). Applied live. 540p90 has been flown by testers only.
 - **Picture** (`aspect`) controls how the image fits the panel. **16:9 Fullscreen** stretches the image to fill the panel. **Native (1:1)** centers the decoded image without scaling; Early display and Panel at camera rate work with it too (flown on a Goggles 3 at 720p60; the other modes only simulated). The panel goes down the small picture faster than its rows arrive, so it is shown a little later than fullscreen: about 1.5 ms at 720p60, 2 to 3 ms in the 540 modes, nothing at 1080p30. Changing to or from Native lets the panel be set anew, which makes it black for a moment. **Camera aspect ratio** fills the panel height and adds black side bars for 4:3 cameras and 540 modes. In 720p60 it uses the aspect ratio reported by the transmitter.
 - **Picture look** (`look`): Natural, Vivid, Night, Sun, or Custom, whose brightness, contrast, saturation, gamma and warmth are set under Settings → Picture → Adjust colours or over the live picture with the joystick pushed right. See [Picture look](#picture-look).
-- **Early display** (`early`): Hands a picture to the display while its last rows are still being written, timed to be ahead of the panel: up to one refresh (10 ms) less latency. Turn it off if the bottom of the picture tears.
-- **Panel at camera rate** (`match`): Experimental. The panel is set to the camera's 60 Hz, in step with it: less latency and even motion. The picture goes black for a moment then: after 20 seconds of clear picture the first time, about 2 seconds after the picture once the camera's rate is known, and once more about 4 seconds after a new battery. Never in flight if Betaflight's OSD element Disarmed is on the screen: the panel is then set only while it says DISARMED. Needs Early display; for 720p60, 1080p30 and 540p60, the last two only simulated. 540p90 stays at 100 Hz (one picture in nine shows twice) unless dev.conf panel_90=1. DJI's recorder gets only 30 pictures a second meanwhile, or all 60 with Record all 60 pictures; at 540p90 it takes every second refresh (about 50 a second at 100 Hz, 45 at 90 Hz), and Record all 60 pictures does nothing there.
-- **Panel follows the camera** (`panel_follow`): With Panel at camera rate, moves the panel's pixel clock by at most 250 millionths while it runs, so the delay does not creep and the panel is not set again for that ([TECHNICAL.md](TECHNICAL.md#the-panels-clock-viewgenlockh-viewtrimc)). It writes one register through `/dev/mem`. Read when the viewer starts: leave the picture with BACK and open the channel again, changing the channel is not enough. The menu's alone, `dev.conf` does not count. N3: it is this clock that puts the panel in step at all; not tried on the goggles. Bench tested on one Goggles 3 (2026-12-25, 55 minutes: from USB to the panel's refresh 3.6 to 3.8 ms all the time and one repeated picture; without it 0.41 ms more every minute, up to 18.4 ms, then a slip), not flown.
-- **Set the panel first** (`match_first`): Not flown yet. For Panel at camera rate, which has no effect while DJI's recorder runs. A recording asked for while the panel is about to be set starts right after it, 6 seconds later at the latest (the link bar says WAIT). While the OSD says DISARMED, the first 2 or 3 seconds of a known camera are kept back, so that the picture does not go black once it is there, and a recording that runs already is interrupted once for about a second and goes on in a new file. In flight nothing of this happens: the panel stays at 100 Hz and the recording goes on.
-- **Record all 60 pictures** (`rec_all`): Experimental, not tested on the goggles yet. While the panel runs at the camera's 60 Hz (Panel at camera rate), a recording gets every picture instead of every second one, as DJI does it with an aircraft of 60 fps. Only for a recording begun after the panel has changed its rate. Changes one value in DJI's media service while a recording of ours runs. Nothing changes at the panel's own 100 Hz.
+- **Early display** (`early`) hands a picture to the display while its last rows are still being written. The native refresh interval is 10 ms on Goggles 3 and 16.67 ms on N3. Turn it off if the bottom of the picture tears.
+- **Panel at camera rate** (`match`, Goggles 3): Experimental. The panel is set to the camera's 60 Hz, in step with it: less latency and even motion. The picture goes black for a moment then: after 20 seconds of clear picture the first time, about 2 seconds after the picture once the camera's rate is known, and once more about 4 seconds after a new battery. Never in flight if Betaflight's OSD element Disarmed is on the screen: the panel is then set only while it says DISARMED. Needs Early display; for 720p60, 1080p30 and 540p60, the last two only simulated. 540p90 stays at 100 Hz (one picture in nine shows twice) unless dev.conf panel_90=1. DJI's recorder gets only 30 pictures a second meanwhile, or all 60 with Record all 60 pictures; at 540p90 it takes every second refresh (about 50 a second at 100 Hz, 45 at 90 Hz), and Record all 60 pictures does nothing there.
+- **Panel follows the camera** (`panel_follow`): With Panel at camera rate, moves the panel's pixel clock by at most 250 millionths while it runs, so the delay does not creep and the panel is not set again for that ([TECHNICAL.md](TECHNICAL.md#the-panels-clock-viewgenlockh-viewtrimc)). It writes one register through `/dev/mem`. Read when the viewer starts: leave the picture with BACK and open the channel again, changing the channel is not enough. The menu's alone, `dev.conf` does not count. Bench tested on one Goggles 3 (2026-12-25, 55 minutes: from USB to the panel's refresh 3.6 to 3.8 ms all the time and one repeated picture; without it 0.41 ms more every minute, up to 18.4 ms, then a slip), not flown. The N3 uses the separate [Follow camera control](#display-timing-on-goggles-n3).
+- **Set the panel first** (`match_first`, Goggles 3 and N3 E3T, race or ultra): Not flown yet. For Panel at camera rate, which has no effect while DJI's recorder runs. A recording asked for while the panel is about to be set starts right after it, 6 seconds later at the latest (the link bar says WAIT). While the OSD says DISARMED, the first 2 or 3 seconds of a known camera are kept back, so that the picture does not go black once it is there, and a recording that runs already is interrupted once for about a second and goes on in a new file. In flight nothing of this happens: the panel stays at 100 Hz and the recording goes on.
+- **Record all 60 pictures** (`rec_all`, Goggles 3): Experimental, not tested on the goggles yet. While the panel runs at the camera's 60 Hz (Panel at camera rate), a recording gets every picture instead of every second one, as DJI does it with an aircraft of 60 fps. Only for a recording begun after the panel has changed its rate. Changes one value in DJI's media service while a recording of ours runs. Nothing changes at the panel's own 100 Hz.
 - **Recordings at true speed** (`rec_times`): Once a recording is over, its file gets frame times that add up to the time it really took: DJI's own make it play too slow. Only the times are written, never the pictures. Off by default: it changes the finished file on the SD card and has hardly been tested.
 - **OSD characters** (`osd_font`): Betaflight font (default) is the one Betaflight itself starts with: letters and symbols such as battery, link quality, arrows, horizon, cross hairs, units. Bold, Extra large, Clarity, Digital, Impact and Italic are Betaflight's other fonts, with the same symbols. With symbols has OpenOFDM's plain letters and Betaflight's symbols, Letters only no symbols. Colour icons is the colour font that comes with the mod. Font from SD card takes letters and symbols from a file, see [OSD fonts](#osd-fonts). INAV's and ArduPilot's symbols have other numbers than Betaflight's: with the built-in font only their letters are drawn, never a wrong symbol.
 - **Warnings** (`warnings`): Signal and battery: SIGNAL LOST on the last picture when nothing new came for 0.3 seconds (afterwards the first picture is shown only once it is whole), and the goggles' battery at 15 %. Recording too: also NO REC when the radio's record switch is on, or the quad is armed, and nothing is recorded, and when the SD card is missing or nearly full. Armed is known only if the OSD has Betaflight's element Disarmed. Off: none of them. Signal lost warning (lost) is part of this now. A weak signal is not written over the picture any more, only in the log (`hud: warnings 0x01`).
@@ -341,9 +378,9 @@ The goggles keep a mod.json of at most 12 KiB as compact JSON (`limits.mod_manif
 - **HUD position** (`hud_vpos`): Top, Middle or Bottom when on the Left or Right side; with Center, Bottom moves the strip to the bottom edge.
 - **HUD size** (`hud_size`): The reception HUD's size.
 
-## Sparkles only
+## Sparkle filter
 
-An option of **Glitch cleanup** for the single white, black and coloured specks in a picture that is good otherwise.
+A switch on **Settings → Picture**, off by default, for the single white, black and coloured specks in a picture that is good otherwise.
 
 - **What counts as a speck**: a block (8 x 8 pixels of brightness, 16 x 8 of colour) whose brightness, contrast or colour is
   well outside of what is left, right and above it, and also outside of what was in that area in the picture before. A block
@@ -353,7 +390,7 @@ An option of **Glitch cleanup** for the single white, black and coloured specks 
 - **Weak signal: nothing is touched.** From about 15 % of the picture broken on it is shown as it came, until less than about
   10 % is. That is judged anew for every row, from the third of a picture before it. A row with many specks stays as it came too.
 - **With** DSP and E3T, in 720p60, 540p60 and 540p90 crop. In other modes the picture stays as it came.
-- **Cost**: estimated 0.4 to 0.7 ms of one core a picture (from the number of instructions; not measured on the goggles), and about the same for a clean picture, a noisy one and while it is off, so that the picture time does not jump. It runs in place of `Hide`, not on top of it. It waits for nothing that comes later. 0.2 MB of memory. In the log, `hid=` counts
+- **Cost**: estimated 0.4 to 0.7 ms of one core a picture (from the number of instructions; not measured on the goggles), and about the same for a clean picture, a noisy one and while it is off, so that the picture time does not jump. With Glitch cleanup set to more than `Show` it runs after it, on top of its time (not measured together). The switch is kept in `data/open_ofdm/sparkle.conf`; tinkerglass' own settings list does not show it. It waits for nothing that comes later. 0.2 MB of memory. In the log, `hid=` counts
   the patches (brightness/colour) and `sparkles off=` tells for how much of the time too much was broken.
 - **Simulated** on frames of an N3 recording with noise added: with 2 to 8 % of the blocks broken, about a third of them
   are mended in brightness and half in colour, the most visible ones: the squared error falls to about 0.4 and 0.2. About 10 of

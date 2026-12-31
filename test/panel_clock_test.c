@@ -18,15 +18,17 @@ static _Atomic int g_ppm, g_mapped;
 static int g_opens, g_recovers, g_open_rc, g_slow;
 static double g_pull_cap;
 int trim_open(void) { g_opens++; if (g_open_rc) return g_open_rc; g_mapped = 1; g_ppm = 0; g_pull_cap = 0.0; return 0; }
+int trim_open_native(void) { return trim_open(); }
+int trim_recover(void) { g_recovers++; return trim_open(); }
 int trim_open_recover(double max_ppm) { (void)max_ppm; g_recovers++; return trim_open(); }
 double trim_set_pull_cap(double cap_ppm) {
     if (!g_mapped || cap_ppm <= TRIM_MOST) { g_pull_cap = 0.0; return 0.0; }
     g_pull_cap = cap_ppm > TRIM_PULL_MAX_PPM ? TRIM_PULL_MAX_PPM : cap_ppm;
     return g_pull_cap;
 }
-void trim_set(double ppm) { if (!g_mapped) return; if (g_slow) usleep(20); g_ppm = (int)ppm; }
+int trim_set(double ppm) { if (!g_mapped) return 0; if (g_slow) usleep(20); g_ppm = (int)ppm; return 1; }
 void trim_own(void) { if (g_mapped) g_ppm = 0; }
-void trim_close(void) { trim_own(); g_mapped = 0; g_pull_cap = 0.0; }
+int trim_close(void) { trim_own(); g_mapped = 0; g_pull_cap = 0.0; return 1; }
 
 static char g_mark[64];
 static int marked(void) { return access(g_mark, F_OK) == 0; }

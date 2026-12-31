@@ -46,10 +46,22 @@ typedef struct {
     /* ours */
     int        hevc;                    /* 1: H.265 / HEVC (dual-core codec_h265e), 0: H.264 / AVC */
     uint32_t   given, came;             /* pictures */
+    uint32_t   told_1000;               /* the rate the component was told */
     int        marks_end;               /* the component marks where a picture ends */
-    uint8_t   *acc;                     /* a picture that came in pieces */
+    uint8_t   *acc;                     /* what came, out of the component's memory: a picture, or its pieces so far */
     size_t     acc_n, acc_room;
+    /* where the time goes, for the log (us) */
+    uint64_t   us_wait, us_in, us_empty, us_copy, us_out, us_hw, cpu0, out_bytes;
+    uint64_t   sent[BUFS];              /* when a picture went in; with mu */
+    uint32_t   n_sent, n_hw;
 } omx_t;
+
+static uint64_t us_of(clockid_t c) {
+    struct timespec t;
+    clock_gettime(c, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+static uint64_t us_now(void) { return us_of(CLOCK_MONOTONIC); }
 
 static int32_t on_event(void *c, void *app, uint32_t ev, uint32_t a, uint32_t b, void *data) {
     omx_t *t = app;
@@ -76,6 +88,7 @@ static int32_t on_filled(void *c, void *app, omx_buf_t *b) {
     omx_t *t = app;
     (void)c;
     pthread_mutex_lock(&t->mu);
+    if (b->filled && t->n_hw < t->n_sent) t->us_hw += us_now() - t->sent[t->n_hw++ % BUFS];     /* (a buffer a picture) */
     if (t->n_full < BUFS) t->full[t->n_full++] = b;
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->mu);
@@ -112,6 +125,13 @@ static int reached(omx_t *t, uint32_t state, int ms, int mind_errors) {
 static void shut(void *e) {
     omx_t *t = e;
     if (!t) return;
+    if (t->given) {
+        const double k = 1e-3 / t->given;
+        fprintf(stderr, "venc: h264, told %.0f a second, %d in and %d out buffers, %u pictures of %.1f KB; each: wait %.2f, copy in %.2f, hand over %.2f, copy out %.2f, "
+                "write %.2f ms; in to out %.2f ms; process CPU %.2f ms\n", t->told_1000 * 1e-3, t->n[0], t->n[1], t->given, t->out_bytes * 1e-3 / t->given,
+                t->us_wait * k, t->us_in * k, t->us_empty * k, t->us_copy * k, t->us_out * k, t->n_hw ? t->us_hw * 1e-3 / t->n_hw : 0.0,
+                (us_of(CLOCK_PROCESS_CPUTIME_ID) - t->cpu0) * k);
+    }
     int left = 0;                                              /* it did not answer: it may still call back */
     if (t->comp) {
         if (t->state == OMX_ST_EXECUTING) left |= go(t, OMX_ST_IDLE) < 0 || reached(t, OMX_ST_IDLE, WAIT_MS, 0) < 0;
@@ -155,6 +175,31 @@ static int32_t port_get(omx_t *t, int p) {
     return r;
 }
 
+/* Both ports for pictures of c, `more` input buffers over the component's own number, told a rate of told_1000. The number of bits
+ * a picture stays: the bit rate goes with it. 0, or -1 with *why */
+static int ports(omx_t *t, const venc_cfg_t *c, uint32_t told_1000, uint32_t more, const char **why) {
+    omx_port_t *in = &t->port[0], *out = &t->port[1];
+    const uint32_t rate = (uint32_t)(((uint64_t)told_1000 << 16) / 1000u), bits = (uint32_t)((uint64_t)c->bitrate * told_1000 / c->rate_1000);
+    if (port_get(t, 0)) { *why = "the encoder's ports are gone"; return -1; }
+    in->count += more;
+    in->v.w = (uint32_t)c->w; in->v.h = (uint32_t)c->h;
+    in->v.stride = (c->w + 1023) & ~1023; in->v.slice = (uint32_t)c->h;     /* 1024: the JPEG sibling's, N3 */
+    in->v.color = OMX_COLOR_NV12; in->v.coding = 0; in->v.rate_q16 = rate;
+    const uint32_t need = (uint32_t)in->v.stride * in->v.slice * 3u / 2u;
+    if (in->bytes < need) in->bytes = need;
+    int32_t r = t->comp->set(t->comp, OMX_IX_PORT, in);
+    TALK("input port set: 0x%x", (unsigned)r);
+    if (r || port_get(t, 1)) { *why = "the encoder does not take this picture size"; return -1; }
+    out->v.w = (uint32_t)c->w; out->v.h = (uint32_t)c->h; out->v.coding = t->hevc ? OMX_CODING_HEVC : OMX_CODING_AVC; out->v.color = 0;
+    out->v.bitrate = bits; out->v.rate_q16 = rate;
+    if (out->bytes < 1u << 20) out->bytes = 1u << 20;
+    r = t->comp->set(t->comp, OMX_IX_PORT, out);
+    TALK("output port set: 0x%x", (unsigned)r);
+    if (r) { *why = "the encoder does not take this rate"; return -1; }
+    t->told_1000 = told_1000;
+    return 0;
+}
+
 static int begin_codec(void **e, const venc_cfg_t *c, int hevc, const char **why) {
     omx_t *t = calloc(1, sizeof *t);
     *e = t;
@@ -162,6 +207,7 @@ static int begin_codec(void **e, const venc_cfg_t *c, int hevc, const char **why
     if (!t) FAIL("no memory");
     t->c = *c;
     t->hevc = hevc;
+    t->cpu0 = us_of(CLOCK_PROCESS_CPUTIME_ID);
     pthread_mutex_init(&t->mu, NULL); pthread_cond_init(&t->cv, NULL);
     if (!(t->core = core(why))) return -1;
     int32_t r = t->core->init();
@@ -184,23 +230,12 @@ static int begin_codec(void **e, const venc_cfg_t *c, int hevc, const char **why
 
     if (port_get(t, 0) || port_get(t, 1) || t->port[0].dir != 0 || t->port[1].dir != 1 || t->port[0].domain != 1 || t->port[1].domain != 1)
         FAIL("the H.264 encoder's ports are not as expected");
-    const uint32_t rate = (uint32_t)(((uint64_t)c->rate_1000 << 16) / 1000u);
     omx_port_t *in = &t->port[0], *out = &t->port[1];
-    in->v.w = (uint32_t)c->w; in->v.h = (uint32_t)c->h;
-    in->v.stride = (c->w + 1023) & ~1023; in->v.slice = (uint32_t)c->h;     /* 1024: the JPEG sibling's, N3 */
-    in->v.color = OMX_COLOR_NV12; in->v.coding = 0; in->v.rate_q16 = rate;
-    const uint32_t need = (uint32_t)in->v.stride * in->v.slice * 3u / 2u;
-    if (in->bytes < need) in->bytes = need;
-    r = o->set(t->comp, OMX_IX_PORT, in);
-    TALK("input port set: 0x%x", (unsigned)r);
-    if (r || port_get(t, 1)) FAIL("the H.264 encoder does not take this picture size");
-    out->v.w = (uint32_t)c->w; out->v.h = (uint32_t)c->h; out->v.coding = hevc ? OMX_CODING_HEVC : OMX_CODING_AVC; out->v.color = 0;
-    out->v.bitrate = c->bitrate; out->v.rate_q16 = rate;
-    if (out->bytes < 1u << 20) out->bytes = 1u << 20;
-    r = o->set(t->comp, OMX_IX_PORT, out);
-    TALK("output port set: 0x%x", (unsigned)r);
-    if (r) FAIL("the encoder does not take this rate");
-    omx_bitrate_t b = { sizeof b, OMX_VERSION, 1, OMX_RATE_VARIABLE, c->bitrate };
+    /* The encoder's clock goes by the rate it is told: 60 a second 200 MHz and 9.9 ms a picture, 120 280 MHz and 6.1 ms (720p,
+     * Goggles 3, 2026-12-30); 240 is refused. The file has its own times. A second input buffer keeps it busy while we copy */
+    const uint32_t fast = c->rate_1000 >= 120000u ? c->rate_1000 : c->rate_1000 > 60000u ? 120000u : 2u * c->rate_1000;
+    if (ports(t, c, fast, 1, why) < 0 && ports(t, c, fast, 0, why) < 0 && ports(t, c, c->rate_1000, 0, why) < 0) return -1;
+    omx_bitrate_t b = { sizeof b, OMX_VERSION, 1, OMX_RATE_VARIABLE, out->v.bitrate };
     r = o->set(t->comp, OMX_IX_BITRATE, &b);                   /* the rate is in the port too: these two may be refused */
     TALK("bitrate set: 0x%x", (unsigned)r);
     if (!hevc) {
@@ -265,35 +300,47 @@ static int hevc_has_vcl(const uint8_t *p, size_t n) {
     return 0;
 }
 
-/* One full buffer of the component's to the file; b is ours alone meanwhile */
+static int out(omx_t *t, const uint8_t *p, size_t n) {
+    const uint64_t t0 = us_now();
+    const int r = t->c.out(t->c.user, p, n);
+    t->us_out += us_now() - t0;
+    return r;
+}
+
+/* One full buffer of the component's to the file; b is ours alone meanwhile. Its memory is most likely not cached: whoever
+ * looks for start codes there waits for every byte. So it is copied once, given back, and only the copy is looked at */
 static int take(omx_t *t, omx_buf_t *b, const char **why) {
-    const uint8_t *p = b->data + b->offset;
-    size_t n = b->filled;
+    const size_t n = b->filled;
+    const uint32_t flags = b->flags;
     if ((uint64_t)b->offset + b->filled > b->room) FAIL("the encoder gave more than it has room for");
-    if (b->flags & OMX_FLAG_EOS) t->eos = 1;
-    if (t->given <= 2) TALK("out: %zu bytes, flags 0x%x, at %lld us", n, b->flags, (long long)b->t_us);
+    if (flags & OMX_FLAG_EOS) t->eos = 1;
+    if (t->given <= 2) TALK("out: %zu bytes, flags 0x%x, at %lld us", n, flags, (long long)b->t_us);
+    const uint64_t t0 = us_now();
+    uint8_t head[2 * MOV_PS_MAX + 64];
     size_t head_n = 0;
-    const uint8_t *head = b->flags & OMX_FLAG_EXTRA ? extra_head(b, t->hevc, &head_n) : NULL;
-    if (head && t->c.out(t->c.user, head, head_n) < 0) FAIL("the file");
-    if (b->flags & OMX_FLAG_ENDOFFRAME) t->marks_end = 1;
-    if (n && (t->acc_n || (t->marks_end && !(b->flags & (OMX_FLAG_ENDOFFRAME | OMX_FLAG_CONFIG))))) {     /* a piece */
-        if (t->acc_n + n > t->acc_room) {
-            const size_t room = 2 * (t->acc_n + n);
-            uint8_t *q = room > 16u << 20 ? NULL : realloc(t->acc, room);
-            if (!q) FAIL("no memory");
-            t->acc = q; t->acc_room = room;
-        }
-        memcpy(t->acc + t->acc_n, p, n);
-        t->acc_n += n;
-        if (!(b->flags & (OMX_FLAG_ENDOFFRAME | OMX_FLAG_EOS))) n = 0;
-        else { p = t->acc; n = t->acc_n; t->acc_n = 0; }
+    const uint8_t *h = flags & OMX_FLAG_EXTRA ? extra_head(b, t->hevc, &head_n) : NULL;
+    if (h && head_n > sizeof head) FAIL("the encoder's SPS and PPS are too long");
+    if (h) memcpy(head, h, head_n);
+    if (flags & OMX_FLAG_ENDOFFRAME) t->marks_end = 1;
+    const int piece = n && (t->acc_n || (t->marks_end && !(flags & (OMX_FLAG_ENDOFFRAME | OMX_FLAG_CONFIG))));
+    if (t->acc_n + n > t->acc_room) {
+        const size_t room = 2 * (t->acc_n + n);
+        uint8_t *q = room > 16u << 20 ? NULL : realloc(t->acc, room);
+        if (!q) FAIL("no memory");
+        t->acc = q; t->acc_room = room;
     }
-    if (n) {
-        if (t->hevc ? hevc_has_vcl(p, n) : (mov_avc_key(p, n) >= 0)) t->came++;
-        if (t->c.out(t->c.user, p, n) < 0) FAIL("the file");
-    }
+    if (n) memcpy(t->acc + t->acc_n, b->data + b->offset, n);
+    t->acc_n += n; t->out_bytes += n;
     b->filled = 0; b->offset = 0; b->flags = 0;
+    t->us_copy += us_now() - t0;
     if (!t->eos && t->comp->fill(t->comp, b)) FAIL("the encoder takes no buffer");
+    if (h && out(t, head, head_n) < 0) FAIL("the file");
+    if (n && (!piece || (flags & (OMX_FLAG_ENDOFFRAME | OMX_FLAG_EOS)))) {      /* whole */
+        const size_t all = t->acc_n;
+        t->acc_n = 0;
+        if (t->hevc ? hevc_has_vcl(t->acc, all) : (mov_avc_key(t->acc, all) >= 0)) t->came++;
+        if (out(t, t->acc, all) < 0) FAIL("the file");
+    }
     return 0;
 }
 
@@ -321,7 +368,10 @@ static int pump(omx_t *t, int want, const char **why) {
 
 static int picture(void *e, const uint8_t *y, const uint8_t *uv, int stride, const char **why) {
     omx_t *t = e;
+    const uint64_t t0 = us_now(), took = t->us_copy + t->us_out;
     if (pump(t, WANT_INPUT, why) < 0) return -1;
+    const uint64_t t1 = us_now();
+    t->us_wait += t1 - t0 - (t->us_copy + t->us_out - took);   /* without what it did meanwhile */
     pthread_mutex_lock(&t->mu);
     omx_buf_t *b = t->free_in[--t->n_free];
     pthread_mutex_unlock(&t->mu);
@@ -329,8 +379,14 @@ static int picture(void *e, const uint8_t *y, const uint8_t *uv, int stride, con
     for (int l = 0; l < t->c.h; l++) memcpy(b->data + (size_t)l * s, y + (size_t)l * (size_t)stride, (size_t)t->c.w);
     for (int l = 0; l < t->c.h / 2; l++) memcpy(b->data + (slice + (size_t)l) * s, uv + (size_t)l * (size_t)stride, (size_t)t->c.w);
     b->offset = 0; b->filled = (uint32_t)(s * slice * 3u / 2u); b->flags = OMX_FLAG_ENDOFFRAME;
-    b->t_us = (int64_t)(t->given * 1e9 / t->c.rate_1000);
+    b->t_us = (int64_t)(t->given * 1e9 / t->told_1000);
+    const uint64_t t2 = us_now();
+    t->us_in += t2 - t1;
+    pthread_mutex_lock(&t->mu);
+    t->sent[t->n_sent++ % BUFS] = t2;
+    pthread_mutex_unlock(&t->mu);
     if (t->comp->empty(t->comp, b)) FAIL("the H.264 encoder takes no picture");
+    t->us_empty += us_now() - t2;
     t->given++;
     return pump(t, WANT_NOTHING, why);
 }
@@ -342,7 +398,7 @@ static int finish(void *e, const char **why) {
     omx_buf_t *b = t->free_in[--t->n_free];
     pthread_mutex_unlock(&t->mu);
     b->offset = b->filled = 0; b->flags = OMX_FLAG_EOS;
-    b->t_us = (int64_t)(t->given * 1e9 / t->c.rate_1000);
+    b->t_us = (int64_t)(t->given * 1e9 / t->told_1000);
     if (t->comp->empty(t->comp, b)) FAIL("the H.264 encoder takes no end");
     if (pump(t, WANT_ALL, why) < 0) return -1;
     TALK("%u pictures in, %u out", t->given, t->came);

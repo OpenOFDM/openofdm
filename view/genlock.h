@@ -87,7 +87,7 @@ static int gl_match_in = 0;         /* dev.conf lat_match (ultra: on), with the 
 #define GL_LEARN    0.0025      /* the same a second, kept: what the clock itself is off by. Slow, so that it does not swing */
 #define GL_CLOSE    100.0       /* us: further off it is on its way, that says nothing about the clock */
 #define GL_LEARNT   20.0        /* no more than that */
-#define GL_OLD      200e3       /* us: a sync or a picture older than that does not tell where they are now */
+#define GL_OLD      BEAM_OLD    /* us: a sync or a picture older than that does not tell where they are now */
 /* Whether the clock does what it is told (gl_vain): the sync has to go where the clock should have brought it */
 #define GL_TOLD     600.0       /* us that it should have made: twice GL_JUMP, by which a camera's line may be wrong unnoticed */
 #define GL_VAIN     2           /* so many times in a row that it did not */
@@ -564,7 +564,7 @@ static inline double gl_pll_step(genlock_t *g, const beam_t *b, double dt_s) {
 /* The panel is about to be set: where its sync goes is taken from what is known by now */
 static inline void gl_take(genlock_t *g) { g->req = g->would; g->based = 0; }
 
-/* What a row lasts on the panel as it runs now, 0: its 100 Hz. Not by `set`: that says whether the timing is the one
+/* What a row lasts on the panel as it runs now, 0: native. Not by `set`: that says whether the timing is the one
  * wanted, and the panel keeps ours also while it is not (another camera, a wrong rate, in flight) */
 static inline double gl_runs(const genlock_t *g, const beam_t *b) {
     return b->own <= 0.0 ? 0.0 : g->ran > 0.0 ? g->ran : g->h / BEAM_PIXELS;

@@ -104,6 +104,7 @@ static struct {
     double given;                       /* the last one that we gave it */
     int lease;
     volatile int own;                   /* the panel has, or may have, a timing of ours: never leave it so */
+    volatile sig_atomic_t stopped;      /* N3 output temporarily disabled during phase alignment */
     int img_h;                          /* the picture's height, for the plane's place */
     volatile int away;                  /* DJI's camera view has the screen (screen_away): nothing reaches the panel */
     pthread_rwlock_t hw;                /* the plane: held to use it, written to give it up or take it */
@@ -319,11 +320,11 @@ static struct sigaction g_crash_old[sizeof CRASH / sizeof *CRASH];
 static void on_crash(int sig) {
     vfp_snap_crash();                   /* restore VOP0 FMT3/FMT4 first (async-signal-safe) */
     panel_clock_crash();                /* first: what follows may hang */
-    if (S.own && S.disp) {
+    if ((S.own || S.stopped) && S.disp) {
         S.own = 0;
         signal(SIGALRM, SIG_DFL);
         alarm(2);                       /* DJI's library may hang here: then we are gone all the same */
-        (void)mode_set(TG_PANEL_FIXED ? S.mode : MODE_PANEL);     /* a fixed panel: its own mode */
+        if (!S.stopped) (void)mode_set(TG_PANEL_FIXED ? S.mode : MODE_PANEL);
         (void)H.output(S.disp, 1);
     }
     vfp_snap_crash();
@@ -346,7 +347,10 @@ static void crash_guard(void) {
 static void fixed_open(void) {
     uint32_t w[64] = { 0 };
     S.mode = TG_PANEL_OWN_MODE;
-    if (H.timing_get(S.disp, w)) return;
+    if (H.timing_get(S.disp, w)) {
+        fprintf(stderr, "screen: fixed panel timing unavailable\n");
+        return;
+    }
     if (memcmp(w, NTSC, sizeof NTSC)) {
         H.output(S.disp, 0);
         const int r = mode_set(S.mode), on = screen_start();
@@ -364,7 +368,13 @@ static void timing_open(void) {
     crash_guard();
     uint32_t w[64] = { 0 };
     S.h = S.v = 0;
-    if (TG_PANEL_FIXED) { fixed_open(); return; }
+    if (TG_PANEL_FIXED) {
+        fixed_open();
+        screen_rhythm(0.0);
+        fprintf(stderr, "screen: N3 native timing %d kHz %dx%d blank=%d row=%.3fus period=%.3fus confirmed=%d\n",
+                TG_PANEL_KHZ, TG_PANEL_H, TG_PANEL_V, TG_PANEL_BLANK, BEAM_ROW, BEAM_PERIOD, S.h != 0);
+        return;
+    }
     S.mode = H.mode_get(S.disp, w) || w[0] == MODE_OWN ? MODE_PANEL : w[0];
     if (w[0] == MODE_OWN) {
         fprintf(stderr, "screen: resetting panel from MODE_OWN to 100 Hz: %d\n", mode_set(MODE_PANEL));
@@ -388,6 +398,18 @@ static void timing_open(void) {
 
 int screen_timing(int *h, int *v) { *h = S.h; *v = S.v; return S.h ? 0 : -1; }
 
+int screen_native(void) {
+    uint32_t w[64] = {0};
+    return TG_PANEL_FIXED && S.h == TG_PANEL_H && S.v == TG_PANEL_V &&
+           !H.timing_get(S.disp, w) && !memcmp(w, NTSC, sizeof NTSC);
+}
+
+int screen_stop_native(void) {
+    if (!screen_native() || H.wait_sync(S.disp)) return -1;
+    S.stopped = 1;
+    return H.output(S.disp, 0) ? -1 : 0;
+}
+
 int screen_stop(int h, int v, int pal) {
     if (TG_PANEL_FIXED) {       /* one timing, the modes are DJI's */
         H.wait_sync(S.disp);
@@ -410,6 +432,7 @@ int screen_start(void) {
     int r = -1;
     for (int i = 0; i < 5 && (r = H.output(S.disp, 1)) != 0; i++) usleep(2000);
     if (r) fprintf(stderr, "screen: the panel does not start again: %d\n", r);
+    else S.stopped = 0;
     return r ? -1 : 0;
 }
 
@@ -610,7 +633,7 @@ int screen_vsync(void) { return H.wait_sync(S.disp) ? -1 : 0; }
 
 int screen_is_ours(void) { return S.own; }
 
-int screen_refresh(void) { return S.own && S.beam.own > 0.0 ? (int)(S.beam.own + 0.5) : 10000; }
+int screen_refresh(void) { return S.own && S.beam.own > 0.0 ? (int)(S.beam.own + 0.5) : (int)(BEAM_PERIOD + 0.5); }
 
 int screen_tick(void) {
     uint64_t at[2];

@@ -104,6 +104,19 @@ static void stop(int refresh) { ofdm_record_press(OFDM_RECORD_BY_QUICK_BAR, 0); 
 
 int main(void)
 {
+    H = &HOST;
+    R.get = rm_get; R.start = rm_start; R.stop = rm_stop; R.state = rm_state;
+    E.get = p_get; E.set = p_set;
+    memcpy(g_rm + RM_HANDLE, &(void *){ g_rm }, sizeof(void *));
+
+    if (TG_PANEL_FIXED) {
+        /* Even with an old rec_all=1 setting the N3 should only report its native cadence. */
+        steps(4, 1, 16667); record(16667);
+        CHECK(!wants_all() && !g_gets && !g_sets && SLOT(2 * 16667e-6));
+        stop(16667);
+        puts(fails ? "record N3: FAILED" : "record N3: all passed");
+        return fails != 0;
+    }
     static const uint32_t LOOP[4] = { 0xb9427268, 0x71000d1f, 0x540001c0, 0x7100051f };
     const uint64_t A = HEAP + 0x4320, B = HEAP + 0x180010;
     char p[128];
@@ -117,11 +130,6 @@ int main(void)
     mem_at(0x4fffff, "", 1);
     mem_at(LIB + WB_LOOP, LOOP, sizeof LOOP);
     object(A, WB_SECOND, 1);
-
-    H = &HOST;
-    R.get = rm_get; R.start = rm_start; R.stop = rm_stop; R.state = rm_state;
-    E.get = p_get; E.set = p_set;
-    memcpy(g_rm + RM_HANDLE, &(void *){ g_rm }, sizeof(void *));
 
     /* ---- the setting off: DJI's service is not even asked ---- */
     g_set = "0"; steps(30, 1, 10000); record(10000); stop(10000); record(16667); stop(16667); CHECK(!g_gets && !g_sets && type_at(A) == WB_SECOND);

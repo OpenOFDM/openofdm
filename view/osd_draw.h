@@ -8,6 +8,7 @@
 #include "ofdm_datalink.h"
 #include "osd_font.h"
 #include "osd_look.h"
+#include "osd_place.h"
 #include "osd_text.h"
 #include "rec_switch.h"
 
@@ -24,13 +25,15 @@ static inline int osd_shows(uint16_t v) {
 }
 
 /* What is not shown is taken out of a copy of the grid that is for the screen only: the sign and digit of the pilot's
- * record switch (rec_switch.h), and what osd.conf hides. Recordings (.cells) and the switch itself have the grid as it came */
+ * record switch (rec_switch.h), and what osd.conf hides; what has a place of its own goes there. Recordings (.cells) and the switch itself have the grid as it came */
 static inline void osd_prepare(ofdm_osd_t *o, int no_switch, const osd_look_t *l) {
     for (int r = 0; no_switch && r < o->rows && r < OFDM_OSD_ROWS; r++)
         for (int c = 0; c < o->cols && c < OFDM_OSD_COLS; c++)
             if (rec_switch_at(o, r, c)) o->cell[r][c] = o->cell[r][c + 1] = 0;
-    const unsigned hide = osd_fc_bf(osd_fc_of(o->status, o->have_status)) ? l->hide : 0u;
+    const int bf = osd_fc_bf(osd_fc_of(o->status, o->have_status));
+    const unsigned hide = bf ? l->hide : 0u;
     if (hide || l->areas) osd_filter(o, hide, l->areas);
+    if (bf) osd_place_apply(o, l->place);
 }
 
 /* Only rows top..top+n of a w x h picture, y = the first of them; y NULL: is there anything to draw?

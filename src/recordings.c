@@ -302,6 +302,10 @@ static int convert(tg_ui *ui, page_t *p) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);                      /* never on without its page */
 #endif
         if (getppid() != me) _exit(1);
+        char log[300];                                         /* its lines into the mod's log, whoever opened this page */
+        snprintf(log, sizeof log, "%s/%s", run && *run ? run : "/tmp", TG_OPEN_OFDM_LOG_FILE);
+        const int lfd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (lfd >= 0) dup2(lfd, 2);
         execl(ofdm_view_bin(bin, sizeof bin), "open_ofdm_view", "convert", "--file", file, "--dir", folder(), "--backend", p->how, (char *)NULL);
         _exit(127);
     }

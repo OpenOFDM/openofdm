@@ -18,6 +18,7 @@
 #include <time.h>
 
 #define LOOK_MS 2000                    /* between two looks at battery, card, heat; DJI's file must have grown meanwhile */
+#define LOG_MS  10000                   /* between two lines in the log */
 
 static volatile int g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
@@ -28,6 +29,7 @@ typedef struct {
     const char *kind;
     int64_t  looked;
     int      waits;
+    struct { int64_t at; uint32_t pictures; uint64_t all, idle, own; } log;      /* at the last line */
 } run_t;
 
 static int64_t ms_now(void) {
@@ -45,6 +47,25 @@ static void tell(const run_t *r, const char *state, int percent, int left, const
     if (fclose(f) == 0) rename(tmp, r->state);
 }
 
+/* How fast it went since the last line, and what may have slowed it: heat, or others on the processor */
+static void log_line(run_t *r, const conv_now_t *n, int64_t t) {
+    unsigned long long v[8] = { 0 };
+    FILE *f = fopen("/proc/stat", "re");
+    if (f) { if (fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) != 8) memset(v, 0, sizeof v); fclose(f); }
+    struct timespec c;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
+    __typeof__(r->log) now = { .at = t, .pictures = n->pictures + n->repeated, .idle = v[3] + v[4], .own = (uint64_t)c.tv_sec * 1000u + (uint64_t)c.tv_nsec / 1000000u };
+    for (int i = 0; i < 8; i++) now.all += v[i];
+    if (r->log.at) {
+        const double ms = (double)(now.at - r->log.at), all = (double)(now.all - r->log.all);
+        const uint32_t k = now.pictures - r->log.pictures;
+        fprintf(stderr, "convert: %3.0f s, %.0f %%, %u pictures, %.1f ms each; %d degrees, battery %d %%; processor %.0f %% busy, we %.2f cores%s\n", n->seconds,
+                n->bytes_all ? 100.0 * (double)n->bytes / (double)n->bytes_all : 0.0, now.pictures, k ? ms / k : 0.0, r->g.degrees, r->g.battery,
+                all > 0 ? 100.0 - 100.0 * (double)(now.idle - r->log.idle) / all : 0.0, (double)(now.own - r->log.own) / ms, r->waits ? "; cooling down" : "");
+    }
+    r->log = now;
+}
+
 static int look(void *user, const conv_now_t *n, const char **why) {
     run_t *r = user;
     const int64_t t = ms_now();
@@ -52,6 +73,7 @@ static int look(void *user, const conv_now_t *n, const char **why) {
         const char *no = guard_still(&r->g, &r->waits);
         r->looked = t;
         if (no) { *why = no; return CONV_STOP; }
+        if (!r->log.at || t - r->log.at >= LOG_MS) log_line(r, n, t);
     }
     const double part = n->bytes_all ? (double)n->bytes / (double)n->bytes_all : 0.0;
     const int left = part > 0.01 ? (int)(n->seconds * (1.0 - part) / part + 0.5) : -1;
@@ -122,14 +144,15 @@ int convert_main(int argc, char **argv) {
         if (swept) fprintf(stderr, "convert: %d unfinished video files of before deleted\n", swept);
         ofdm_settings_t set;
         ofdm_settings_read(cfg, &set);
-        if (osd < 0) osd = set.osd;
+        if (osd < 0) osd = set.osd ? 1 : -1;
         if (hide < 0) hide = set.conceal;
         for (int e = 0; e < 2 && enc[e]; e++) {
             const int avc = enc[e]->codec != MOV_JPEG;
             r.kind = avc ? "MP4" : "MOV";
             snprintf(r.file, sizeof r.file, "OFDM_%04d.cells", number);
             r.g = (guard_t){ .run_dir = run, .analog_dir = TG_PATH_ANALOG_DIR, .battery_log = TG_PATH_BLACKBOX_LOG,
-                             .thermal = "/sys/class/thermal", .dcim = CELLS_CARD "/DCIM", .out = dir, .settle_ms = LOOK_MS / 2 };
+                             .thermal = "/sys/class/thermal",
+                             .sensors = "/sys/devices/platform/soc/f8100000.apb/f8046000.omc", .dcim = CELLS_CARD "/DCIM", .out = dir, .settle_ms = LOOK_MS / 2 };
             tell(&r, "run", 0, -1, NULL);
             /* from the recording's own size: measured 0.70 of it for JPEG at quality 85, 0.2 for H.264 at venc_bitrate() */
             if ((why = guard_begin(&r.g, avc ? me->bytes * 3 / 10 : me->bytes * 8 / 10))) break;
