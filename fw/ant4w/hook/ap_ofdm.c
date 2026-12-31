@@ -2013,8 +2013,11 @@ static int s2_demod_lock_and_gather_bank(volatile struct s2_dsp_rpc_mbox *mb, ui
     } else {
         (void)s2_ofdm_demod_detect_shift(&g_ofdm_dem, (const int16_t *)(uintptr_t)DEM_SRAM_LOCK_Y0, lock_ffts);
     }
-    /* Sync newly detected `sh` into CP MRC engine before first bank ingest */
+    /* Sync newly detected `sh` into CP MRC engine before first bank ingest.
+     * s2_cp_mrc_send_reset() zeroes g_ap_cp_gpre_next, so advance past bm->gpre_slot (which we gather
+     * into below) so the next bank never overwrites GPRE(bm->gpre_slot) while AP/CP still read it! */
     s2_cp_mrc_send_reset(ants);
+    g_ap_cp_gpre_next = (bm->gpre_slot + 1u < S2_DEM_GPRE_SLOTS) ? (bm->gpre_slot + 1u) : 0u;
     *ap_cyc_io += cm7_cycles() - ta;
 
     uint32_t td = cm7_cycles();
@@ -4005,7 +4008,35 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
 #ifdef S2_ULTRA_EARLY
                 if (ultra_chunk) {
                     if (k >= 1u && prev_slot < n_slots) {
-                        if (s2_demod_kick_rot_slice(mb, prev_b)) early_slot = prev_slot;
+                        if (s2_demod_kick_rot_slice(mb, prev_b)) {
+                            early_slot = prev_slot;
+                        } else {
+                            /* Unlocked chunk (has_mrc==0): AP already wrote valid unlocked headers to tx_buf[prev_slot]
+                             * and no DSP ROT_SLICE is needed; stream over USB so host never hits stream timeout (#245). */
+                            const uint32_t u_wait_u = 120u * 416u;
+                            uint32_t t_u0 = cm7_cycles();
+                            while (g_usb.ep1_in_busy && g_usb.configured &&
+                                   (uint32_t)(cm7_cycles() - t_u0) < u_wait_u) {
+                                (void)s2_dwc3_poll(&g_usb);
+                            }
+                            if (!g_usb.configured) {
+                                stream_err = -2;
+                                break;
+                            }
+                            if (!g_usb.ep1_in_busy) {
+                                dma_slot = 4u;
+                                cm7_dsb();
+                                if (s2_dwc3_bulk_tx_start(&g_usb, tx_buf[prev_slot], tx_chunk_sz) != 0) {
+                                    stream_err = -1;
+                                    break;
+                                }
+                                dma_slot = prev_slot;
+                                sent_chunks++;
+                            } else {
+                                usb_drops++;
+                                g_dem_skip_note |= S2_OFDM_SYM_FLAG_SKIP;
+                            }
+                        }
                     }
                 } else
 #endif
@@ -4060,10 +4091,12 @@ static void handle_usb_cmd(const struct s2_usb_cmd *c)
             const int shift_wrong = super_end
                 ? s2_keep_chunk(&kp, good_32, !do_auto_fe || fe.cp_coh_q10 >= cp_lock_thr)
                 : 0;
-            if (good_k >= (ultra_chunk ? 1u : fast_chunk ? 2u : 4u)) {
-                no_good_chunks = 0u;
-            } else if (super_end && no_good_chunks < 60000u) {
-                no_good_chunks++;
+            if (super_end) {
+                if (good_32 >= 4u) {
+                    no_good_chunks = 0u;
+                } else if (no_good_chunks < 60000u) {
+                    no_good_chunks++;
+                }
             }
             int ck_restarted = 0;
             const int ck_was_lapped = ring_lapped;
