@@ -161,6 +161,7 @@ static int g_rec_dirty;                                   /* the key changed it:
 static int g_rec_hold;                                    /* G3, Switch or button (Start recording): OK held REC_HOLD_US starts or stops it */
 #define REC_HOLD_US 2000000u
 static const char *run_path(char *out, size_t n, const char *name);
+#if TG_CAPS_REC_KEY
 /* 1: recorder running or waiting, 0: idle, -1: recorder file not present (standalone viewer) */
 static int rec_word_running(void) {
     char rec[300];
@@ -169,6 +170,7 @@ static int rec_word_running(void) {
     const int was = word_read(rec);
     return was == REC_RUNS || was == REC_WAITS || was == REC_CELLS;
 }
+#endif
 /* The recorder is the UI's (src/record.c): it takes the file away and does what its Record button would */
 static void rec_hold_fire(void) {
     char press[300], rec[300];
@@ -771,11 +773,15 @@ static const char *hud_mode_tag(int id) {     /* four letters: 540p60 and 540p90
 static int rec_ctl_tick(int locked, const ofdm_osd_t *osd) {
     const int sw_on = __atomic_load_n(&g_rec_by_osd, __ATOMIC_RELAXED);
     const int sw_read = (sw_on && locked && osd) ? rec_switch_read(osd) : -1;
+#if TG_CAPS_REC_KEY
     const int running = rec_word_running();
+#endif
     int dirty = __atomic_exchange_n(&g_rec_dirty, 0, __ATOMIC_RELAXED);
     int sw_changed = 0, sw_is = -1, self_stopped = 0, hud_sw = -1;
     pthread_mutex_lock(&g_rec_mu);
+#if TG_CAPS_REC_KEY
     if (rec_ctl_sync(&g_rec_ctl, running)) { self_stopped = 1; dirty = 1; }
+#endif
     if (rec_ctl_switch(&g_rec_ctl, sw_on, sw_read, 3, &sw_changed)) dirty = 1;
     sw_is = g_rec_ctl.sw.is;
     hud_sw = rec_ctl_hud_sw(&g_rec_ctl);
