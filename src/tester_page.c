@@ -33,7 +33,6 @@ static const trow_t ROW[] = {
     { "Logs in race modes",     "Off: DSP race and ultra write no log at all",              "race_log", 1, 0 },
     { "Goggles health log",     "Battery, temperatures, fan and CPU every 30 s",            "health_log", 0, 1 },
     { "IQ server on Wi-Fi",     "Logs and status to the tester app over Wi-Fi",            "iq_net", 0, 0 },
-    { "Stream IQ while watching", "Raw samples too: watches with the E3T engine, slower",   "iq_live", 1, 0 },
     { "Phone over USB-C",       "The tester app on a USB-C to USB-C cable. Off: DJI's link", "usb_aoa", 0, 0 },
 };
 #define NROW ((int)(sizeof ROW / sizeof ROW[0]))

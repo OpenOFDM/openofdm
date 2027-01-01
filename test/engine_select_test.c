@@ -11,10 +11,12 @@
 static int fails;
 /* The weights without dev.conf: Faster; on the Goggles N3 (-DTG_TUNE_LAYOUT=2 in the generated header) Steadier (short) */
 #if defined(TG_TUNE_LAYOUT) && TG_TUNE_LAYOUT == 2
+#define LEGACY_ENGINE DSP4
 #define DEFAULT_AP "ap_ofdm4s8.bin"
 #define DEFAULT_CP "cp_ofdm4s8.bin"
 #define DEFAULT_WEIGHTS(s) ((s).steady == 2 && !(s).follow && !(s).follow_fix)
 #else
+#define LEGACY_ENGINE E3T
 #define DEFAULT_AP "ap_ofdm4f2.bin"
 #define DEFAULT_CP "cp_ofdm4g2.bin"
 #define DEFAULT_WEIGHTS(s) (!(s).steady && (s).follow && (s).follow_fast && !(s).follow_fix)
@@ -71,7 +73,7 @@ int main(void) {
     s = with("hold=something else\n");       CHECK(s.hold == 8);
     s = with("hold=Last picture 10 s\n");    CHECK(s.hold == 8);      /* (a value of the first draft) */
     s = with("osd=1\n");                    CHECK(s.read && s.engine == DSP4);      /* saved by an older version */
-    s = with("engine=E3T\n");               CHECK(s.engine == E3T && !s.follow);
+    s = with("engine=E3T\n");               CHECK(s.engine == LEGACY_ENGINE && !s.follow);
     s = with("engine=DSP (recommended)\n"); CHECK(s.engine == DSP4 && DEFAULT_WEIGHTS(s));
     CHECK(!s.bits16 && !ofdm_dsp4_bits16(&s));
     /* the 16-bit engine: the same but for the firmware, and only with the settings it has images for */
@@ -93,7 +95,7 @@ int main(void) {
     s = with("engine=DSP 4 antennas (upstream)\n"); CHECK(s.engine == DSP4);
     s = with("engine=\n");                  CHECK(s.engine == DSP4);
     s = with("engine=E3T\nweights=Off\nrx_log=1\npair=1\nc2d=4 strips\ngain=20\n");     /* left in the file: nothing */
-    CHECK(s.engine == E3T && !s.rx_log && !s.pair && !s.c2d);
+    CHECK(s.engine == LEGACY_ENGINE && !s.rx_log && !s.pair && !s.c2d);
     s = with("weights=Off\n");              CHECK(s.engine == DSP4 && DEFAULT_WEIGHTS(s));
     /* dev.conf picks the others, and wins over the menu */
     s = dev("engine=DSP\n");                CHECK(s.dev && s.engine == DSP && !s.follow);
@@ -107,7 +109,7 @@ int main(void) {
     s = dev("engine=DSP 4 antennas (upstream)\n"); CHECK(s.engine == DSP4U && !s.follow);
     CHECK(ofdm_engine_pick(-1, 0, &s) == DSP4U && ofdm_engine_pick(-1, 1, &s) == E3T && ofdm_engine_pick(DSP4, 0, &s) == DSP4);
     s = dev("engine=DSP 3 antennas\n");     CHECK(s.engine == DSP4);
-    s = dev("engine=E3T\n");                CHECK(s.engine == E3T);
+    s = dev("engine=E3T\n");                CHECK(s.engine == LEGACY_ENGINE);
     s = dev("testmode=1\n");                CHECK(s.testmode && s.engine == DSP4);
     /* race: off as released; the engine "DSP race" / "DSP ultra" turns its switches on, a dev.conf key of each still wins */
     CHECK(!with("").race && !with("").panel_90 && !with("").panel_rows && !with("").direct && !with("").pll_lock && !with("").inline_row);
@@ -174,7 +176,11 @@ int main(void) {
         { "weights=Steadier (short) + corrected\nrx_log=1\n", "ap_ofdm4s8hl.bin", "cp_ofdm4s8.bin" },
         { "steady=2\nfollow_fix=1\n", "ap_ofdm4s8h.bin", "cp_ofdm4s8.bin" },
         { "weights=nonsense\n", NULL, NULL },
+#if TG_TUNE_LAYOUT == 2
+        { "engine=E3T\n", DEFAULT_AP, DEFAULT_CP },
+#else
         { "engine=E3T\n", NULL, NULL },
+#endif
     };
     for (unsigned i = 0; i < sizeof k_img / sizeof k_img[0]; i++) {
         const char *ap = "x", *cp = "x";
@@ -197,11 +203,18 @@ int main(void) {
         if (f) { fputs("on=1\n", f); fclose(f); }
         ofdm_settings_sparkle_path = "engine_select_test.sparkle";
         s = with("broken=Hide rows\n");   CHECK(s.sparkle && s.conceal == 2);
-        s = with("engine=E3T\n");         CHECK(s.sparkle && s.hide && !s.conceal);
+        s = with("engine=E3T\n");         CHECK(s.sparkle && (LEGACY_ENGINE == DSP4 ? s.conceal == 1 : s.hide && !s.conceal));
         ofdm_settings_sparkle_path = NULL;
         remove("engine_select_test.sparkle");
     }
     s = dev("hide=1\nconceal=0\n");       CHECK(s.hide && !s.conceal);   /* a file of before, now dev.conf */
+#if TG_TUNE_LAYOUT == 2
+    /* Old configurations must select DSP with its own weights and cleanup. */
+    s = with("engine=E3T\niq_live=1\nbroken=Hide rows\n");
+    CHECK(s.engine == DSP4 && DEFAULT_WEIGHTS(s) && !s.iq_live && s.conceal == 2);
+    s = dev("engine=E3T\niq_live=1\n");
+    CHECK(s.engine == DSP4 && !s.iq_live && s.conceal == 1);
+#else
     /* E3T: Hide and Hide rows soften, as E3T could not be flown with them */
     s = with("engine=E3T\n");                        CHECK(s.hide && !s.conceal);
     s = with("engine=E3T\nbroken=Hide\n");          CHECK(s.hide && !s.conceal);
@@ -210,6 +223,7 @@ int main(void) {
     s = with("engine=E3T\nbroken=Show\n");          CHECK(!s.hide && !s.conceal);
     s = with("engine=E3T\nbroken=Soften\n");        CHECK(s.hide && !s.conceal);
     s = both("broken=Hide\n", "engine=E3T\n");      CHECK(s.engine == E3T && s.hide && !s.conceal);
+#endif
     /* Warnings bring Signal lost */
     s = with("warnings=Off\n");                CHECK(!s.warnings && !s.lost);
     s = with("warnings=Recording too\n");      CHECK(s.warnings == 2 && s.lost);
@@ -246,7 +260,7 @@ int main(void) {
     ofdm_settings_read("there/is/no/such.conf", &s);
     CHECK(!s.iq_rec && s.iq_ant == -1 && s.iq_gain == OFDM_IQ_GAIN_AUTO && s.iq_ram_mb == 0 && s.iq_bits == 8);
     s = with("engine=IQ recorder\n");         CHECK(!s.iq_rec && s.engine == DSP4);
-    s = with("engine=E3T\n");                 CHECK(!s.iq_rec && s.engine == E3T);
+    s = with("engine=E3T\n");                 CHECK(!s.iq_rec && s.engine == LEGACY_ENGINE);
     s = both("engine=DSP (recommended)\n", "iq_rec=1\n"); CHECK(s.iq_rec && s.engine == E3T);
     s = both("engine=IQ recorder\n", "iq_rec=0\n");       CHECK(!s.iq_rec);
     s = both("", "engine=IQ recorder\n");     CHECK(s.iq_rec && s.engine == E3T);

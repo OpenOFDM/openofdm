@@ -7,7 +7,7 @@
  *
  * Keys: the tab bar has the focus first. LEFT and RIGHT there change the tab, DOWN or OK go into its rows; in the rows LEFT
  * and RIGHT change the value, UP from the first row and BACK go back to the tabs, BACK there closes.
- * A value is stored when the joystick has rested for STORE_MS, or the row is left: going past "DSP race" to "E3T" does not
+ * A value is stored when the joystick has rested for STORE_MS, or the row is left: going past "DSP race" to "DSP ultra" does not
  * restart the decoder three times.
  */
 #ifndef _GNU_SOURCE
@@ -28,7 +28,7 @@
 #define VALUES   16
 
 /* When a row is shown */
-enum { ADV = 1, E3T = 2, MATCH = 4, OSD = 8, HUD = 16, RX34 = 32, G3 = 64, DSP = 128, REC = 256, LEGACY_SYNC = 512 };
+enum { ADV = 1, MATCH = 4, OSD = 8, HUD = 16, G3 = 64, REC = 256, LEGACY_SYNC = 512 };
 /* What a row without a key opens */
 enum { GO_NONE, GO_PICTURE, GO_OSD, GO_RECORDINGS, GO_LOGS, GO_IQ };
 
@@ -40,20 +40,17 @@ static const srow_t PICTURE[] = {
     { "look",   "Look", "The picture's colours. Natural is as received. Custom is what you set under Adjust colours.", 0, 0 },
     { NULL,     "Adjust colours", "Brightness, contrast, saturation, gamma and warmth.", 0, GO_PICTURE },
     { "aspect", "Shape", "Native shows every pixel 1:1 in the middle, 1.5 to 3 ms later. Camera aspect ratio adds side bars for 4:3 cameras and the 540 modes.", 0, 0 },
-    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Hide (cells) is a test. E3T: no Hide.", ADV, 0 },
+    { "broken", "Glitch cleanup", "Broken blocks: Soften blurs them, Hide fills them from the last pictures, Hide rows takes whole rows. Hide (cells) is a test.", ADV, 0 },
     { "sparkle", "Sparkle filter", "Paints over single white, black or coloured specks, from the picture around them. Works together with Glitch cleanup. Tip: it does not remove bands, and leaves a very broken picture as it came.", 0, 0 },
 };
 static const srow_t RADIO[] = {
-    { "engine",     "Engine", "DSP: lowest latency, for most flights. E3T: about 10 ms later, for 540p60. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
-    { "side_ant",   "Antennas", "The two in the middle are always in use. Left and right use the fold-out antenna or the one in the forehead pad. From the next channel you open.", ADV | G3 | DSP, 0 },
+    { "engine",     "Engine", "DSP: lowest latency, for most flights. Tests, with Advanced settings: 16-bit with finer samples; race and ultra with still lower latency. The picture is gone for some seconds: never change it in flight.", 0, 0 },
+    { "side_ant",   "Antennas", "The two in the middle are always in use. Left and right use the fold-out antenna or the one in the forehead pad. From the next channel you open.", ADV | G3, 0 },
     { "video_mode", "Video mode", "Auto follows the video transmitter. A fixed mode starts sooner.", 0, 0 },
     { "hold",       "On signal loss", "How long the last picture stays with SIGNAL LOST while the goggles search. Then the search page.", 0, 0 },
     { "at_start",   "Resume last channel", "Opens the last channel when the goggles start. Not while Analog has the radio.", 0, 0 },
     { "scan_open",  "Open what the scan finds", "Opens the channel at once when the scan finds a single transmitter.", ADV, 0 },
     { "band",       "RF band", "Auto detects Wide (720p60, 540p90, 1080p30) or Narrow (540p60).", ADV, 0 },
-    { "diversity",  "E3T antennas", "Only for E3T. Quad: always the strongest of four antennas. Single: the one that was strongest at the start.", ADV | E3T, 0 },
-    { "rx",         "E3T receiver", "Flown: most flights so far. v3: new gain control, not flown. v4: holds on through short fades.", ADV | E3T, 0 },
-    { "dc_frame",   "DC per radio frame", "Takes the DC offset out in every radio frame, for weak signals.", ADV | E3T | RX34, 0 },
 };
 static const srow_t OSDHUD[] = {
     { "osd",      "OSD", "What your flight controller draws: battery, timer, warnings.", 0, 0 },
@@ -84,7 +81,7 @@ static const srow_t DISPLAY[] = {
 #if TG_PANEL_FIXED
     { "match",        "Align on start", "Bench test with Early display at 60 fps. Briefly blanks the LCD to target 3.7 ms.", 0, 0 },
     { "panel_follow", "Follow camera", "After alignment, adjust the N3 pixel clock to correct drift. Bench test only.", MATCH, 0 },
-    { "manual_sync",  "Manual resync", "For E3T, race and ultra. Hold RIGHT for 2 seconds on the ground, then release.", MATCH | LEGACY_SYNC, 0 },
+    { "manual_sync",  "Manual resync", "For race and ultra. Hold RIGHT for 2 seconds on the ground, then release.", MATCH | LEGACY_SYNC, 0 },
     { "sync_offset",  "Show sync offset", "Estimated offset from the target on the fixed 60 Hz panel. Positive means late. Requires Early display.", 0, 0 },
 #else
     { "match",        "Panel at camera rate", "The panel runs at the camera's rate: about 6 ms sooner. Black for a moment when it is set.", 0, 0 },
@@ -131,9 +128,6 @@ static const char *val(const set_t *s, const char *key) {
 }
 static int shown(const set_t *s, int when) {
     if (when & ADV && (!val(s, "ui_mode")[0] || !strcmp(val(s, "ui_mode"), "Simple"))) return 0;
-    if (when & E3T && strcmp(val(s, "engine"), "E3T")) return 0;
-    if (when & DSP && !strcmp(val(s, "engine"), "E3T")) return 0;
-    if (when & RX34 && !strcmp(val(s, "rx"), "Flown")) return 0;
     if (when & MATCH && val(s, "match")[0] != '1') return 0;
     if (when & OSD && val(s, "osd")[0] != '1') return 0;
     if (when & HUD && !strcmp(val(s, "hud_side"), "Off")) return 0;
@@ -141,7 +135,7 @@ static int shown(const set_t *s, int when) {
     if (when & REC && !TG_CAPS_RECORDINGS) return 0;
     if (TG_PANEL_FIXED && (when & LEGACY_SYNC)) {
         const char *engine = val(s, "engine");
-        if (strcmp(engine, "E3T") && strcmp(engine, "DSP race") && strcmp(engine, "DSP ultra")) return 0;
+        if (strcmp(engine, "DSP race") && strcmp(engine, "DSP ultra")) return 0;
     }
     return 1;
 }
@@ -150,6 +144,7 @@ static int rows_of(const set_t *s, int t, int out[ROW_MAX]) {
     int n = 0;
     for (int r = 0; r < TABS[t].n; r++) {
         const srow_t *w = &TABS[t].row[r];
+        if (w->key && !strcmp(w->key, "engine") && !shown(s, ADV) && !strcmp(s->val[t][r].v, s->val[t][r].f.def)) continue;
         if ((!w->key || s->val[t][r].f.type[0]) && shown(s, w->when)) out[n++] = r;
     }
     return n;
@@ -178,6 +173,7 @@ static int load(set_t *s, int first) {
                 if (first && tgc_cfg_field_get(mod_id(), key, &v->f) != 1) v->f.type[0] = 0;
                 if (!v->f.type[0] || tgc_cfg_get(mod_id(), key, now, sizeof now) < 0) continue;
             }
+            if (!strcmp(key, "engine") && !strcmp(now, "E3T")) snprintf(now, sizeof now, "%s", v->f.def);
             if (strcmp(now, v->v)) { snprintf(v->v, sizeof v->v, "%s", now); changed = 1; }
         }
     return changed;
@@ -203,7 +199,7 @@ static void step(set_t *s, int r, int dir) {
         snprintf(o, sizeof o, "%s", v->f.opts);
         for (char *p = strtok_r(o, "|", &save); p && n < VALUES; p = strtok_r(NULL, "|", &save)) {
             if (!strcmp(p, v->v)) at = n;
-            else if (strcmp(p, v->f.def) && strcmp(p, "E3T") && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
+            else if (strcmp(p, v->f.def) && !strcmp(v->f.key, "engine") && !shown(s, ADV)) continue;
             else if (TG_CAPS_WIDE && !strcmp(p, "AVI")) continue;      /* the N3's: it has the JPEG encoder */
             opt[n++] = p;
         }

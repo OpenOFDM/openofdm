@@ -3,7 +3,7 @@
   "sdk": "^1.5.0",
   "id": "open_ofdm",
   "name": "OpenOFDM",
-  "version": "0.2.5-n3.1",
+  "version": "0.2.5-n3.2",
   "summary": "OpenOFDM 5.8 GHz digital FPV receiver using the goggles' own Sparrow2 radio.",
   "description": "Receives 5.8 GHz OFDM with the built-in Sparrow2 on Goggles 3 (01.00.1600) and N3 (01.00.1500, extremely experimental). DSP by earlynerd, E3T by yi5 (0x796935), based on fpvDROID/kepyur and OpenDJI/tinkerglass.",
   "authors": [
@@ -71,36 +71,10 @@
       "type": "enum",
       "label": "Engine",
       "default": "DSP (recommended)",
-      "options": ["DSP (recommended)", "DSP 16-bit (test)", "DSP race", "DSP ultra", "E3T"],
+      "options": ["DSP (recommended)", "DSP 16-bit (test)", "DSP race", "DSP ultra"],
       "live": true,
-      "help": "16-bit, race, ultra: tests. E3T: +10 ms, 540p60. Next channel open.",
+      "help": "16-bit, race, ultra: tests. Next channel open.",
       "when": { "ui_mode": "Full list" }
-    },
-    "rx": {
-      "type": "enum",
-      "label": "E3T receiver",
-      "default": "Flown",
-      "options": ["Flown", "v3", "v4"],
-      "live": true,
-      "help": "Flown: tested. v3: new gain, untested. v4: fades. Retunes.",
-      "when": { "ui_mode": "Full list", "engine": "E3T" }
-    },
-    "dc_frame": {
-      "type": "bool",
-      "label": "DC per radio frame",
-      "default": true,
-      "live": true,
-      "help": "v3/v4: for weak signals. Retunes.",
-      "when": { "ui_mode": "Full list", "engine": "E3T", "rx": ["v3", "v4"] }
-    },
-    "diversity": {
-      "type": "enum",
-      "label": "Antennas",
-      "default": "Quad (4 antennas)",
-      "options": ["Quad (4 antennas)", "Single (strongest)"],
-      "live": true,
-      "help": "Quad: the strongest of 4. Single: the strongest at tune time.",
-      "when": { "ui_mode": "Full list", "engine": "E3T" }
     },
     "side_ant": {
       "type": "enum",
@@ -288,13 +262,6 @@
       "options": ["Off", "Signal and battery", "Recording too"],
       "live": true,
       "help": "Recording too: also NO REC, SD card missing/full.",
-      "when": { "ui_mode": "Full list" }
-    },
-    "iq_live": {
-      "type": "bool",
-      "label": "Stream IQ while watching",
-      "default": false,
-      "help": "Samples and logs over USB-C to a phone or PC. Uses E3T.",
       "when": { "ui_mode": "Full list" }
     },
     "race_log": {

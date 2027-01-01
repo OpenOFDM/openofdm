@@ -62,7 +62,7 @@ OpenOFDM runs on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass), 
 - **UP / DOWN** changes the channel (over a picture, press twice), **BACK** opens the channel list over the picture, where BACK goes to the menu on the left and BACK twice, quickly, to the picture.
 - **To leave:** *Back to DJI* in the list, or choose your DJI aircraft under Status → Switch.
 - **Push right** while watching to change brightness and colours.
-- **Settings:** Apps → OpenOFDM → Settings. For 540p60 set **Radio → Engine** to `E3T`. [All settings](docs/SETTINGS.md)
+- **Settings:** Apps → OpenOFDM → Settings. On N3, live viewing uses DSP. [All settings](docs/SETTINGS.md)
 
 ## Record and get an MP4
 

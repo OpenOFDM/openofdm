@@ -27,8 +27,6 @@ typedef struct { const char *name, *tag, *text; } topic_t;
 static const topic_t TOPICS[] = {
     { "DSP", "Recommended", "Decodes on the radio chip with all 4 antennas. Lowest latency (just milliseconds behind HDZero goggles) and the cleanest "
       "picture in our flights." },
-    { "E3T", NULL, "Decodes on the goggles' processor. About 10 ms more latency and more glitches. Needed for 540p60 "
-      "(narrow band)." },
     { "IQ recorder", "For tests", "Settings, Advanced, IQ. No picture: the radio's raw samples (one antenna, 30.72 MS/s, 8+8 bits, 61 MB/s) go to the SD card "
       "(OpenOFDM/IQ_NNNN.iqp), for range tests with these goggles beside you while you fly on others. Unplug USB first. OK or Record starts and stops, "
       "BACK saves and leaves." },
