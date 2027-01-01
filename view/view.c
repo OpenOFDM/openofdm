@@ -2996,11 +2996,17 @@ static int run_scan(int gain_db, const char *hook_path, const char *out_path) {
         if (f) { fprintf(f, "%s %d %d %.2f %.2f %d %.1f\n", OFDM_CH[i].label, OFDM_CH[i].freq_mhz, est_dbm, cp17, cp27, hit, side); fflush(f); }  /* the picker shows it as it goes */
     }
 
-    if (f) { fclose(f); rename(tmp, out_path); }
+    /* Only report success once the menu can read this scan's results. */
+    int saved = 0;
+    if (f) {
+        const int failed = ferror(f);
+        saved = fclose(f) == 0 && !failed && !g_stop && rename(tmp, out_path) == 0;
+        if (!saved) unlink(tmp);
+    }
     free(iq);
     radio_close();
     if (loaded_here) radio_stock(1);
-    return 0;
+    return saved ? 0 : 1;
 }
 
 /* The antenna the radio picks as the strongest, over its first frames on this channel (the header's antenna, IQP_FMT

@@ -359,7 +359,7 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
     if (pid < 0) { snprintf(v->status, sizeof v->status, "The scan did not start"); return -1; }
     v->scanning = 1; v->done = 0; v->total = NUM_CH;
     for (int i = 0; i < NUM_CH; i++) rows[i] = (ch_row_t){ .dbm = -120 };
-    int st = 0, whole = 0;      /* whole: it ran to its end; if not, the file may be an earlier scan's */
+    int st = 0, whole = 0, cancelled = 0;      /* whole: it ran to its end; if not, the file may be an earlier scan's */
     for (;;) {
         pid_t w = waitpid(pid, &st, WNOHANG);
         const int seen = load_rows(rows, tmp);
@@ -370,9 +370,16 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
         }
         if (w == pid || w < 0) { whole = w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0; break; }
         int k = kit_key(ui, 150);
-        if (k == TG_UI_BACK || k == TG_UI_EXIT) { kill(pid, SIGTERM); waitpid(pid, &st, 0); break; }
+        if (k == TG_UI_BACK || k == TG_UI_EXIT) { cancelled = 1; kill(pid, SIGTERM); waitpid(pid, &st, 0); break; }
     }
     v->scanning = 0;
+    if (!whole) {
+        v->done = load_rows(rows, NULL);
+        const char *reason = cancelled ? "Scan stopped" :
+            WIFEXITED(st) && WEXITSTATUS(st) == 127 ? "Scanner could not start" : "Scan failed";
+        snprintf(v->status, sizeof v->status, "%s", reason);
+        return -1;
+    }
     const int got = load_rows(rows, scan_path);
     v->done = got;
     int found = 0, sole = 0;
@@ -382,12 +389,12 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
         found += rows[i].hit != 0;
     }
     const int best = scan_pick(h, NUM_CH, &sole);
-    if (!got) snprintf(v->status, sizeof v->status, "Scan stopped");
+    if (!got) snprintf(v->status, sizeof v->status, "No channels scanned");
     else if (!found) snprintf(v->status, sizeof v->status, "No OpenOFDM signal found");
     else if (sole) snprintf(v->status, sizeof v->status, "One transmitter found, on %s", OFDM_CH[best].label);
     else snprintf(v->status, sizeof v->status, "%d channels with a signal found", found);
     if (best >= 0) grid_to_channel(v, best);
-    if (!whole || !sole || got < NUM_CH || !v->open_found) return -1;
+    if (!sole || got < NUM_CH || !v->open_found) return -1;
     for (int left = 30; left > 0; left--) {                 /* 3 s: OK now, any other key not at all */
         snprintf(v->status, sizeof v->status, "Found %s, opens in %d s. BACK: stay here", OFDM_CH[best].label, (left + 9) / 10);
         if (left % 10 == 0) draw(ui, v, rows);

@@ -769,10 +769,10 @@
     "most_ppm": 250
   },
   "paths": {
-    "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat enforcing backend): the flat /vendor file, because dji_services cannot execute files under /data.",
+    "$comment": "Viewer relative to the installed mod directory on both platforms.",
     "view_bin": {
       "zv902": "bin/open_ofdm_view",
-      "zv300": "/vendor/tg_open_ofdm_open_ofdm_view"
+      "zv300": "bin/open_ofdm_view"
     }
   }
 }
