@@ -20,6 +20,7 @@
 #include "record.h"
 #include "tg_sym.h"
 #include "stock_ui.h"
+#include "tg_open_ofdm_contract.h"
 
 #define EXPORT __attribute__((visibility("default")))
 #define REAL(ret, name, ...) \
@@ -144,7 +145,7 @@ static struct {
     void (*rec_time_set)(void *, unsigned);
 } U;
 
-#define REC_OF_GOGGLES 0x5e0            /* after __vmt_DuOSDRecStateGroup */
+#define REC_OF_GOGGLES TG_STOCK_MENU_REC_LITERAL            /* after __vmt_DuOSDRecStateGroup */
 static void show_rec(void *indicators, int rec)
 {
     if (!indicators || rec == g_rec || !U.rec_flicker) return;

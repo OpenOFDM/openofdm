@@ -1,6 +1,6 @@
 /*
  * open_ofdm — the OPENOFDM row in the stock Select Aircraft menu, like the ANALOG row of the Analog mod
- * (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900; the class map and the three pointers are those of the Analog mod's
+ * (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.1500; the class map and the three pointers are those of the Analog mod's
  * RE-aircraft-switch.md, AGPL-3.0-or-later).
  *
  * Select Aircraft is one radio-group item fed by DuStatusMenuUavSwitchItemMenuDataSource: the group asks it for its
@@ -41,7 +41,7 @@
 #include "../view/camera_view.h"
 #include "../view/stay.h"
 
-/* per goggles model in contract.json ("stock_menu", from tinkerglass-mod-analog#33): Goggles 3 fw 01.00.1600, N3 01.00.0900 */
+/* per goggles model in contract.json ("stock_menu", from tinkerglass-mod-analog#33): Goggles 3 fw 01.00.1600, N3 01.00.1500 */
 #define BUILD_LINE "ro.build.version.incremental=" TG_STOCK_MENU_BUILD
 #define SET_GOT_FROM_VMT TG_STOCK_MENU_SET_GOT    /* the setter's GOT slot, relative to the tile class vtable */
 #define SLOT_SIZE 11

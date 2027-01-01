@@ -1323,7 +1323,7 @@ static int iq_trim_step(void) {
 static struct { int cp_off, ant, ant_test, filter_ab, cpmode, cal, dsp_test, dsp_live, dsp_fe, gain4, hw27_probe, rf_survey, s2_load, s2_dsp, s2_iq; } g_test = {
     0, -1, 0, 0, 0,
 #if TG_TUNE_LAYOUT == 2
-    3, 0, 1, 1, 0, 0, 0 /* N3: DSP 6+6 front end by default; both DSP checks gate use, test.txt can opt out */
+    3, 0, 0, 0, 0, 0, 0 /* No stock-L1C DSP diagnostic on N3 1500. */
 #else
     1, 0, 0, 1, 0, 0, 0
 #endif
@@ -1360,6 +1360,9 @@ static void test_read(void) {
 #if TG_TUNE_LAYOUT != 2
     g_test.dsp_live = 0;                                           /* the Goggles 3 resets its radio after the test */
     g_test.hw27_probe = 0;
+#else
+    /* Only the independent S2 DSP loader supports this N3 firmware. */
+    g_test.dsp_test = g_test.dsp_live = g_test.dsp_fe = g_test.hw27_probe = 0;
 #endif
     if (g_test.dsp_live) g_test.dsp_test = 1;
 #if TG_TUNE_LAYOUT != 2

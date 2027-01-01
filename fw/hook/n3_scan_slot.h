@@ -1,53 +1,59 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-/* Copyright (C) 2026 nitinbngowda. See OpenN3Display sdr/LICENSE.
- * Ported from OpenN3Display v0.4.2 sdr/n3_scan_slot.h (GPL-3.0-or-later,
- * combined under AGPLv3 section 13).
- *
- * Deterministic 20 MHz scan-slot selection on Goggles N3 (e3t_zv300, fw 01.00.0900):
- * L1C alternates between slot 0 (code 4, 10 MHz) and slot 1 (code 5, 20 MHz) every 480 ms.
- * When both slots carry the same channel at 20 MHz, the search hold lands on slot 0 or slot 1
- * at random. Parking slot 0 on a neighbouring channel until CUR_NF hits nf ensures slot 1.
- */
-#ifndef ANALOG_N3_SCAN_SLOT_H
-#define ANALOG_N3_SCAN_SLOT_H
-
-#include <stdint.h>
-
-static inline uint32_t n3_slot_bw(uint32_t bw_word, uint32_t slot)
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#pragma once
+/* N3 list search adapted from tinkerglass-mod-analog v0.11.0 (AGPL-3.0-or-later). */
+#define N3_LIST(i)  (TG_TUNE_LIST_AT + 4u * (i))
+#define N3_SLOTS    8u
+static uint32_t g_n3_count;
+static uint32_t g_n3_list[N3_SLOTS];    /* the radio's own list, from before the first tune */
+static uint32_t g_n3_wide;              /* 0: 10 MHz, 1: 20 MHz */
+static uint32_t g_n3_nf;                /* the channel the goggles asked for */
+static void n3_hold(uint32_t on)
 {
-    return (bw_word >> (8u + 8u * slot)) & 0xffu;
+    const uint32_t from = on ? TG_TUNE_HOLD_STOCK : TG_TUNE_HOLD_OURS, to = on ? TG_TUNE_HOLD_OURS : TG_TUNE_HOLD_STOCK;
+    if (REG32(TG_TUNE_HOLD_AT) == from) REG32(TG_TUNE_HOLD_AT) = to;
+    N3_BARRIER();
 }
+static uint32_t n3_held(void) { return REG32(TG_TUNE_HOLD_AT) == TG_TUNE_HOLD_OURS; }
+static uint32_t n3_wanted(void) { return is_valid_nf(g_n3_nf) ? g_n3_nf : tune_cur_nf(); }
+static uint32_t n3_slots(void) { return (REG32(TG_TUNE_LIST_N_AT) >> 16) & 0xffu; }
+static uint32_t n3_slot_now(void) { return (REG32(TG_TUNE_SLOT_NOW_AT) >> 8) & 0xffu; }
+static uint32_t n3_word(uint32_t nf) { return (4u + g_n3_wide) << 16 | nf; }
+static uint32_t n3_there(uint32_t nf) { return ((REG32(TUNE_CUR_NF) ^ n3_word(nf)) & 0x00ffffffu) == 0u; }
 
-static inline int n3_slots_differ(uint32_t bw_word)
+/* To the other slot, with the channel and the bandwidth in it before the search looks. Never into the slot it is on: OpenN3Display
+ * saw the L1 core stop after a bandwidth changed under an open one. So a new start on the same channel is a tune like any other. */
+COLD static uint32_t n3_tune(uint32_t nf, uint32_t *out_ms)
 {
-    return n3_slot_bw(bw_word, 0u) != n3_slot_bw(bw_word, 1u);
-}
-
-/* Channel for slot 0 while tuning to nf: nf itself at equal bandwidths (10 MHz default),
- * else the nearest 5.8 GHz channel that is neither nf nor the currently tuned channel. */
-static inline uint32_t n3_slot0_nf(uint32_t bw_word, uint32_t nf, uint32_t cur)
-{
-    if (!n3_slots_differ(bw_word)) return nf;
-    const uint32_t lo = (nf <= 0x0887u) ? 0x0810u : 0x08ecu;
-    const uint32_t hi = (nf <= 0x0887u) ? 0x0887u : 0x0adfu;
-    for (uint32_t d = 1u; d <= 2u; d++) {
-        if (nf >= lo + d && nf - d != cur) return nf - d;
-        if (nf + d <= hi && nf + d != cur) return nf + d;
+    const uint32_t n = n3_slots(), was = n3_slot_now();
+    uint32_t ms = 0u;
+    if (n < 2u || n > N3_SLOTS || was >= n) return 0u;      /* not the list we know */
+    if (g_n3_count && g_n3_count != n) return 0u;
+    if (!g_n3_count) {
+        for (uint32_t i = 0; i < n; i++) g_n3_list[i] = REG32(N3_LIST(i));
+        g_n3_count = n;
     }
-    return nf;
+    pk_cal_align();         /* align 5.8 GHz path modes to 2 */
+    const uint32_t to = was ? 0u : 1u;
+    REG32(N3_LIST(to)) = (REG32(N3_LIST(to)) & 0xff000000u) | n3_word(nf);
+    N3_BARRIER();
+    n3_hold(0u);
+    for (; ms < 800u && !(n3_slot_now() == to && n3_there(nf)); ms++) {
+        /* its count of ms / 480 is the slot; again in case it counted on at the same moment */
+        if (ms % 40u == 0u) REG32(TG_TUNE_SLOT_MS_AT) = 480u * to;
+        VTASK_DELAY(1);
+    }
+    if (out_ms) *out_ms = ms;
+    if (ms == 800u) return 0u;
+    VTASK_DELAY(35);        /* RFIC PLL/AGC stays muted ~15-30 ms after a change */
+    if (n3_slot_now() != to || !n3_there(nf)) return 0u;
+    n3_hold(1u);
+    return n3_held() ? nf : 0u;
 }
 
-/* The search is on slot (ms / 10 % 96) / 48. The count that sends it to the other slot at its next millisecond, with the
- * whole 480 ms to go there; without it a tune waits for the rest of the current slot's. */
-static inline uint32_t n3_slot_ms(uint32_t slot_now)
+static void n3_restore(void)
 {
-    return slot_now ? 0u : 480u;
+    n3_hold(0u);
+    if (g_n3_count == n3_slots())
+        for (uint32_t i = 0; i < g_n3_count; i++) REG32(N3_LIST(i)) = g_n3_list[i];
+    g_n3_count = 0u;
 }
-
-/* L1C switches slots every 480 ms; reaching slot 1 from slot 1 takes two switches. */
-static inline uint32_t n3_tune_wait_ms(int one_slot)
-{
-    return one_slot ? 1600u : 800u;
-}
-
-#endif /* ANALOG_N3_SCAN_SLOT_H */

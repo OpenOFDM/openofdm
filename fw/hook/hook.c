@@ -39,9 +39,6 @@
 #include "ap_pair.h"
 #endif
 #include "cp_ofdm27.h"
-#if TG_TUNE_LAYOUT == 2
-#include "n3_scan_slot.h"
-#endif
 
 typedef int      (*omc_init_fn)(void);
 typedef int      (*kal_task_create_fn)(void **handle, const void *attr);
@@ -87,7 +84,7 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 
 /* The O4 search's channels and what is tuned, per goggles model in contract.json ("tune"). Layout 1 (Goggles 3): five
  * words, bandwidth code << 16 | channel, twice for each of two slots, the channel in the low 16 bits of cur_nf. Layout 2
- * (Goggles N3): the scan word and two slot words, the channel in the high 16 bits of cur_nf (tinkerglass-mod-analog#33). */
+ * (Goggles N3): a list of channel/bandwidth pairs, channel in the low 16 bits of cur_nf. */
 #define TUNE_LAYOUT          TG_TUNE_LAYOUT
 #ifdef HOOK_PAIR
 #define PK_N3                0      /* the pair image is the Goggles 3's */
@@ -98,7 +95,6 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
  * (2026-12-20 16:14: R0 -14.8..-18.9 dB, R1 -15.6..-17.4, A2 -14.7..-17.7); bit 2 (A3) still counts 18 dB less (N3_OFDM_DOUBT) */
 #define N3_OFDM_ANTS         0x0fu
 #define TUNE_CUR_NF          TG_TUNE_CUR_NF
-#define TUNE_CUR_NF_SHIFT    TG_TUNE_CUR_NF_SHIFT
 #define TUNE_SCAN_BW         TG_TUNE_SCAN_BW
 #define TUNE_SLOT_A          TG_TUNE_SLOT_A
 #define TUNE_SLOT_BW         TG_TUNE_SLOT_BW
@@ -111,8 +107,10 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define G3_SCAN_SLOT0_B      TUNE_SLOT_B
 #define G3_SCAN_SLOT1_B      TUNE_SLOT_B_BW
 #define L1C_RF_CUR_NF        TUNE_CUR_NF
+#if TUNE_LAYOUT == 1
 static const uint32_t tune_stock[5] = TG_TUNE_STOCK;
-static inline uint32_t tune_cur_nf(void) { return (REG32(TUNE_CUR_NF) >> TUNE_CUR_NF_SHIFT) & 0xffffu; }
+#endif
+static inline uint32_t tune_cur_nf(void) { return REG32(TUNE_CUR_NF) & 0xffffu; }
 /* The four receivers: a counter of milliseconds while it is on, the mean of I^2 + Q^2 over the last one */
 #define RXDFE_TICKS(i)       (TG_RXDFE_TICKS_BASE + 0x1000u * (i))
 #define RXDFE_POWER(i)       (TG_RXDFE_POWER_BASE + 0x1000u * (i))
@@ -128,21 +126,6 @@ static inline uint32_t tune_cur_nf(void) { return (REG32(TUNE_CUR_NF) >> TUNE_CU
 #define L1C_SEARCH_BR        TG_SEARCH_BR
 #define L1C_SEARCH_STOCK     TG_SEARCH_STOCK
 #define L1C_SEARCH_HOLD      TG_SEARCH_HOLD_WORD
-
-/* Goggles N3 zero-seize gate flag (contract.json "seize", view/load.c installs the stub): 1 while the ring streams, 0 during
- * tune and restore, else the stock radio takes the receiver for 6 ms at a time */
-#if TG_SEIZE_ENABLE
-#define SEIZE_FLAG  TG_SEIZE_FLAG
-#define SCB_DCCMVAC 0xe000ef68u  /* D-cache clean by MVA to PoC */
-COLD static void seize_gate(uint32_t on)
-{
-    REG32(SEIZE_FLAG) = on;
-    REG32(SCB_DCCMVAC) = SEIZE_FLAG;   /* in case the AP D-cache holds the flag: L1C must see it */
-    __asm__ volatile("dsb sy\n\t" ::: "memory");
-}
-#else
-#define seize_gate(on) ((void)(on))
-#endif
 
 struct __attribute__((packed)) odji_req {
     uint32_t magic;
@@ -184,30 +167,13 @@ static uint8_t *g_pk_fast;
 COLD static int usb_send_all(void *dev, const uint8_t *src, uint32_t len);
 
 /* Map 0x73000000..0x733fffff (4 MiB SHARERAM/HARQRAM) RW via unused MPU region R12 */
-#if TG_SEIZE_ENABLE
-/* R15: 4 MiB at 0x71000000 in 512 KiB subregions, on: 0 and 1 (L1C ITCM, 1 MiB) and the seize flag's. XN, AP full,
- * normal non-cacheable (TEX 1), SIZE 21 */
-#define PK_R15_FLAG_SUB (((uint32_t)TG_SEIZE_FLAG - 0x71000000u) >> 19)
-_Static_assert((uint32_t)TG_SEIZE_FLAG >= 0x71000000u && (uint32_t)TG_SEIZE_FLAG < 0x71400000u, "seize flag outside R15");
-#define PK_R15_RASR (0x1308002bu | ((~(3u | (1u << PK_R15_FLAG_SUB)) & 0xffu) << 8))
-#else
 #define PK_R15_RASR 0x13080027u
-#endif
 COLD static void map_shareram_mpu_r12(void)
 {
     REG32(MPU_RNR)  = 12u;
     REG32(MPU_RBAR) = 0x73000000u | 0x10u | 12u;
     /* XN=1 (bit28), AP=3 full RW (bits26:24), TEX=0 C=0 B=0 S=0, SIZE=21 (4 MiB -> 0x2a), EN=1 */
     REG32(MPU_RASR) = 0x1308002bu;
-#if TG_SEIZE_ENABLE
-    /* The N3 zero-seize gate flag (L1C DTCM alias) must be uncached, or a cached write or eviction hides it from L1C.
-     * Region R15 with L1C ITCM (map_l1c_itcm_mpu_r15), so R14 stays the CP's output slots' as on the Goggles 3: without
-     * it USB read those uncached, 5.3 cycles a sample against 1.5, and four antennas overran the ring (2026-12-20) */
-    REG32(MPU_RNR)  = 15u;
-    REG32(MPU_RBAR) = 0x71000000u | 0x10u | 15u;
-    REG32(MPU_RASR) = PK_R15_RASR;
-    REG32(MPU_RNR)  = 12u;
-#endif
     __asm__ volatile("dsb sy\n\tisb sy\n\t" ::: "memory");
 }
 
@@ -466,54 +432,32 @@ COLD static void search_hold(uint32_t wait_ms)
 
 COLD static void pk_cal_align(void);
 #if TUNE_LAYOUT == 2
-/* L1C2's search changes between its two channel slots every 480 ms: held while a picture is received, free while tuning.
- * The hold is the search's own "same slot" branch. From OpenN3Display (via tinkerglass-mod-analog#33), as is the rule when
- * to write it: in the middle of a change it stops the L1 core for good, so only right after a channel was reached. */
-static void n3_hold(uint32_t on)
-{
-    const uint32_t from = on ? TG_TUNE_HOLD_STOCK : TG_TUNE_HOLD_OURS, to = on ? TG_TUNE_HOLD_OURS : TG_TUNE_HOLD_STOCK;
-    if (REG32(TG_TUNE_HOLD_AT) == from) REG32(TG_TUNE_HOLD_AT) = to;
-    __asm__ volatile("dsb sy\n\t" ::: "memory");
-}
-static uint32_t n3_held(void) { return REG32(TG_TUNE_HOLD_AT) == TG_TUNE_HOLD_OURS; }
-static uint32_t n3_beside(uint32_t nf) { return is_valid_nf(nf + 1u) ? nf + 1u : nf - 1u; }
-static uint32_t g_n3_nf;        /* the channel the goggles asked for: after a tune that failed the radio may be on the one beside it */
-static uint32_t n3_wanted(void) { return is_valid_nf(g_n3_nf) ? g_n3_nf : tune_cur_nf(); }
+#define N3_BARRIER() __asm__ volatile("dsb sy" ::: "memory")
+#include "n3_scan_slot.h"
 #endif
 
+#if TUNE_LAYOUT == 1
 COLD static uint32_t set_bw_code(uint32_t bw)
 {
     search_release();
-#if TUNE_LAYOUT == 2
-    /* Goggles N3: the bandwidth is the high 16 bits of the scan word, for slot 1 only: slot 0 stays at 10 MHz (n3_bandwidth) */
-    const uint32_t cur = REG32(TUNE_SCAN_BW);
-    REG32(TUNE_SCAN_BW) = (cur & 0x0000ffffu) | (bw << 16);
+    uint32_t w_ab0 = (REG32(TUNE_SCAN_BW) & 0x0000ffffu) | (bw << 16);
+    uint32_t w_ac4 = (REG32(TUNE_SLOT_B) & 0x0000ffffu) | (bw << 16);
+    uint32_t w_ac8 = (REG32(TUNE_SLOT_B_BW) & 0x0000ffffu) | (bw << 16);
+    REG32(TUNE_SCAN_BW)   = w_ab0;
+    REG32(TUNE_SLOT_BW)   = bw;
+    REG32(TUNE_SLOT_B)    = w_ac4;
+    REG32(TUNE_SLOT_B_BW) = w_ac8;
     __asm__ volatile("dsb sy\n\t" ::: "memory");
     return REG32(TUNE_SCAN_BW);
-#else
-    uint32_t w_ab0 = (REG32(G3_SCAN_SLOT0_A) & 0x0000ffffu) | (bw << 16);
-    uint32_t w_ac4 = (REG32(G3_SCAN_SLOT0_B) & 0x0000ffffu) | (bw << 16);
-    uint32_t w_ac8 = (REG32(G3_SCAN_SLOT1_B) & 0x0000ffffu) | (bw << 16);
-    REG32(G3_SCAN_SLOT0_A)  = w_ab0;
-    REG32(G3_SCAN_SLOT1_BW) = bw;
-    REG32(G3_SCAN_SLOT0_B)  = w_ac4;
-    REG32(G3_SCAN_SLOT1_B)  = w_ac8;
-    __asm__ volatile("dsb sy\n\t" ::: "memory");
-    return REG32(G3_SCAN_SLOT0_A);
-#endif
 }
+#endif
 
 COLD static void restore_digital_stock(void)
 {
-    seize_gate(0);
     search_release();
     l1c_restore_rx_stock();
 #if TUNE_LAYOUT == 2
-    n3_hold(0u);
-    const uint32_t cur = REG32(TUNE_SCAN_BW);
-    REG32(TUNE_SCAN_BW) = (cur & 0x0000ffffu) | (5u << 16);
-    REG32(TUNE_SLOT_A)  = tune_stock[1];
-    REG32(TUNE_SLOT_BW) = tune_stock[2];
+    n3_restore();
 #else
     REG32(TUNE_SCAN_BW)   = tune_stock[0];
     REG32(TUNE_SLOT_A)    = tune_stock[1];
@@ -526,57 +470,31 @@ COLD static void restore_digital_stock(void)
 
 COLD static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
 {
-    seize_gate(0);
     search_release();
 #if TUNE_LAYOUT == 2
-    if (tune_cur_nf() == nf) {
-        /* there already: no change to hold after. Held, all is well; else by way of the channel next to it */
-        if (n3_held()) { if (out_ms) *out_ms = 0u; return nf; }
-        if (tune_5g_sync(n3_beside(nf), NULL) != n3_beside(nf)) { if (out_ms) *out_ms = 0u; return 0u; }
-    }
-    pk_cal_align();         /* align 5.8 GHz path modes to 2 */
-    n3_hold(0u);            /* the search is what carries out a tune */
-    __asm__ volatile("dsb sy\n\t" ::: "memory");
-    const uint32_t nf0 = n3_slot0_nf(REG32(TUNE_SCAN_BW), nf, tune_cur_nf());
-    const uint32_t wait_ms = n3_tune_wait_ms(nf0 != nf);
-    REG32(TUNE_SLOT_A)  = (REG32(TUNE_SLOT_A) & 0x0000ffffu) | (nf0 << 16);
-    REG32(TUNE_SLOT_BW) = (REG32(TUNE_SLOT_BW) & 0xffff0000u) | nf;
+    if (n3_there(nf) && n3_held()) { if (out_ms) *out_ms = 0u; return nf; }
+    return n3_tune(nf, out_ms);
 #else
     const uint32_t wait_ms = 800u;
-    uint32_t bw0 = REG32(G3_SCAN_SLOT0_A) & 0xffff0000u;
-    uint32_t bw1 = REG32(G3_SCAN_SLOT1_B) & 0xffff0000u;
-    uint32_t flg = REG32(G3_SCAN_SLOT1_A) & 0x0000ffffu;
-    REG32(G3_SCAN_SLOT0_A) = bw0 | nf;
-    REG32(G3_SCAN_SLOT1_A) = flg | (nf << 16);
-    REG32(G3_SCAN_SLOT0_B) = bw0 | nf;
-    REG32(G3_SCAN_SLOT1_B) = bw1 | nf;
-#endif
+    uint32_t bw0 = REG32(TUNE_SCAN_BW) & 0xffff0000u;
+    uint32_t bw1 = REG32(TUNE_SLOT_B_BW) & 0xffff0000u;
+    uint32_t flg = REG32(TUNE_SLOT_A) & 0x0000ffffu;
+    REG32(TUNE_SCAN_BW) = bw0 | nf;
+    REG32(TUNE_SLOT_A)  = flg | (nf << 16);
+    REG32(TUNE_SLOT_B)  = bw0 | nf;
+    REG32(TUNE_SLOT_B_BW) = bw1 | nf;
     __asm__ volatile("dsb sy\n\t" ::: "memory");
     uint32_t cur = 0u;
     uint32_t ms = 0u;
     for (; ms < wait_ms; ms++) {
         cur = tune_cur_nf();
         if (cur == nf) break;
-#if TUNE_LAYOUT == 2
-        /* again in case the search counted on at the same moment, or went to the neighbour first */
-        if (ms % 40u == 0u) REG32(TG_TUNE_SLOT_MS_AT) = n3_slot_ms((REG32(TG_TUNE_SLOT_NOW_AT) >> 8) & 0xffu);
-#endif
         VTASK_DELAY(1);
     }
-#if TUNE_LAYOUT == 2
-    if (nf0 != nf) {
-        REG32(TUNE_SLOT_A) = (REG32(TUNE_SLOT_A) & 0x0000ffffu) | (nf << 16);
-        __asm__ volatile("dsb sy\n\t" ::: "memory");
-    }
-#endif
-    if (cur == nf && ms > 0u) {
-        VTASK_DELAY(35); /* RFIC PLL/AGC stays muted ~15-30 ms after CUR_NF updates */
-#if TUNE_LAYOUT == 2
-        n3_hold(1u);
-#endif
-    }
+    if (cur == nf && ms > 0u) VTASK_DELAY(35); /* RFIC PLL/AGC stays muted ~15-30 ms after CUR_NF updates */
     if (out_ms) *out_ms = ms;
     return cur;
+#endif
 }
 
 /* ==== Packed continuous stream: one byte per sample (iq_pack.h) ====
@@ -955,7 +873,7 @@ COLD static void pk_cache_regions(int on)
     REG32(MPU_RASR) = on ? (uint32_t)TG_RING_MPU_RASR : 0u;
 #if TG_CP_LAYOUT == 2
     /* N3: 64 KiB at 0x611f0000, subregions 0..5 (the two 24 KiB slots), not the CP's .bss and the control page */
-    REG32(MPU_RBAR) = 0x611f0000u | 0x10u | 14u;   /* the N3's seize flag is in R15 */
+    REG32(MPU_RBAR) = 0x611f0000u | 0x10u | 14u;
     REG32(MPU_RASR) = on ? 0x1302c01fu : 0u;
 #else
     REG32(MPU_RBAR) = 0x61180000u | 0x10u | 14u;
@@ -1027,7 +945,6 @@ COLD static void pk_ring_arm(uint32_t base, uint32_t ant_mask)
     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
     REG32(base + 0x38u) = 1u;
     __asm__ volatile("dsb sy\n\t" ::: "memory");
-    seize_gate(0);
     VTASK_DELAY(2);
 
     REG32(base + 0x38u) = 0u;
@@ -1052,7 +969,7 @@ COLD static void pk_ring_arm(uint32_t base, uint32_t ant_mask)
 
     for (uint32_t w = 0; w < 100u; w++) {
         const uint32_t cur = REG32(base + 0x5cu);
-        if (cur >= PK_RING_BASE && cur < PK_RING_BASE + PK_RING_LEN) { seize_gate(1); break; }
+        if (cur >= PK_RING_BASE && cur < PK_RING_BASE + PK_RING_LEN) break;
         VTASK_DELAY(1);
     }
 }
@@ -1063,7 +980,6 @@ COLD static void pk_ring_stop(uint32_t base)
     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
     REG32(base + 0x38u) = 1u;
     __asm__ volatile("dsb sy\n\tisb sy\n\t" ::: "memory");
-    seize_gate(0);          /* after the dump, as OpenN3Display: O4's detector takes the receiver */
     g_pk_armed = 0u;
 }
 
@@ -1494,22 +1410,11 @@ COLD static uint32_t pk_ring_len(uint32_t flags, uint32_t hw27)
 /* A fresh start: the ring stopped, then the bw code if one was asked for, then armed.
  * Only 4 (10 MHz) and 5 (20 MHz) are accepted by L1C; bw=3 and bw=6 crash/halt L1C. */
 #if TUNE_LAYOUT == 2
-/* Only slot 1 gets a bandwidth, and the search may be held on slot 0, so another one takes a tune. The byte changes while the
- * search is on slot 0: OpenN3Display saw the L1 core stop in one of 3 to 5 changes under an open slot. Where the search does
- * not go there nothing is changed, and the stream does not begin (n3_clean). From tinkerglass-mod-analog#33. */
 COLD static void n3_bandwidth(uint32_t bw)
 {
     const uint32_t nf = n3_wanted();
-    if (n3_slot_bw(REG32(TUNE_SCAN_BW), 1u) == bw || !is_valid_nf(nf)) return;
-    n3_hold(0u);
-    for (uint32_t ms = 0; ((REG32(TG_TUNE_SLOT_NOW_AT) >> 8) & 0xffu) != 0u; ms++) {
-        if (ms == 600u) return;
-        if (ms % 40u == 0u) REG32(TG_TUNE_SLOT_MS_AT) = 0u;
-        VTASK_DELAY(1);
-    }
-    VTASK_DELAY(35);
-    (void)set_bw_code(bw);
-    (void)tune_5g_sync(nf, NULL);       /* n3_clean looks whether it got there */
+    g_n3_wide = bw == 5u;
+    if (is_valid_nf(nf)) (void)tune_5g_sync(nf, NULL);
 }
 #endif
 
@@ -1673,8 +1578,9 @@ COLD static uint32_t usb_pool_widen_n3(void *dev)
     return n > 0u ? 1u : 0u;
 }
 
-/* 16 B/sample half-updated 2-antenna DMA beats ([A[k],B[k-1]], [A[k],B[k]]) against clean 8 B/sample ones: the antennas'
- * delays differ (analog-n3 detect_dual_dup2). 2: the ring does not fill, nothing to look at. */
+/* Detect 16 B/sample half-updated 2-ant DMA beats ([A[k],B[k-1]], [A[k],B[k]]) vs clean 8 B/sample
+ * beats ([A[k],B[k]]). Such a ring repeats at every second beat without exception, and not at the others; samples of noise at
+ * a low gain are all 0 and -1 and repeat at both, most of the time. 2: the ring does not fill, nothing to look at. */
 COLD static uint32_t pk_probe_dup2(uint32_t base)
 {
     VTASK_DELAY(2);     /* let the 0x0c mux latch before probing the ring */
@@ -1685,30 +1591,28 @@ COLD static uint32_t pk_probe_dup2(uint32_t base)
         const uint32_t at = REG32(base + 0x5cu) - PK_RING_BASE;
         if (at < PK_RING_LEN) off = at & ~31u;
     }
-    const volatile uint32_t *p = (const volatile uint32_t *)(uintptr_t)(PK_RING_BASE + off - 4096u);
-    uint32_t eq_e = 0u, eq_o = 0u, b_nz = 0u;
-    for (uint32_t k = 0u; k < 32u; k++) {
-        const uint32_t i = k << 2;
-        if (p[i + 3u] != 0u) b_nz++;
-        if (p[i + 1u] == p[i + 3u] && p[i + 2u] == p[i + 4u]) eq_e++;
-        if (p[i + 0u] == p[i + 2u] && p[i + 3u] == p[i + 5u]) eq_o++;
+    const uint32_t probe_off = off - 4096u;
+    const volatile uint32_t *p = (const volatile uint32_t *)(uintptr_t)(PK_RING_BASE + probe_off);
+    uint32_t ne_e = 0u, ne_o = 0u;
+    for (uint32_t i = 0u; i < 4u * 240u; i += 4u) {
+        ne_e += p[i + 1u] != p[i + 3u] || p[i + 2u] != p[i + 4u];
+        ne_o += p[i + 0u] != p[i + 2u] || p[i + 3u] != p[i + 5u];
     }
-    return (b_nz >= 16u && (eq_e >= 20u || eq_o >= 20u)) ? 1u : 0u;
+    return (!ne_e && ne_o > 8u) || (!ne_o && ne_e > 8u) ? 1u : 0u;
 }
-
 static uint32_t g_pk_dup2;      /* 1: the ring has every sample twice; 2: no good start (n3_clean) */
 /* A start on the channel asked for, held, with the bandwidth, whose samples all come once; 0: not in three tries. Each try
- * takes a new window, by way of the channel beside it. twice: only several antennas' samples can come so */
+ * takes a new window, by switching list slots. twice: only several antennas' samples can come so */
 COLD static int n3_clean(uint32_t base, uint32_t ant_mask, uint32_t flags, uint32_t twice)
 {
     const uint32_t bw = (flags >> 8) & 15u, nf = n3_wanted();
     for (uint32_t k = 0u; k < 3u; k++) {
         if (k) {
-            if (is_valid_nf(nf) && tune_5g_sync(n3_beside(nf), NULL) == n3_beside(nf)) (void)tune_5g_sync(nf, NULL);
+            if (is_valid_nf(nf)) (void)n3_tune(nf, NULL);
             pk_start(base, ant_mask, flags, 0u, 0u);
         }
-        g_pk_dup2 = twice ? pk_probe_dup2(base) : 0u;
-        if (!g_pk_dup2 && n3_held() && tune_cur_nf() == nf && ((bw != 4u && bw != 5u) || n3_slot_bw(REG32(TUNE_SCAN_BW), 1u) == bw)) return 1;
+        g_pk_dup2 = pk_probe_dup2(base) & (twice ? 3u : 2u);
+        if (!g_pk_dup2 && n3_held() && n3_there(nf) && ((bw != 4u && bw != 5u) || bw == 4u + g_n3_wide)) return 1;
     }
     g_pk_dup2 |= 2u;
     return 0;
@@ -2662,7 +2566,12 @@ COLD static void raw_test(void *dev, uint32_t windows, uint32_t ant_mask, uint32
     pk_ring_stop(base);
     st.magic = RAW_STATS; st.windows = seq; st.ticks = XTASK_GET_TICK() - t0; st.cpt = g_pk_gw.cpt;
     st.ring_lo = (uint32_t)ring; st.ring_hi = (uint32_t)(ring >> 32);
-    st.slot0 = REG32(G3_SCAN_SLOT0_A); st.slot1b = REG32(G3_SCAN_SLOT1_B); st.cur_nf = REG32(L1C_RF_CUR_NF);
+#if TUNE_LAYOUT == 2
+    st.slot0 = REG32(N3_LIST(0u)); st.slot1b = REG32(N3_LIST(1u));
+#else
+    st.slot0 = REG32(G3_SCAN_SLOT0_A); st.slot1b = REG32(G3_SCAN_SLOT1_B);
+#endif
+    st.cur_nf = REG32(L1C_RF_CUR_NF);
     st.rx_ticks2 = REG32(RXDFE_TICKS(2)) - tk2; st.rx_ticks3 = REG32(RXDFE_TICKS(3)) - tk3;
     st.usb_lo = (uint32_t)usb; st.usb_hi = (uint32_t)(usb >> 32); st.win = win; st.len = len; st.ccr = REG32(SCB_CCR);
     if (!st.fails) usb_send_all(dev, (const uint8_t *)&st, sizeof st);
@@ -2671,7 +2580,7 @@ COLD static void raw_test(void *dev, uint32_t windows, uint32_t ant_mask, uint32
 
 #if TG_CAPS_S2 || PK_N3
 /* ---- Clean-room CEVA-XC Radio DSP helpers (receive DSP only; Goggles 3 addresses, contract.json caps.s2).
- * The N3 has the boot and RPC commands too (not the on-chip engines): its DSP is reset through L1C (n3_dsp_boot.h). ---- */
+ * N3 1500 uses the separate S2 engine for DSP reception. Stock-L1C boot is unavailable. ---- */
 static uint32_t g_dsp_boot_cyc;
 
 #if !PK_N3
@@ -2715,56 +2624,14 @@ COLD static int dsp_stage_range_ok(uint32_t addr, uint32_t len)
 }
 
 #if PK_N3
-#include "n3_dsp_boot.h"
-
-/* The N3's boot (DSP_CTL_BOOT): no halt and no clock setup from this core, the DSP runs at stock's clock.
- * method 0: through the L1C trampoline (n3_dsp_boot.h); method 2: the Goggles 3's register sequence from this core,
- * once, as a fallback the view asks for separately (it may hang the radio; a restart undoes it).
- * *diag: bits 0-7 trampoline calls seen (max 255), 8-15 boots it did, 16-23 the step it ended at (1 = not fw 0900,
- * 2 = no magic, 3 = magic), 24-31 the method + 1. */
-COLD static int dsp_boot_n3(uint32_t base, uint32_t method, uint32_t *boot_cyc_out, uint32_t *diag)
+/* The stock-L1C diagnostic trampoline was specific to 0900.
+ * The standalone N3 DSP engines load their own L1C and do not use it. */
+COLD static int dsp_boot_n3(uint32_t base, uint32_t method, uint32_t *cycles, uint32_t *diag)
 {
-    dsp_rpc_mbox_t *const mb = (dsp_rpc_mbox_t *)(uintptr_t)DSP_MBOX_GLOBAL;
-    const uint32_t m = (method == 2u) ? 2u : 0u;
-    uint32_t calls = 0u, boots = 0u, step = 2u;
-    pk_ring_stop(base);
-    pk_cycle_counter_start();
-    const uint32_t hw = REG32(N3_DSP_HOOK_ADDR);
-    if (hw != N3_DSP_HOOK_ORIG && hw != N3_DSP_HOOK_PATCH) {
-        *diag = ((m + 1u) << 24) | (1u << 16);
-        return -1;
-    }
-    mb->magic  = 0u;
-    mb->cmd_op = 0u;
-    mb->status = 0u;
-    __asm__ volatile("dsb sy" ::: "memory");
-    const uint32_t t0 = REG32(DWT_CYCCNT);
-    /* method 2 (the Goggles 3's resets from this core) is gone: never needed, it might hang the radio, and its room went
-     * to the 6+6-bit pack (2026-12-21). It answers "no answer" */
-    if (m == 0u) {
-        for (uint32_t i = 0u; i < N3_DSP_TRAMP_WORDS; i++) REG32(N3_DSP_TRAMP_ADDR + 4u * i) = n3_dsp_tramp[i];
-        REG32(N3_DSP_TRIG_ADDR) = 0u;
-        __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
-        const uint32_t c0 = REG32(N3_DSP_TICK_ADDR), b0 = REG32(N3_DSP_BOOTS_ADDR);
-        REG32(N3_DSP_HOOK_ADDR) = N3_DSP_HOOK_PATCH;
-        __asm__ volatile("dsb sy" ::: "memory");
-        REG32(N3_DSP_TRIG_ADDR) = DSP_BOOT_ADDR;
-        __asm__ volatile("dsb sy" ::: "memory");
-        for (uint32_t t = 0u; t < 300u && mb->magic != DSP_RPC_MAGIC; t++) VTASK_DELAY(1);
-        REG32(N3_DSP_TRIG_ADDR) = 0u;                 /* not pulsed yet: it must not fire later */
-        REG32(N3_DSP_HOOK_ADDR) = N3_DSP_HOOK_ORIG;   /* the stock call again; the trampoline stays unused in RAM */
-        __asm__ volatile("dsb sy" ::: "memory");
-        calls = REG32(N3_DSP_TICK_ADDR) - c0;
-        boots = REG32(N3_DSP_BOOTS_ADDR) - b0;
-    }
-    const uint32_t dt = REG32(DWT_CYCCNT) - t0;
-    __asm__ volatile("dsb sy" ::: "memory");
-    const int ok = (mb->magic == DSP_RPC_MAGIC);
-    if (ok) step = 3u;
-    g_dsp_boot_cyc = dt;
-    if (boot_cyc_out) *boot_cyc_out = dt;
-    *diag = ((m + 1u) << 24) | (step << 16) | ((boots > 255u ? 255u : boots) << 8) | (calls > 255u ? 255u : calls);
-    return ok ? 0 : -1;
+    (void)base; (void)method;
+    *cycles = 0u;
+    *diag = 1u << 16;
+    return -1;
 }
 #else
 
@@ -2963,7 +2830,7 @@ COLD static void odji_sdr_task(void *arg)
 #endif
         case CMD_RESTORE_DIGITAL: {
             restore_digital_stock();
-            uint32_t ok = REG32(G3_SCAN_SLOT0_A);
+            uint32_t ok = REG32(TUNE_LAYOUT == 2 ? TG_TUNE_LIST_AT : G3_SCAN_SLOT0_A);
             send_rsp(opened, CMD_RESTORE_DIGITAL, 0u, &ok, 4u);
             break;
         }
@@ -3054,6 +2921,9 @@ int odji_omc_hook(void)
     for (uint32_t *p = &__bss_start; p < &__bss_end; p++) {
         *p = 0u;
     }
+#if TUNE_LAYOUT == 2
+    g_n3_wide = TG_TUNE_WIDE_DEFAULT;
+#endif
 
     int ret = STOCK_OMC_INIT();
 

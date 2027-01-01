@@ -1515,6 +1515,10 @@ static int dsp_stage_check(const char *what, uint32_t addr, const uint8_t *img, 
 }
 
 int radio_dsp_load(const char *boot_path, const char *rpc_path, uint32_t *boot_cyc) {
+#if TG_TUNE_LAYOUT == 2
+    /* The stock-L1C diagnostic requires the old 0900 firmware. */
+    return -1;
+#endif
     if (R.fd < 0 || R.running) return -1;
     uint32_t boot_len = 0u, rpc_len = 0u;
     uint8_t *boot = dsp_read_file(boot_path, DSP_BOOT_MAX, &boot_len);
@@ -1525,13 +1529,7 @@ int radio_dsp_load(const char *boot_path, const char *rpc_path, uint32_t *boot_c
         return -1;
     }
     int rc = -1;
-#if TG_TUNE_LAYOUT == 2
-    /* The N3: through the L1C trampoline (fw/hook/n3_dsp_boot.h) only. (The Goggles 3's sequence from the radio's main core,
-     * never needed and a risk to the radio, is no longer in the hook) */
-    const int tries = 1;
-#else
     const int tries = 3;
-#endif
     for (int t = 1; t <= tries && rc != 0; t++) {
         if (dsp_stage_buf(DSP_BOOT_ADDR, boot, boot_len) != 0 ||
             dsp_stage_buf(DSP_STAGE_ADDR, rpc, rpc_len) != 0) break;
@@ -1540,23 +1538,7 @@ int radio_dsp_load(const char *boot_path, const char *rpc_path, uint32_t *boot_c
         dsp_ctl_rsp_t rsp;
         memset(&rsp, 0, sizeof rsp);
         uint32_t st = 1u;
-#if TG_TUNE_LAYOUT == 2
-        const uint32_t method = (t == 1) ? 0u : 2u;
-#else
-        const uint32_t method = 0u;
-#endif
-        const int xr = dsp_ctl_xfer(DSP_CTL_BOOT, method, 0u, 0u, NULL, &rsp, &st);
-#if TG_TUNE_LAYOUT == 2
-        if (xr == 0) {
-            const uint32_t d = rsp.a4, step = (d >> 16) & 0xffu;
-            fprintf(stderr, "radio: N3 DSP boot %s: %s, L1C calls %u, resets %u, magic 0x%08x, status 0x%08x, %u cycles\n",
-                    method == 0u ? "through L1C" : "from the main core",
-                    step == 1u ? "not firmware 01.00.0900 (hook word differs)" : step == 3u ? "running" : "no answer",
-                    (unsigned)(d & 0xffu), (unsigned)((d >> 8) & 0xffu), (unsigned)rsp.w0, (unsigned)rsp.w1,
-                    (unsigned)rsp.cycles);
-            if (step == 1u) t = tries;                    /* another firmware: do not touch it from the main core either */
-        }
-#endif
+        const int xr = dsp_ctl_xfer(DSP_CTL_BOOT, 0u, 0u, 0u, NULL, &rsp, &st);
         if (xr == 0 && st == 0u && rsp.w0 == DSP_RPC_MAGIC) {
             if (boot_cyc) *boot_cyc = rsp.cycles;
             if (t > 1) fprintf(stderr, "radio: clean-room DSP booted on try %d\n", t);

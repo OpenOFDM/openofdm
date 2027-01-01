@@ -288,43 +288,8 @@ static int reset(int ms) {
     return ok ? 0 : -1;
 }
 
-#if TG_FOUR_ENABLE
-/* All four receivers on (contract.json, "four"; by LAP87, from Raven). The branch into the new code comes last. */
-static int put_words(int tty, uint32_t at, const uint32_t *w, size_t n) {
-    for (size_t i = 0; i < n; i++)
-        if (set_word(tty, at + (uint32_t)i * 4u, w[i]) < 0 || !word_is(tty, at + (uint32_t)i * 4u, w[i])) return fail("four antennas: 0x%x was not written", at + (uint32_t)i * 4u);
-    return 0;
-}
-
-static int zeros(int tty, uint32_t at, size_t n) {
-    for (size_t i = 0; i < n; i++) if (!word_is(tty, at + (uint32_t)i * 4u, 0u)) return 0;
-    return 1;
-}
-
-static int four_antennas(int tty) {
-    static const uint32_t at[] = TG_FOUR_AT, stock[] = TG_FOUR_STOCK, ours[] = TG_FOUR_OURS, sync[] = TG_FOUR_SYNC, trace[] = TG_FOUR_TRACE;
-    static const uint32_t entry[] = { TG_FOUR_ENTRY_OURS };
-    for (size_t i = 0; i < TG_FOUR_AT_COUNT; i++)
-        if (!word_is(tty, at[i], stock[i])) return fail("four antennas: 0x%x is not stock, leaving it alone", at[i]);
-    if (!word_is(tty, TG_FOUR_ENTRY_AT, TG_FOUR_ENTRY_STOCK) || !zeros(tty, TG_FOUR_SYNC_AT, TG_FOUR_SYNC_COUNT) || !zeros(tty, TG_FOUR_TRACE_AT, TG_FOUR_TRACE_COUNT))
-        return fail("four antennas: the place for the new code is not stock, leaving it alone");
-    if (put_words(tty, TG_FOUR_SYNC_AT, sync, TG_FOUR_SYNC_COUNT) < 0 || put_words(tty, TG_FOUR_TRACE_AT, trace, TG_FOUR_TRACE_COUNT) < 0) return -1;
-    for (size_t i = 0; i < TG_FOUR_AT_COUNT; i++) if (put_words(tty, at[i], &ours[i], 1) < 0) return -1;
-    if (put_words(tty, TG_FOUR_ENTRY_AT, entry, 1) < 0) return -1;
-    fprintf(stderr, "radio: all four receivers on\n");
-    return 0;
-}
-#endif
-
-/* The second core's idle loop: one word to patch on the Goggles 3, two on the N3, whose loop is not aligned to a word */
-static int idle_is(int tty, int ours) {
-    return word_is(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG) &&
-           (!TG_CP_IDLE2_AT || word_is(tty, TG_CP_IDLE2_AT, ours ? TG_CP_IDLE2_OURS : TG_CP_IDLE2_ORIG));
-}
-static int idle_set(int tty, int ours) {
-    return set_word(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG) < 0 ||
-           (TG_CP_IDLE2_AT && set_word(tty, TG_CP_IDLE2_AT, ours ? TG_CP_IDLE2_OURS : TG_CP_IDLE2_ORIG) < 0) ? -1 : 0;
-}
+static int idle_is(int tty, int ours) { return word_is(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG); }
+static int idle_set(int tty, int ours) { return set_word(tty, TG_CP_IDLE_AT, ours ? TG_CP_IDLE_OURS : TG_CP_IDLE_ORIG); }
 
 static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t cp_n) {
     char o[1024];
@@ -351,6 +316,10 @@ static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t c
 #if TG_CAL_QUICK_DC_AT
     known = known && word_is(tty, TG_CAL_QUICK_DC_AT, TG_CAL_QUICK_DC_STOCK);
 #endif
+#if TG_TUNE_LAYOUT == 2
+    known = known && word_is(tty, TG_FOUR_AT, TG_FOUR_STOCK) &&
+            word_is(tty, TG_TUNE_HOLD_AT, TG_TUNE_HOLD_STOCK);
+#endif
     if (!known) { fail("unknown firmware (0x%x = 0x%08x), leaving it alone", START_SLOT, start); goto out; }
     if (fb_send(fd, NULL, hook, n) < 0) goto out;
     if (console(tty, o, sizeof o, "mc 0x%x 0x%x 0x%x", DOWNLOAD, HOOK_AT, (unsigned)(n + 0xfff) & ~0xfffu) < 0) goto out;
@@ -360,42 +329,9 @@ static int start_with(const uint8_t *hook, size_t n, const uint8_t *cp, size_t c
         if (!word_is(tty, HOOK_AT + (uint32_t)i, w)) { fail("the hook did not arrive whole"); goto out; }
     }
     if (stopped()) goto out;
-#if TG_FOUR_ENABLE
-    if (four_antennas(tty) < 0) goto out;
-#endif
-#if TG_SEIZE_ENABLE
-    {
-        static const uint32_t stub[] = TG_SEIZE_STUB_WORDS;
-        static const uint32_t stock[] = TG_SEIZE_HOOK_STOCK;
-        static const uint32_t ours[] = TG_SEIZE_HOOK_OURS;
-        int ok = 1;
-        for (size_t i = 0; i < TG_SEIZE_HOOK_STOCK_COUNT && ok; i++)
-            ok = word_is(tty, TG_SEIZE_HOOK_AT + (uint32_t)i * 4u, stock[i]);
-        if (!ok || !zeros(tty, TG_SEIZE_STUB_AT, TG_SEIZE_STUB_WORDS_COUNT)) {
-            fail("the N3 seize stub site is not stock, leaving it alone");
-            goto out;
-        }
-        if (set_word(tty, TG_SEIZE_FLAG, 0u) < 0) goto out;
-        for (size_t i = 0; i < TG_SEIZE_STUB_WORDS_COUNT; i++)
-            if (set_word(tty, TG_SEIZE_STUB_AT + (uint32_t)i * 4u, stub[i]) < 0) goto out;
-        for (size_t i = 0; i < TG_SEIZE_HOOK_OURS_COUNT; i++)
-            if (set_word(tty, TG_SEIZE_HOOK_AT + (uint32_t)i * 4u, ours[i]) < 0) goto out;
-        for (size_t i = 0; i < TG_SEIZE_STUB_WORDS_COUNT && ok; i++)
-            ok = word_is(tty, TG_SEIZE_STUB_AT + (uint32_t)i * 4u, stub[i]);
-        for (size_t i = 0; i < TG_SEIZE_HOOK_OURS_COUNT && ok; i++)
-            ok = word_is(tty, TG_SEIZE_HOOK_AT + (uint32_t)i * 4u, ours[i]);
-        if (!ok) { fail("the N3 seize stub did not hold"); goto out; }
-        fprintf(stderr, "radio: N3 seize gate stub installed (%zu B)\n", sizeof stub);
-    }
-#endif
-#if TG_TUNE_LAYOUT == 2
-    /* the search keeps the receiver on; its other word, the hold, is the hook's */
-    if (!word_is(tty, TG_TUNE_OPEN_AT, TG_TUNE_OPEN_STOCK) || !word_is(tty, TG_TUNE_HOLD_AT, TG_TUNE_HOLD_STOCK)) {
-        fail("the N3's search is not stock, leaving it alone");
-        goto out;
-    }
-    if (set_word(tty, TG_TUNE_OPEN_AT, TG_TUNE_OPEN_OURS) < 0 || !word_is(tty, TG_TUNE_OPEN_AT, TG_TUNE_OPEN_OURS)) {
-        fail("the N3's search did not take its word");
+#if TG_FOUR_AT
+    if (set_word(tty, TG_FOUR_AT, TG_FOUR_OURS) < 0 || !word_is(tty, TG_FOUR_AT, TG_FOUR_OURS)) {
+        fail("N3 receiver count did not change");
         goto out;
     }
 #endif

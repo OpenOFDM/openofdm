@@ -5,7 +5,7 @@
   "name": "OpenOFDM",
   "version": "0.2.4",
   "summary": "OpenOFDM 5.8 GHz digital FPV receiver using the goggles' own Sparrow2 radio.",
-  "description": "Receives 5.8 GHz OFDM with the built-in Sparrow2 on Goggles 3 (01.00.1600) and N3 (01.00.0900, extremely experimental). DSP by earlynerd, E3T by yi5 (0x796935), based on fpvDROID/kepyur and OpenDJI/tinkerglass.",
+  "description": "Receives 5.8 GHz OFDM with the built-in Sparrow2 on Goggles 3 (01.00.1600) and N3 (01.00.1500, extremely experimental). DSP by earlynerd, E3T by yi5 (0x796935), based on fpvDROID/kepyur and OpenDJI/tinkerglass.",
   "authors": [
     { "name": "fpvdangy", "github": "https://github.com/fpvdangy" },
     { "name": "yi5 (0x796935)", "github": "https://github.com/0x796935" },
@@ -17,7 +17,7 @@
     "source": "https://github.com/OpenOFDM/openofdm",
     "issues": "https://github.com/OpenOFDM/openofdm/issues"
   },
-  "platforms": { "zv902": "1.0.1600", "zv300": "1.0.900" },
+  "platforms": { "zv902": "1.0.1600", "zv300": "1.0.1500" },
   "default": false,
   "maturity": "alpha",
   "capabilities": [

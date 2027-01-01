@@ -40,7 +40,7 @@ It runs in your browser and uploads none of your files. No goggles? **Try the de
 
 ## What you need
 
-- **DJI Goggles 3** on firmware **01.00.1600**, or **Goggles N3** on **01.00.0900** ([very early, see below](#goggles-n3)). Other firmware does not work: do not update or downgrade for this mod.
+- **DJI Goggles 3** on firmware **01.00.1600**, or **Goggles N3** on **01.00.1500** ([very early, see below](#goggles-n3)). Other firmware does not work: do not update or downgrade for this mod.
 - **An HDZero VTX** on Raceband, E1, F1, F2, F4 or L4 to L8. 720p60 is tested most.
 - **To install:** a USB data cable and Chrome, Edge or Brave on a computer, or Chrome on Android. Windows needs [a driver once](https://openofdm.org/help#windows-driver).
 

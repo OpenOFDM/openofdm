@@ -4,7 +4,7 @@ For AI agents that help someone install, use, debug or change OpenOFDM. People s
 
 ## What this is
 
-- A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod (`mod.json`, id `open_ofdm`) for **DJI Goggles 3, firmware `01.00.1600`** (platform `zv902`) and, as early bench work, **DJI Goggles N3, firmware `01.00.0900`** (platform `zv300`, [docs/BUILD-N3.md](docs/BUILD-N3.md)). No other firmware.
+- A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod (`mod.json`, id `open_ofdm`) for **DJI Goggles 3, firmware `01.00.1600`** (platform `zv902`) and, as early bench work, **DJI Goggles N3, firmware `01.00.1500`** (platform `zv300`, [docs/BUILD-N3.md](docs/BUILD-N3.md)). No other firmware.
 - It receives HDZero-compatible 5.8 GHz OFDM video with the goggles' own radio. Receive only: it never transmits.
 - Targets **tinkerglass `v0.4.0`** (the tag, not `main`); the N3 needs commit `52e7838` or later. Maturity `alpha`: builds need `--experimental`.
 

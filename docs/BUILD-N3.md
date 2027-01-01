@@ -1,7 +1,7 @@
 # Build OpenOFDM for the Goggles N3
 
 One command builds `tinkerglass-mod-zv300.zip`, OpenOFDM for the **Goggles N3** (platform `zv300`, firmware
-`01.00.0900`). You install it from the tinkerglass web app. Nothing is flashed. For the Goggles 3 (`zv902`) see [INSTALL.md](INSTALL.md).
+`01.00.1500`). You install it from the tinkerglass web app. Nothing is flashed. For the Goggles 3 (`zv902`) see [INSTALL.md](INSTALL.md).
 
 ## What you need
 
@@ -11,11 +11,11 @@ One command builds `tinkerglass-mod-zv300.zip`, OpenOFDM for the **Goggles N3** 
 | pnpm | any recent | `npm i -g pnpm` |
 | Android NDK | r25 or newer (tested: 28.2.13676358) | builds the goggles programs |
 | Git | any | two checkouts, below |
-| tinkerglass with N3 support | commit `52e7838` or later | the plain `v0.4.0` tag has no `zv300` platform |
-| OpenOFDM | `OpenOFDM/openofdm`, default branch | the same code builds both goggles (the old branch `n3` is behind) |
+| tinkerglass with N3 support | commit `11382c70` or later | the plain `v0.4.0` tag has no `zv300` platform |
+| OpenOFDM | local `n3-1500` branch | the same code builds both goggles (the old branch `n3` is behind) |
 | Python 3 | 3.10 or newer | only for the offline checks |
 
-The commands below are for Windows PowerShell. On Mac or Linux use `./tg` instead of `./tg.cmd` and
+The commands below are for Windows PowerShell. On Mac or Linux use
 `export ANDROID_NDK_HOME=...` instead of `$env:ANDROID_NDK_HOME=...`.
 
 ## One-time setup
@@ -26,17 +26,16 @@ Put the two checkouts side by side in one folder:
 # tinkerglass with N3 support
 git clone https://github.com/tinkerglass-org/tinkerglass tinkerglass-n3
 cd tinkerglass-n3
-git fetch origin pull/285/head:pr285
-git checkout 52e7838
+git checkout 11382c70
 pnpm install
-./tg.cmd doctor
+pnpm tg doctor
 cd ..
 
 # OpenOFDM
-git clone https://github.com/OpenOFDM/openofdm
+# Use the local openofdm checkout on branch n3-1500.
 ```
 
-- Later updates: `git pull` in the OpenOFDM folder. Leave tinkerglass on `52e7838` unless a newer N3 commit is needed.
+- Later updates: `git pull` in the OpenOFDM folder. Leave tinkerglass on `11382c70` unless a newer N3 commit is needed.
 - Your own fork: `git remote add fork <your fork's URL>`, then push your branch to it.
 
 ## Build the zip
@@ -45,7 +44,7 @@ From the tinkerglass folder:
 
 ```powershell
 $env:ANDROID_NDK_HOME = 'C:\path\to\android-sdk\ndk\28.2.13676358'
-./tg.cmd dev pack --dir=../openofdm --platform=zv300
+pnpm tg dev pack --dir=../openofdm --platform=zv300
 ```
 
 - Output: `out\tinkerglass-mod-zv300.zip` in the tinkerglass folder.
@@ -79,9 +78,7 @@ a line. The log line `open_ofdm: tests: ...` shows what was read. Without the fi
 | `filter_ab` | 0 | 1: the stock filter first, the wide one after 20 s |
 | `cpmode` | 0 | a test mode of the second core |
 | `cal` | 3 | I/Q correction: 0 none, 2 a cycle, 3 each antenna trimmed from its own balance |
-| `dsp_test` | 0 | 1: the DSP self-test once at the start, into the log; automatically enabled when `dsp_live=1` |
-| `dsp_live` | 1 (N3) | N3 default: keep the DSP for the stream after its self-test passes; set 0 to opt out |
-| `dsp_fe` | 1 | with `dsp_live`: use the N3 4-antenna 6+6 front end only after its FE27 check passes; 0 keeps it out of the stream |
+| `dsp_test`, `dsp_live`, `dsp_fe` | 0 | Disabled on 1500. The independent DSP engine uses its own L1C. |
 | `gain4` | 0 | 1 (N3): per-antenna clipping backoff, test only |
 | `rf_survey` | 0 | 1: the tuned radio's registers read into the log folder |
 | `s2_load` | 0 | 1 to 10: load our own radio firmware that many times, radio receivers off |
@@ -187,7 +184,7 @@ The C tests in `test/*_test.c` have their build command in each file's header co
 | Problem | Fix |
 | --- | --- |
 | `ANDROID_NDK_HOME` not set or wrong | set it in the same PowerShell window before `dev pack` |
-| `zv300` not found or no N3 zip | tinkerglass is not on the N3 commit: `git checkout 52e7838` |
+| `zv300` not found or no N3 zip | tinkerglass is not on the N3 commit: `git checkout 11382c70` |
 | Build fails on `mod.json` | run `python tools/test/test_manifest_size.py`; limits are in [AGENTS.md](../AGENTS.md) |
 | Zip installed but no picture | **RF Band → Wide** for 720p60, **Engine → E3T**, then BACK and open the channel again |
 | `test.txt` seems ignored | it must be `OPENOFDM/test.txt` exactly; a copy such as `test - Copy.txt` is not read |

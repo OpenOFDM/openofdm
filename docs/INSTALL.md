@@ -64,19 +64,19 @@ The released tinkerglass 0.4.0 cannot take these files.
 
 ```sh
 git clone https://github.com/tinkerglass-org/tinkerglass
-git clone https://github.com/OpenOFDM/openofdm
+# Use the local openofdm checkout on branch n3-1500.
 cd tinkerglass
-git checkout 52e7838
+git checkout 11382c70
 pnpm install
-./tg doctor            # says what is missing
-./tg dev pack --dir=../openofdm
+pnpm tg doctor            # says what is missing
+pnpm tg dev pack --dir=../openofdm
 ```
 
 This writes `out/tinkerglass-mod.zip` for the Goggles 3 and `out/tinkerglass-mod-zv300.zip` for the N3. Install the zip as in **A**.
 
 Do not use tinkerglass' `v0.4.0` tag: OpenOFDM needs a newer one since v0.2.3.
 
-**Update:** `git pull` in the OpenOFDM folder, then `./tg dev pack` again.
+**Update:** `git pull` in the OpenOFDM folder, then `pnpm tg dev pack` again.
 
 ## C. Try the `dev` branch
 
@@ -113,7 +113,7 @@ More answers: <https://openofdm.org/help>.
 **Logs.** The easiest way is <https://openofdm.org/logs>. On the goggles: **More → tinkerglass → Logs**, then choose **OpenOFDM**. On the computer:
 
 ```sh
-./tg logs --mod=open_ofdm                                     # tinkerglass' log of the mod
+pnpm tg logs --mod=open_ofdm                                     # tinkerglass' log of the mod
 adb shell cat /data/tinkerglass/run/open_ofdm/open_ofdm.log   # the mod's own log
 ```
 
@@ -126,7 +126,7 @@ Look through a log before you post it. Ask on [Discord](https://discord.gg/6zQ3A
 | The DJI radio back now | **BACK**, then *Back to DJI* in the list |
 | End a try in RAM | Restart the goggles |
 | Remove only OpenOFDM | **Remove OpenOFDM** on <https://openofdm.org/install>. tinkerglass and your other mods stay |
-| Remove tinkerglass completely | **Remove tinkerglass and all mods** on the same page. It asks if the mods' settings go too. CLI: `./tg uninstall` (`--purge` also deletes settings and data) |
+| Remove tinkerglass completely | **Remove tinkerglass and all mods** on the same page. It asks if the mods' settings go too. CLI: `pnpm tg uninstall` (`--purge` also deletes settings and data) |
 
 tinkerglass never writes the stock system partitions, so after an uninstall the goggles run DJI's firmware as before.
 

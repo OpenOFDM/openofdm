@@ -21,7 +21,7 @@ tinkerglass `v0.4.0`, the version the app on tinkerglass.org ships today, has no
 | Needed | State |
 |---|---|
 | Own public repository, AGPL-3.0-or-later | done; the same license as tinkerglass, MIT parts are compatible |
-| Schema 3 `mod.json`, `sdk`, `platforms` | done: `"sdk": "^1.5.0"`, `"platforms": { "zv902": "1.0.1600", "zv300": "1.0.900" }` |
+| Schema 3 `mod.json`, `sdk`, `platforms` | done: `"sdk": "^1.5.0"`, `"platforms": { "zv902": "1.0.1600", "zv300": "1.0.1500" }` |
 | `.github/workflows/ci.yml` with `mod-build.yaml` and `mod-release.yml`, pinned to a tinkerglass commit | done |
 | `tools/pack.sh`: the same zip locally, byte for byte with the same NDK | done |
 | Topic `tinkerglass-mod` | done |
