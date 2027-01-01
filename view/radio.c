@@ -825,70 +825,17 @@ static int chunk(const req_t *q, const req_t *next) {
     return 0;
 }
 
-/* ---- gain ----
- * The O4 search listens with three gains in turn, taken from its gain-control tables when it opens
- * a receive window; holding the search keeps the window and with it the gain. So all three become
- * the gain we want, and a change needs a new window: the search runs for one request, then it is
- * held again. All of it is the radio's RAM; radio_close() puts the stock values back. */
-#define SEARCH_WORD  0x7302a690u
-#define SEARCH_STOCK 0xe027e146u
-#define GAIN_TABLES  5u
-static const struct { uint32_t addr, a, b; } GAIN[GAIN_TABLES] = {      /* a: .. .. g0 g1, b: g2 .. .. .. */
-    { 0x71277468u, 0x0aec1900u, 0x06121e2du }, { 0x712775a4u, 0x0aec1900u, 0x06121e2du },
-    { 0x712776e0u, 0x0aec1900u, 0x06121e2du }, { 0x7127781cu, 0x0aec1900u, 0x06121e28u },
-    { 0x71277958u, 0x0aec1900u, 0x06121e2du },
-};
-/* Next to them, the receiver's calibration for our band, by antenna and for both bandwidths. Two of its bytes
- * switch the DC correction, which takes a signal's mean for an offset, and FM's mean over a short time is anything:
- *   0x01000000  a quick estimate when a window opens; with the other one too, every millisecond. Measured after it:
- *               14 % of the signal on average, up to 55 %, different for every antenna and window.
- *   0x00000100  slow tracking: 1-5 % (measured at 20 MHz).
- * Until the search has been on its second channel, the lowest bit is set too.
- * So only the slow one. What stays of that is taken out of the phases (offset.c). */
-#define DC_WORDS 8u
-#define DC_STOCK 0x01000100u
-#define DC_TRACK 0x00000100u
-static const uint32_t DC[DC_WORDS] = { 0x7120ebd4u, 0x7120ebf0u, 0x7120ec0cu, 0x7120ec28u,
-                                       0x7120ec44u, 0x7120ec60u, 0x7120ec7cu, 0x7120ec98u };
-typedef struct { req_t q; uint32_t w[2 * GAIN_TABLES + DC_WORDS + 1][2]; } gain_msg_t;
-
-/* The message that sets a gain (RADIO_GAIN_NONE: the stock three) and lets the search run */
-static void gain_msg(gain_msg_t *m, int db) {
-    const uint32_t g = (uint8_t)(int8_t)db;
-    unsigned n = 0;
-    for (unsigned i = 0; i < GAIN_TABLES; i++) {
-        const int stock = db == RADIO_GAIN_NONE;
-        m->w[n][0] = GAIN[i].addr;     m->w[n++][1] = stock ? GAIN[i].a : (GAIN[i].a & 0xffffu) | g << 16 | g << 24;
-        m->w[n][0] = GAIN[i].addr + 4; m->w[n++][1] = stock ? GAIN[i].b : (GAIN[i].b & ~0xffu) | g;
-    }
-    for (unsigned i = 0; i < DC_WORDS; i++) {
-        const int stock = db == RADIO_GAIN_NONE;
-        m->w[n][0] = DC[i]; m->w[n++][1] = stock ? DC_STOCK : DC_TRACK;
-    }
-    m->w[n][0] = SEARCH_WORD; m->w[n++][1] = SEARCH_STOCK;
-    m->q = (req_t){ MAGIC, CMD_WRITE, { n, 0, 0, 0 } };
-}
-
-/* Is this the firmware the addresses are for? The gains themselves may be ours, from a run that
- * was killed. */
-static int gain_known(void) {
-#if TG_GAIN_LAYOUT == 2
-    return 1;           /* the hook writes the chip itself, without the L1 core's tables */
-#else
-    uint32_t v;
-    for (unsigned i = 0; i < GAIN_TABLES; i++) {
-        if (read_word(GAIN[i].addr, &v) < 0 || (v & 0xffffu) != (GAIN[i].a & 0xffffu)) return 0;
-        if (read_word(GAIN[i].addr + 4, &v) < 0 || (v & ~0xffu) != (GAIN[i].b & ~0xffu)) return 0;
-    }
-    for (unsigned i = 0; i < DC_WORDS; i++)
-        if (read_word(DC[i], &v) < 0 || (v & ~(DC_STOCK | 1u))) return 0;
-    return 1;
-#endif
-}
+#include "gain_presets.h"
 
 static int gain_set_idle(int db) {
+    gain_msg_t m;
+    rsp_t r;
+    gain_msg(&m, db);
+    const int len = (int)(sizeof m.q + m.q.a[0] * sizeof m.w[0]);
+    if (bulk(R.ep_out, &m, (unsigned)len, 1000) != len || bulk_in(&r, sizeof r, 3000) != (int)sizeof r) return -1;
+    if (r.magic != MAGIC || r.cmd != CMD_WRITE || r.status != m.q.a[0] || r.len) return -1;
 #if TG_GAIN_LAYOUT == 2
-    if (db == RADIO_GAIN_NONE) return 0;        /* the L1 core sets its own at each window it opens */
+    if (db == RADIO_GAIN_NONE) return 0;
     {
         const uint32_t pk = __atomic_load_n(&R.gain4_want_pk, __ATOMIC_ACQUIRE);
         if (pk & 0x80000000u) {
@@ -901,11 +848,7 @@ static int gain_set_idle(int db) {
     uint32_t st = 1;
     return command(CMD_N3_GAIN, (uint32_t)db, &st) < 0 || st ? -1 : 0;
 #else
-    gain_msg_t m;
-    rsp_t r;
-    gain_msg(&m, db);
-    if (bulk(R.ep_out, &m, sizeof m, 1000) != (int)sizeof m || bulk_in(&r, sizeof r, 3000) != (int)sizeof r) return -1;
-    return r.magic == MAGIC && r.cmd == CMD_WRITE && r.status == m.q.a[0] ? 0 : -1;
+    return 0;
 #endif
 }
 

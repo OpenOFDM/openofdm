@@ -459,6 +459,11 @@
     "layout": {
       "zv902": 1,
       "zv300": 2
+    },
+    "$comment_presets": "The first of the search's gain tables with its three presets (view/radio.c, GAIN), 0x13c apart. zv300: 01.00.1500, the same words as on zv902, found in the radio's RAM (2027-01-01).",
+    "presets_at": {
+      "zv902": 1898411112,
+      "zv300": 1898409304
     }
   },
   "rxdfe": {
