@@ -279,10 +279,11 @@ int tg_mod_init(const tg_host *h) {
     ofdm_clip_poll_start(h);
     ofdm_aircraft_start(h);
 
-    char band[32] = "", engine[32] = "";
+    char band[32] = "", engine[32] = "", rx[16] = "";
     h->cfg_get(NULL, "band", band, sizeof band);
     h->cfg_get(NULL, "engine", engine, sizeof engine);
-    TG_LOG(h, TG_INFO, "ready (engine %s, band=%s)", engine, band);
+    h->cfg_get(NULL, "rx", rx, sizeof rx);
+    TG_LOG(h, TG_INFO, "ready (engine %s, receiver %s, band=%s)", engine, rx, band);
 
     pthread_t th;
     pthread_attr_t a;
@@ -297,10 +298,11 @@ int tg_mod_init(const tg_host *h) {
 __attribute__((visibility("default")))
 void tg_mod_changed(int what) {
     if (!g_host || !(what & TG_CHANGED_CONFIG)) return;
-    char band[32] = "", engine[32] = "";
+    char band[32] = "", engine[32] = "", rx[16] = "";
     g_host->cfg_get(NULL, "band", band, sizeof band);
     g_host->cfg_get(NULL, "engine", engine, sizeof engine);
-    TG_LOG(g_host, TG_INFO, "config updated (engine %s, band=%s)", engine, band);
+    g_host->cfg_get(NULL, "rx", rx, sizeof rx);
+    TG_LOG(g_host, TG_INFO, "config updated (engine %s, receiver %s, band=%s)", engine, rx, band);
 }
 
 /* The health log (batlog.c) and the USB-C accessory bridge (aoa_bridge.c) are built as part of this file, not listed in mod.json's build.preload.src: the

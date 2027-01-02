@@ -265,11 +265,6 @@ void ofdm_settings_read(const char *path, ofdm_settings_t *s) {
     }
     /* the IQ recorder: the menu's engine, or dev.conf's switches (which only dev.conf has) */
     FLAG("iq_rec", iq_rec);
-#if TG_TUNE_LAYOUT == 2
-    /* Ignore obsolete N3 viewing settings before choosing DSP weights and concealment. */
-    s->iq_live = 0;
-    if (s->engine == OFDM_ENGINE_E3T) s->engine = OFDM_ENGINE_DSP4;
-#endif
     if (s->iq_rec) s->engine = OFDM_ENGINE_E3T;
     if (get(&c, "iq_ant", v, sizeof v)) { const int a = atoi(v); s->iq_ant = v[0] >= '0' && v[0] <= '3' && a >= 0 && a <= 3 ? a : -1; }
     if (get(&c, "iq_gain", v, sizeof v) && strcmp(v, "auto")) {

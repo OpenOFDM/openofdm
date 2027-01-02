@@ -84,6 +84,7 @@ a line. The log line `open_ofdm: tests: ...` shows what was read. Without the fi
 | `s2_load` | 0 | 1 to 10: load our own radio firmware that many times, radio receivers off |
 | `s2_dsp` | 0 | 1 to 10: the same, and start the DSP |
 | `s2_iq` | 0 | 1: one round with the receivers on, per-antenna levels into the log |
+| `s2_live` | menu | without it the menu's **Engine** decides (default DSP). 0: E3T. 1: the 4-antenna DSP engine. The keys above, down to `s2_iq`, act with E3T only |
 | `steadier` | 2 | With the DSP engine: the symbols wait for the weights made from them, 2: 0.31 ms, 1: 0.47 ms, 0: not at all, as the Goggles 3 by default (*Faster*). Simulated with reflections, signal lost to old weights: at 10 m/s 2.5 dB with 0, 1.1 with 2, 0.9 with 1; walking 0.4 and 0.3. 2 ran for about 28 minutes on the goggles without overruns (2026-12-24); no comparison in flight. *Glitch cleanup* `Hide (cells)` needs 0 or 1 |
 | `s2_plain` | 0 | 1, with the DSP engine: the plain radio images instead of the weights that follow |
 | `s2_level` | 1 | with the DSP engine: the radio images that send each antenna's level (its average power, DC removed), shown in the HUD (not calibrated). With four antennas each icon's bars are that antenna's own signal compared with its partner's at that moment, `R0` with `R1` (the middle patches) and `A2` with `A3` (the outer ones): 4 within 5 dB of it or stronger, 3 within 10, 2 within 16, 1 within 24. So all four can be full on a weak link, and two failed antennas of one kind would not show and `ALL` is the link's quality. The log's `A0`..`A3` are the HUD's `R1`, `R0`, `A3`, `A2`. 0: the images without it, as on the Goggles 3: the HUD shows `-- dB` and the same bars on every antenna. With `rx_log` there is no level |
@@ -185,6 +186,6 @@ The C tests in `test/*_test.c` have their build command in each file's header co
 | `ANDROID_NDK_HOME` not set or wrong | set it in the same PowerShell window before `dev pack` |
 | `zv300` not found or no N3 zip | tinkerglass is not on the N3 commit: `git checkout 11382c70` |
 | Build fails on `mod.json` | run `python tools/test/test_manifest_size.py`; limits are in [AGENTS.md](../AGENTS.md) |
-| Zip installed but no picture | **RF Band → Wide** for 720p60, **Engine → DSP (recommended)**, then BACK and open the channel again |
+| Zip installed but no picture | **RF Band → Wide** for 720p60, **Engine → E3T**, then BACK and open the channel again |
 | `test.txt` seems ignored | it must be `OPENOFDM/test.txt` exactly; a copy such as `test - Copy.txt` is not read |
 | Recording hangs | **Recording → DJI 30 fps** on the N3 |

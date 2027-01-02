@@ -5077,7 +5077,7 @@ static void dsp_failed(live_ctx_t *ctx, const char *what) {
     live_mark(0);
     fprintf(stderr, "open_ofdm (s2): %s, giving up; the other engine is not tried (setting Reception engine)\n", what);
     write_home_status("red", "DSP failed", what, "Failed", 0);
-    draw_status_screen(ctx, "DSP did not start", HUD_RED, "Press BACK and try again.", NULL);
+    draw_status_screen(ctx, "DSP did not start", HUD_RED, "Press BACK and try again. If this repeats, set Engine to E3T.", NULL);
     read_for(6000);
 }
 
@@ -5871,7 +5871,7 @@ out:
 
 #if TG_TUNE_LAYOUT == 2
 /* N3, the menu's Engine = DSP (the default): the channel is received by the 4-antenna DSP engine under our own radio
- * firmware, the images s2_iq_check() ran. Factory trims (s2_trim = 1) and
+ * firmware, the images s2_iq_check() ran. test.txt s2_live = 0 or 1 overrides the menu. Factory trims (s2_trim = 1) and
  * analog DC calibration (s2_dcoc = 1) are off until each is tried */
 static int g_n3_s2_dcoc;     /* test.txt s2_dcoc = 1: with the analog DC calibration */
 static int g_n3_s2_dcdiag;   /* test.txt s2_dcdiag = 1: log a DC diagnostic at the start of the channel */
@@ -5891,14 +5891,15 @@ static void n3_amt_copy(void) {
     fprintf(stderr, "open_ofdm: amt.bin copy to the SD card: %s, %zu bytes\n", ok ? "done" : "FAILED", all);
 }
 
-/* N3 DSP test settings. */
-static void n3_s2_test_keys(void) {
+/* test.txt's s2_* keys; returns s2_live, or -1 when the file does not set it */
+static int n3_s2_test_keys(void) {
     FILE *f = fopen(SD_LOG_DIR "/test.txt", "r");
-    if (!f) return;
+    if (!f) return -1;
     char ln[96];
-    int v, amt = 0;
+    int v, on = -1, amt = 0;
     while (fgets(ln, sizeof ln, f)) {
-        if (sscanf(ln, " s2_dcoc = %d", &v) == 1) g_n3_s2_dcoc = !!v;
+        if (sscanf(ln, " s2_live = %d", &v) == 1) on = !!v;
+        else if (sscanf(ln, " s2_dcoc = %d", &v) == 1) g_n3_s2_dcoc = !!v;
         else if (sscanf(ln, " s2_dcdiag = %d", &v) == 1) g_n3_s2_dcdiag = !!v;
         else if (sscanf(ln, " s2_trim = %d", &v) == 1) g_n3_s2_trim = !!v;
         else if (sscanf(ln, " s2_plain = %d", &v) == 1) g_n3_s2_plain = !!v;
@@ -5919,6 +5920,7 @@ static void n3_s2_test_keys(void) {
     }
     fclose(f);
     if (amt) n3_amt_copy();
+    return on;
 }
 
 static int n3_s2_live(int freq_mhz, int band_sel, int gain_db, int show_osd, const char *hook_path, const ofdm_settings_t *set) {
@@ -6172,13 +6174,14 @@ static int viewer_main(int argc, char **argv) {
     g_iq_port = set.iq_port;
 #if TG_TUNE_LAYOUT == 2
     if (set.lna >= 0) s2_radio_set_lna(set.lna);    /* dev.conf lna; test.txt's wins */
-    n3_s2_test_keys();
+    const int s2_key = n3_s2_test_keys();
     if (g_n3_steadier >= 0) {
         set.follow = set.follow_fast = 1;
         set.follow_fix = 0;
         set.steady = g_n3_steadier;
     }
-    if (!g_iq_mode && !set.iq_rec)
+    if (!g_iq_mode && !set.iq_rec &&          /* the IQ recorder is the E3T hook's */
+        (s2_key >= 0 ? s2_key : ofdm_engine_pick(engine, rf_bw != 0, &set) != OFDM_ENGINE_E3T))
         return n3_s2_live(freq_mhz, band_sel, gain_db, show_osd, hook_path, &set);
 #endif
     const int picked = OPENOFDM_G3_S2_ENGINE_SUPPORTED ? ofdm_engine_pick(engine, rf_bw != 0, &set) : OFDM_ENGINE_E3T;
