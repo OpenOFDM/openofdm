@@ -116,6 +116,19 @@ static int g_lat_pin, g_lat_irq, g_lat_prio;  /* Ultra: dev.conf lat_pin, lat_ir
 #include "../fw/hook/dsp_offload.h"
 
 static volatile int g_stop = 0;
+#ifdef OPENOFDM_BENCH
+#include "../test/bench/video.h"
+#define VIEW_CONFIG getenv("TG_CONFIG_FILE")
+#else
+#define VIEW_CONFIG TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE
+#endif
+static inline int picture_shape(const ofdm_mode_t *mode, uint8_t ratio) {
+#ifdef OPENOFDM_BENCH
+    if (bench.force43) ratio = 0xAA;   /* the camera's 4:3 flag, before normal aspect selection */
+#endif
+    return ofdm_mode_wide(mode, ratio);
+}
+
 static volatile int g_to_analog = 0;                     /* Analog wants the radio (analog_round): it is left to it, not put back to stock */
 static int g_quiet = 0;     /* DSP race/ultra without "Logs in race modes" (ofdm_race_quiet): the logs below are off */
 static int g_iq_live = 0, g_iq_port = TGIQ_DEFAULT_PORT;   /* video + IQ (settings iq_live, iq_port) */
@@ -2124,7 +2137,7 @@ static void *pic_worker_fn(void *arg) {
     while ((s = ps_claim(&w->ps)) != NULL) {
         const ofdm_mode_t *mode = s->mode;
         const int aspect = __atomic_load_n(&g_aspect, __ATOMIC_RELAXED);
-        const int shape = ofdm_mode_wide(mode, w->po.osd.have_status ? w->po.osd.status[11] : 0);
+        const int shape = picture_shape(mode, w->po.osd.have_status ? w->po.osd.status[11] : 0);
         if (shape >= 0) w->wide = shape;
         int fill = aspect != 1 ? 1 : 0;
         const int bands = !fill || bands_ok(mode);
@@ -2247,6 +2260,9 @@ static void *pic_worker_fn(void *arg) {
 #endif
             /* a complete picture (hold.h, SIGNAL LOST): only these, never single rows, say the signal is there */
             if (!early.hidden) __atomic_store_n(&w->lctx->pic_us, now_us(), __ATOMIC_RELEASE);
+#ifdef OPENOFDM_BENCH
+            if (!early.hidden) bench_picture(mode->w, mode->h, shown_mode.w, shown_mode.h, aspect);
+#endif
             const uint64_t t = now_us();
             const uint32_t tail = t > t_end ? (uint32_t)(t - t_end) : 0u;
             pthread_mutex_lock(&w->mu);
@@ -2411,7 +2427,7 @@ static int inline_try_begin(pic_worker_t *w, const ofdm_mode_t *mode, uint64_t t
     const int whole = (__atomic_load_n(&g_lost, __ATOMIC_RELAXED) || __atomic_load_n(&g_hold_us, __ATOMIC_RELAXED)) &&
                       (now > last + WARN_US || now > __atomic_load_n(&w->lctx->pic_us, __ATOMIC_ACQUIRE) + WARN_US);
     if (whole || !ps_idle(&w->ps)) return 0;
-    const int shape = ofdm_mode_wide(mode, w->po.osd.have_status ? w->po.osd.status[11] : 0);
+    const int shape = picture_shape(mode, w->po.osd.have_status ? w->po.osd.status[11] : 0);
     if (shape >= 0) w->wide = shape;
     const int sw = aspect == 2 && !w->wide ? 1440 : 1920;
     const int lh = band_lines(mode);
@@ -2551,6 +2567,9 @@ static void on_live_frame_do(void *vctx, const uint8_t *cells, size_t n_cells, c
             __atomic_store_n(&w->lctx->last_frame_us, t, __ATOMIC_RELEASE);
             __atomic_store_n(&g_pic_on_panel, 1, __ATOMIC_RELAXED);
             __atomic_store_n(&w->lctx->pic_us, t, __ATOMIC_RELEASE);
+#ifdef OPENOFDM_BENCH
+            bench_picture(mode->w, mode->h, inl->shown_w, inl->shown_h, __atomic_load_n(&g_aspect, __ATOMIC_RELAXED));
+#endif
             /* Bug #3: the sync that shows it (first one at or after what its rows need) and tears (a sync while rows were
              * still being written: the beam passed a row before it was there) */
             beam_t bm;
@@ -3611,7 +3630,9 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
         if (iq_tap_start(freq_mhz, gain_db, g_iq_port, &g_stop) == 0)
             fprintf(stderr, g_iq_live ? "open_ofdm: video + IQ on: the decoded raw IQ also goes to a connected phone or PC\n"
                                       : "open_ofdm: IQ stream server on for logs and status (no samples: iq_live off)\n");
+#ifndef OPENOFDM_BENCH
         log_rec_boot();
+#endif
         sd_log_tee();
     }
     ofdm_log_session(stderr, time(NULL));
@@ -3651,7 +3672,7 @@ static int run_live(int freq_mhz, int band_sel, int rf_bw, int use_nco, int gain
     unlink(run_path(lockp, sizeof lockp, PANEL_FILE));         /* the last one's "stop for a moment" (panel_fn) is not for this one's recording */
 
     ofdm_settings_t set;
-    const char *cfg_path = TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE;
+    const char *cfg_path = VIEW_CONFIG;
     ofdm_settings_read(cfg_path, &set);
     const int iq_dev = set.iq_rec && !g_iq_mode;               /* dev.conf's switch: the same page, but it records at once */
     if (g_iq_mode) set.iq_rec = 1;
@@ -5111,7 +5132,9 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
         iq_log_tee_start();
         if (iq_tap_start(freq_mhz, gain_db, g_iq_port, &g_stop) == 0)
             fprintf(stderr, "open_ofdm: IQ stream server on for logs and status (DSP: no samples)\n");
+#ifndef OPENOFDM_BENCH
         log_rec_boot();
+#endif
         sd_log_tee();
     }
     ofdm_log_session(stderr, time(NULL));
@@ -5129,7 +5152,7 @@ static int run_live_dsp(int freq_mhz, int band_sel, int use_nco, int gain_db, in
     unlink(run_path(lockp, sizeof lockp, PANEL_FILE));         /* as in run_live */
 
     ofdm_settings_t set;
-    const char *cfg_path = TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE;
+    const char *cfg_path = VIEW_CONFIG;
     ofdm_settings_read(cfg_path, &set);
     g_n3_standard = TG_PANEL_FIXED && !set.race && !set.direct && !set.pll_lock && set.engine == OFDM_ENGINE_DSP4;
     panel_clock_start(PANEL_CLOCK_MARK, g_n3_standard || set.panel_follow || set.pll_lock);
@@ -6165,7 +6188,7 @@ static int viewer_main(int argc, char **argv) {
         engine = OFDM_ENGINE_E3T;
     }
     ofdm_settings_t set;
-    ofdm_settings_read(TG_PATH_CONFIG "/" OFDM_SETTINGS_FILE, &set);
+    ofdm_settings_read(VIEW_CONFIG, &set);
     if (set.read) engine_note(&set);
     iq_capture_net(set.iq_net);
     if (iq_capture) return run_iq_capture(freq_mhz, band_sel, gain_db, hook_path, &set, &g_stop);
@@ -6263,11 +6286,18 @@ static int viewer_main(int argc, char **argv) {
 /* BACK while a channel picked on the list does not run yet, or failed, opens the list again, in this process, as Recordings
  * does. Over a picture that runs the list is a popup of its own (stay.h) */
 int main(int argc, char **argv) {
+#ifdef OPENOFDM_BENCH
+    bench_begin();
+#endif
     const int from_list = getenv(OFDM_LIST_ENV) != NULL;
     unsetenv(OFDM_LIST_ENV);
     char osd[300];                                      /* the colour OSD font that comes with the mod (osd_card.h) */
     setenv(OSD_COLOUR_ENV, ofdm_file(osd, sizeof osd, OSD_COLOUR_ASSET), 1);
     const int r = viewer_main(argc, argv);
+#ifdef OPENOFDM_BENCH
+    bench_end();
+    return r;
+#endif
     if (!g_boot_no_plane && (r != 0 || !from_list || !g_back)) return r;
     for (int fd = 3; fd < 1024; fd++) close(fd);      /* the list takes nothing of the viewer's with it */
     char bin[256];

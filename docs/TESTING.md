@@ -2,7 +2,7 @@
 
 Best is a tester who has **both** goggles: Goggles 3 with this mod, and the video system's own goggles. Both can receive the same quad at the same time, so every comparison is fair.
 
-The steps below are for the Goggles 3. For the Goggles N3 see [BUILD-N3.md](BUILD-N3.md).
+The steps below are for the Goggles 3. For the Goggles N3 see the [build guide](BUILD-N3.md) and [ADB integration test](ADB-INTEGRATION.md).
 
 ## Before you start
 

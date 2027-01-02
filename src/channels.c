@@ -34,6 +34,9 @@
 #include "testplan.h"
 #include "../view/dev_conf.h"
 #include "settings_page.h"
+#ifdef OPENOFDM_BENCH
+#include "../test/bench/menu.h"
+#endif
 #include "../view/camera_view.h"
 #include "../view/stay.h"
 #define BA_LIST_ONLY
@@ -249,7 +252,11 @@ static void draw(tg_ui *ui, const view_t *v, const ch_row_t rows[NUM_CH]) {
 
     kit_keys(ui, v->scanning ? "BACK|Stop the scan" : v->focus ? g_iq_net ? "OK|Stream this channel|BACK|Menu" : g_iq ? "OK|Open the recorder|BACK|Menu" : g_stay ? "OK|Watch|BACK|Menu|2x BACK|Picture" : "OK|Watch|BACK|Menu"
              : g_stay ? "OK|Select|2x BACK|Picture" : "OK|Select|BACK|Close");
+#ifdef OPENOFDM_BENCH
+    bench_present(ui, v->scanning, v->focus ? -1 : v->side);
+#else
     tg_ui_present(ui);
+#endif
 }
 
 /* a usable cell from (col,row) on, stepping dc/dr; 0 if none */
@@ -389,6 +396,9 @@ static int do_scan(tg_ui *ui, view_t *v, ch_row_t rows[NUM_CH], const char *scan
         found += rows[i].hit != 0;
     }
     const int best = scan_pick(h, NUM_CH, &sole);
+#ifdef OPENOFDM_BENCH
+    printf("BENCH scan count=%d hits=%d best=%s sole=%d\n", got, found, best < 0 ? "-" : OFDM_CH[best].label, sole);
+#endif
     if (!got) snprintf(v->status, sizeof v->status, "No channels scanned");
     else if (!found) snprintf(v->status, sizeof v->status, "No OpenOFDM signal found");
     else if (sole) snprintf(v->status, sizeof v->status, "One transmitter found, on %s", OFDM_CH[best].label);
@@ -777,6 +787,10 @@ static int boot_list(const view_t *v, const ch_row_t rows[NUM_CH]) {
 }
 
 int main(int argc, char **argv) {
+#ifdef OPENOFDM_BENCH
+    bench_menu_start(argc > 1 && !strcmp(argv[1], "--settings"));
+    if (ofdm_analog_state(TG_PATH_ANALOG_DIR) != 0) return 2;
+#endif
     const char *data_dir = getenv("TG_DATA_DIR");
     /* "Picture and colours" on the mod's settings page: over a running picture the bar, else the page without the list */
     const int picture_only = argc > 1 && !strcmp(argv[1], "--picture-page");
@@ -880,7 +894,11 @@ int main(int argc, char **argv) {
     int64_t back_ms = 0;
     while (launch < 0) {
         if (!by_itself || !drawn++) draw(ui, &v, rows);
+#ifdef OPENOFDM_BENCH
+        const int k = bench_key(ui, by_itself ? 150 : 500);
+#else
         const int k = kit_key(ui, by_itself ? 150 : 500);
+#endif
         if (by_itself && k == TG_UI_NONE) {
             char seen[300];
             if (viewer_live() && cv_read(run_file(seen, sizeof seen, STAY_SEEN_FILE)) > 0) { kit_close(ui); return 0; }

@@ -21,6 +21,9 @@
 #include "../view/dev_conf.h"
 #include "paths.h"
 #include "settings_page.h"
+#ifdef OPENOFDM_BENCH
+#include "../test/bench/menu.h"
+#endif
 #include "osd_page.h"
 #include "tester_page.h"
 
@@ -318,7 +321,11 @@ static void draw(tg_ui *ui, const set_t *s, const page_env_t *env) {
         snprintf(keys, sizeof keys, "%s|BACK|Tabs", busy ? "^v|Choose" : !r->key ? "OK|Open" : !strcmp(v->f.type, "bool") ? "OK|On or off" : "<>|Change");
     } else snprintf(keys, sizeof keys, "<>|Tab|OK|Choose|BACK|%s", env->alone ? "Close" : "Channels");
     kit_keys(ui, keys);
+#ifdef OPENOFDM_BENCH
+    bench_present(ui, 0, s->tab);
+#else
     tg_ui_present(ui);
+#endif
 }
 
 static void tab_step(set_t *s, int dir) {
@@ -334,6 +341,9 @@ int settings_page(tg_ui *ui, const page_env_t *env, int watching) {
     s.watching = watching;
     snprintf(s.sparkle, sizeof s.sparkle, "%s/%s", env->data_dir, OFDM_SPARKLE_FILE);
     load(&s, 1);
+#ifdef OPENOFDM_BENCH
+    if (!val(&s, "engine")[0]) return PAGE_EXIT;    /* fail an empty settings schema */
+#endif
     s.tab = shown(&s, TABS[last_tab].when) ? last_tab : 0;
     int ret = -1;
     for (int again = 1; ret < 0;) {
@@ -342,7 +352,11 @@ int settings_page(tg_ui *ui, const page_env_t *env, int watching) {
         if (s.sel >= n) s.sel = n - 1;                      /* a row above took it away */
         if (again) draw(ui, &s, env);
         again = 1;
+#ifdef OPENOFDM_BENCH
+        const int k = bench_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
+#else
         const int k = kit_key(ui, s.dirty_row >= 0 ? STORE_MS : 2000);
+#endif
         if (k == TG_UI_NONE) {
             const int waits = s.dirty_row >= 0;
             store(&s);
